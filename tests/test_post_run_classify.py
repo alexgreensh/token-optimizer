@@ -99,7 +99,7 @@ def test_fixture_hash_is_pinned():
 
 
 def test_shadow_changes_nothing_and_logs_opportunity(tmp_path):
-    it = _item("P00-cd_semi")  # `cd /work/project; git diff`
+    it = _item("P02-cd_semi")  # git status, review diffs always pass through
     shadow = gate_harness.run_hook(SCRIPTS, tmp_path, "sh", it["command"], it["stdout"], mode="shadow")
     off = gate_harness.run_hook(SCRIPTS, tmp_path, "off", it["command"], it["stdout"], mode="0")
     assert shadow["rc"] == 0 and off["rc"] == 0
@@ -109,7 +109,7 @@ def test_shadow_changes_nothing_and_logs_opportunity(tmp_path):
 
 
 def test_on_mode_matches_bare_command(tmp_path):
-    it, bare = _item("P00-cd_semi"), _item("P00-bare")
+    it, bare = _item("P02-cd_semi"), _item("P02-bare")
     on = gate_harness.run_hook(SCRIPTS, tmp_path, "on", it["command"], it["stdout"], mode="1")
     ref = gate_harness.run_hook(SCRIPTS, tmp_path, "bare", bare["command"], bare["stdout"], mode="1")
     assert on["emitted"] is not None
@@ -119,7 +119,7 @@ def test_on_mode_matches_bare_command(tmp_path):
 
 @pytest.mark.parametrize("mode", ["0", "off"])
 def test_kill_switch_leaves_newly_eligible_output_raw(tmp_path, mode):
-    it = _item("P00-cd_semi")
+    it = _item("P02-cd_semi")
     off = gate_harness.run_hook(SCRIPTS, tmp_path, "off", it["command"], it["stdout"], mode=mode)
     assert off["rc"] == 0 and off["emitted"] is None
     assert gate_harness.opportunity_rows(off["snap"]) == (0, 0)
@@ -127,7 +127,7 @@ def test_kill_switch_leaves_newly_eligible_output_raw(tmp_path, mode):
 
 @pytest.mark.parametrize("mode", [None, "1"])
 def test_on_compression_is_measured_without_shadow_rows_and_expand_nets(tmp_path, mode):
-    it = _item("P00-cd_semi")
+    it = _item("P02-cd_semi")
     sid = "11111111-2222-3333-4444-555555555555"
     result = gate_harness.run_hook(SCRIPTS, tmp_path, "active", it["command"], it["stdout"],
                                    session=sid, mode=mode)
@@ -155,19 +155,28 @@ def test_on_compression_is_measured_without_shadow_rows_and_expand_nets(tmp_path
         return json.loads(p.stdout)
 
     assert summary()["total_tokens"] == credit
-    for _ in range(2):
+    for attempt in range(2):
         expanded = subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "expand", key],
                                   env=env, capture_output=True, text=True)
         assert expanded.returncode == 0, expanded.stderr
         assert it["stdout"] in expanded.stdout
+        if attempt == 0:
+            first = summary()
     with sqlite3.connect(str(Path(result["snap"]) / "trends.db")) as conn:
         debits = conn.execute("SELECT tokens_saved, detail FROM savings_events "
                              "WHERE event_type='tool_archive_reexpand'").fetchall()
+        repeats = conn.execute("SELECT tokens_saved, detail FROM savings_events "
+                               "WHERE event_type='expand_round_trip' AND tokens_saved > 0").fetchall()
     assert len(debits) == 1 and debits[0][0] > 0
     assert debits[0][1] == key + " (Bash)"
+    assert first["total_tokens"] == credit - debits[0][0]
+    # Only the first read reverses credit. Returning the same bytes again
+    # costs another full delivery even when the next request is unknown.
+    assert repeats == [(debits[0][0], key + " (bash_compress_pipeline) repeat")]
     net = summary()
     assert net["by_category"]["bash_archive_reexpand"]["tokens_saved"] == -debits[0][0]
-    assert net["total_tokens"] == credit - debits[0][0]
+    assert net["expand_round_trip_tokens"] == repeats[0][0]
+    assert net["total_tokens"] == credit - debits[0][0] - repeats[0][0] < 0
 
 
 _VERIFY_IDS = "D-00,E-02-bare,E-02-cd,P00-bare,P00-cd_semi"

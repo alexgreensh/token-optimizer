@@ -2,9 +2,8 @@
 import * as fs from 'fs';
 import * as http from 'http';
 import * as vscode from 'vscode';
-import { ClaudePaths } from './paths';
+import type { ClaudePaths } from './paths';
 
-const DAEMON_URL = 'http://localhost:24842/token-optimizer';
 const REPO_URL = 'https://github.com/alexgreensh/token-optimizer#install';
 // The canonical Claude Code install pair (marketplace add + plugin install).
 const CLAUDE_INSTALL_CMD =
@@ -47,8 +46,15 @@ async function copyInstallCommand(): Promise<void> {
 }
 
 async function openDashboard(paths: ClaudePaths): Promise<void> {
-  if (await daemonAlive()) {
-    await vscode.env.openExternal(vscode.Uri.parse(DAEMON_URL));
+  if (paths.sessionStateDir) {
+    vscode.window.showInformationMessage('Copilot supports the Token Optimizer status bar and copilot-summary. Dashboard generation is unavailable.');
+    return;
+  }
+  const cursor = !!paths.cursorSessionsDir;
+  const base = 'http://127.0.0.1:' + (cursor ? 24846 : 24842);
+  const identity = cursor ? 'token-optimizer-cursor-dashboard-v1' : 'token-optimizer-dashboard-v1';
+  if (await daemonAlive(base, identity)) {
+    await vscode.env.openExternal(vscode.Uri.parse(base + '/token-optimizer'));
     return;
   }
   if (fs.existsSync(paths.dashboardFile)) {
@@ -56,22 +62,44 @@ async function openDashboard(paths: ClaudePaths): Promise<void> {
     return;
   }
   vscode.window.showInformationMessage(
-    'Token Optimizer dashboard not found yet. Run /token-dashboard once in Claude Code to generate it.'
+    cursor ? 'Cursor dashboard unavailable. Check the Cursor installation with cursor-doctor.'
+      : 'Token Optimizer dashboard not found yet. Run /token-dashboard once in Claude Code to generate it.'
   );
 }
 
-function daemonAlive(): Promise<boolean> {
+function daemonAlive(base: string, identity: string): Promise<boolean> {
   return new Promise((resolve) => {
-    const req = http.get(DAEMON_URL, { timeout: 600 }, (res) => {
-      res.resume();
-      resolve(!!res.statusCode && res.statusCode < 500);
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const req = http.get(base + '/__to_ping', (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        body += chunk;
+        if (body.length > 256) {
+          finish(false);
+          res.destroy();
+        }
+      });
+      res.on('error', () => finish(false));
+      res.on('end', () => {
+        if (res.statusCode !== 200) return finish(false);
+        // The persistent daemon sends text. The interactive server returns JSON.
+        if (body.trim() === identity) return finish(true);
+        try {
+          const ping = JSON.parse(body);
+          finish(ping?.ok === true && ping.magic === identity);
+        } catch {
+          finish(false);
+        }
+      });
     });
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => {
+    const timer = setTimeout(() => {
+      finish(false);
       req.destroy();
-      // Suppress the unhandled error event that fires after destroy().
-      req.on('error', () => {});
-      resolve(false);
-    });
+    }, 600);
+    req.on('error', () => finish(false));
   });
 }

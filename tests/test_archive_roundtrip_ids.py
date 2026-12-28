@@ -140,7 +140,7 @@ def test_codex_backfill_never_drops_a_different_payload_for_the_same_id(tmp_path
 # --------------------------------------------------------------------- F9a
 
 def test_expand_returns_stored_text_byte_for_byte(tmp_path):
-    body = ("line one\nline two\n" * 400) + "no trailing newline"
+    body = ("line one\nline two\n" * 500) + "no trailing newline"
     key, _ = _key_from(_archive(tmp_path, "tu_exact", body))
     p = _expand_bytes(tmp_path, key)
     assert p.returncode == 0, p.stderr
@@ -160,7 +160,7 @@ def test_key_regex_rejects_trailing_newline():
 
 
 def test_archive_with_newline_id_prints_a_runnable_pointer(tmp_path):
-    p = _archive(tmp_path, "abc\n", "payload\n" * 1000)
+    p = _archive(tmp_path, "abc\n", "payload\n" * 1024)
     key, replacement = _key_from(p)
     assert key != "abc"
     assert "\n" not in key
@@ -169,7 +169,7 @@ def test_archive_with_newline_id_prints_a_runnable_pointer(tmp_path):
 
 
 def test_expand_rejects_trailing_newline_key(tmp_path):
-    _archive(tmp_path, "abc", "payload\n" * 1000)
+    _archive(tmp_path, "abc", "payload\n" * 1024)
     # "abc\n" is not a valid key; it must not resolve to the "abc" entry.
     p = _expand_bytes(tmp_path, "abc\n")
     assert p.returncode != 0
@@ -181,7 +181,7 @@ def test_expand_rejects_trailing_newline_key(tmp_path):
 @pytest.mark.parametrize("n", [129, 300])
 def test_overlong_safe_id_is_archived_under_a_digest(tmp_path, n):
     tid = "a" * n
-    p = _archive(tmp_path, tid, "payload\n" * 1000)
+    p = _archive(tmp_path, tid, "payload\n" * 1024)
     key, replacement = _key_from(p)
     assert key != tid and len(key) <= 128
     assert (tmp_path / "snap" / "tool-archive" / SID / f"{key}.json").is_file()

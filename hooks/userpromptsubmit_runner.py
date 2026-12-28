@@ -54,7 +54,6 @@ import json
 import os
 import sys
 import time as _time
-import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -169,10 +168,8 @@ def _write_diagnostics(text: str) -> None:
 def _emit_stdout_envelope(bufs: list[str]) -> None:
     """Collapse all subcommand stdout into ONE host-valid JSON envelope.
 
-    STDOUT is feature output: ``systemMessage`` JSON lines are user-facing
-    (tax-free), bare plain-text nudges and star pitches are model-facing
-    (``additionalContext``), and ``hookSpecificOutput`` JSON from
-    prompt-continuity / verbosity-steer carries ``additionalContext`` too.
+    Startup notices, diagnostics about quality and general advice go to
+    ``systemMessage``. Continuity and opt-in steering use ``additionalContext``.
     ``measure._collapse_hook_stdout`` folds all of these into one object so
     the host sees a single parseable document. STDERR is diagnostic and goes
     to the log (handled per-subcommand in ``_capture``).
@@ -257,6 +254,7 @@ def _run_safely(name: str, fn, *args, **kwargs):
         try:
             buf = io.StringIO()
             buf.write(f"[Token Optimizer] {name} failed, continuing\n")
+            import traceback
             traceback.print_exc(file=buf)
             _write_diagnostics(buf.getvalue())
         except (OSError, ValueError):
@@ -280,7 +278,7 @@ _RUNNER_DEADLINE = None  # type: measure.HookDeadline | None
 _RUNNER_TOTAL_BUDGET = 15.0
 # Time kept back from an in-scan bound for scoring, the cache write and the
 # envelope after the scan stops.
-_SCAN_RESERVE_S = 1.5
+_SCAN_RESERVE_S = 2.0
 # A REFRESH scan (a score already exists) refuses more than this many unread
 # bytes up front (env override; 0 disables): the session keeps its last score
 # instead of blocking a prompt on a doomed read. A BOOTSTRAP scan (no cache yet)
@@ -410,6 +408,54 @@ def _sub_cold_guard(hook_input: dict):
     return None
 
 
+def _sub_task_boundary_guard(hook_input: dict):
+    env_mode = (os.environ.get("TOKEN_OPTIMIZER_TASK_BOUNDARY_GUARD") or "").strip().lower()
+    if env_mode == "off":
+        return None
+    if env_mode not in ("warn", "ask"):
+        if str(measure._read_config_flag("task_boundary_guard_mode", "off")).strip().lower() not in ("warn", "ask"):
+            return None
+    import task_boundary_guard  # noqa: PLC0415
+
+    def _save_ckpt(tpath, sid):
+        with redirect_stdout(io.StringIO()):
+            ckpt = measure.compact_capture(transcript_path=str(tpath), session_id=sid)
+            return bool(ckpt and measure._checkpoint_has_restorable_body(ckpt))
+
+    result = task_boundary_guard.evaluate(
+        hook_input,
+        snapshot_dir=Path(measure.SNAPSHOT_DIR),
+        config_path=Path(measure.CONFIG_PATH),
+        now=_time.time(),
+        checkpoint_saver=_save_ckpt,
+    )
+    if result["kind"] == "warn":
+        print(json.dumps({"systemMessage": result["text"]}))
+    elif result["kind"] == "block":
+        return result["text"]
+    return None
+
+
+def _sub_attachment_guard(hook_input: dict):
+    env_mode = (os.environ.get("TOKEN_OPTIMIZER_ATTACHMENT_GUARD") or "").strip().lower()
+    if env_mode == "off":
+        return None
+    if env_mode != "warn":
+        if str(measure._read_config_flag("attachment_guard_mode", "off")).strip().lower() != "warn":
+            return None
+    import attachment_guard  # noqa: PLC0415
+
+    result = attachment_guard.evaluate(
+        hook_input,
+        snapshot_dir=Path(measure.SNAPSHOT_DIR),
+        config_path=Path(measure.CONFIG_PATH),
+        now=_time.time(),
+    )
+    if result["kind"] == "warn":
+        print(json.dumps({"systemMessage": result["text"]}))
+    return None
+
+
 def _sub_quality_cache_warn(hook_input: dict) -> None:
     """``quality-cache --warn --quiet`` (always runs). Mirrors __main__ L40696."""
     budget = _runner_budget(8)
@@ -443,6 +489,19 @@ def _sub_quality_cache_warn(hook_input: dict) -> None:
     )
 
 
+def _sub_postcompact_note(hook_input: dict):
+    """What Claude Code's summary left out, when no tool call came first. Returns the claim."""
+    snap, sid = str(measure.SNAPSHOT_DIR), hook_input.get("session_id")
+    if not sid or hook_input.get("agent_id") or not os.path.isdir(os.path.join(snap, "postcompact-note")):
+        return None
+    import postcompact_note  # noqa: PLC0415
+    text, claim = postcompact_note.take(snap, sid, recover=True)
+    if text:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": text}}))
+    return claim
+
+
 def _sub_prompt_continuity(hook_input: dict) -> None:
     """``prompt-continuity --quiet`` (always runs). Mirrors __main__ L40602."""
     budget = _runner_budget(8)
@@ -456,19 +515,21 @@ def _sub_prompt_continuity(hook_input: dict) -> None:
     )
     sid = hook_input.get("session_id")
     cwd = hook_input.get("cwd")
-    transcript_path = hook_input.get("transcript_path")
-    if not cwd and transcript_path:
-        try:
-            cwd = str(Path(transcript_path).parent)
-        except TypeError:
-            cwd = None
     hint = ""
+    _had_hook_input = "hook_input" in vars(measure)
+    _prev_hook_input = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
     try:
         hint = measure._continuity_prompt_hint(
             prompt_text=prompt_text, session_id=sid, cwd=cwd
         )
     except Exception:
         hint = ""
+    finally:
+        if _had_hook_input:
+            measure.hook_input = _prev_hook_input
+        else:
+            vars(measure).pop("hook_input", None)
     hint = (hint or "").strip()
     if hint:
         print(
@@ -496,7 +557,17 @@ def _sub_verbosity_steer(hook_input: dict) -> None:
         return
     transcript_path = hook_input.get("transcript_path")
     session_id = hook_input.get("session_id")
+    lock = None
     try:
+        if os.environ.get("TOKEN_OPTIMIZER_VERBOSITY_STEER", "").strip() == "1":
+            # Share the score writer's lease. A missed optional nudge is cheaper
+            # than waiting on an active refresh or overwriting its newer state.
+            if not transcript_path or not Path(transcript_path).is_file():
+                return
+            cache = measure._quality_cache_path_for(transcript_path)
+            lock = measure._acquire_quality_lock(cache, acquire_timeout=0, reclaim_released=True)
+            if not lock:
+                return
         payload = measure.run_verbosity_steer(
             transcript_path=transcript_path,
             quiet=False,
@@ -506,6 +577,9 @@ def _sub_verbosity_steer(hook_input: dict) -> None:
             print(payload)
     except Exception:
         pass
+    finally:
+        if lock:
+            measure._release_quality_lock(lock)
 
 
 def _sub_ensure_health(hook_input: dict) -> None:
@@ -622,26 +696,17 @@ def _sub_compact_restore(hook_input: dict) -> None:
 
     Mirrors __main__ L40526: the --new-session-only --once-per-session copy
     checks-then-skips the marker, then runs compact_restore(new_session_only).
-    Under Codex/Cowork the raw stdout is captured and wrapped in the documented
-    additionalContext envelope (docs-grounding.md §1).
+    The same UI envelope works for Claude, Codex and Cowork.
     """
     sid = hook_input.get("session_id")
     if measure._ran_once_this_session("compact-restore-new-session", sid):
         return
-    budget = _runner_budget(8)
-    if budget < 0.1:
+    if _runner_budget(8) < 0.1:
         return
-    _cw = measure.is_cowork()
-    if measure.detect_runtime() == "codex" or _cw:
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            measure.compact_restore(session_id=sid, new_session_only=True)
-        measure._emit_additional_context(
-            # This runner only handles UserPromptSubmit, regardless of runtime.
-            buf.getvalue(), event="UserPromptSubmit"
-        )
-    else:
-        measure.compact_restore(session_id=sid, new_session_only=True)
+    measure._run_hook_emitting_json(
+        lambda: measure.compact_restore(session_id=sid, cwd=hook_input.get("cwd"), new_session_only=True),
+        event="UserPromptSubmit",
+    )
 
 
 def _quality_cache_self_heal() -> None:
@@ -700,6 +765,10 @@ def _check_consent() -> bool:
         run_py = Path(__file__).resolve().parent / "run.py"
         if not run_py.is_file():
             return True
+        main_mod = sys.modules.get("__main__")
+        main_file = getattr(main_mod, "__file__", None)
+        if main_file and Path(main_file).resolve() == run_py.resolve() and hasattr(main_mod, "_check_consent"):
+            return main_mod._check_consent()
         spec = _importlib_util.spec_from_file_location("_to_run_consent", run_py)
         _run_mod = _importlib_util.module_from_spec(spec)
         spec.loader.exec_module(_run_mod)
@@ -742,10 +811,9 @@ def main() -> int:
                     _run_safely(name, fn, *args, **kwargs)
                 captured = buf.getvalue()
                 err_captured = err_buf.getvalue()
-                # ALL stdout is feature output (systemMessage + bare-text
-                # nudges/star-pitch) -> envelope. stderr is diagnostic -> log.
                 if captured:
-                    _bufs.append(captured)
+                    from context_delivery import advisory_output
+                    _bufs.append(advisory_output(measure, captured))
                 if err_captured:
                     _write_diagnostics(f"--- {name} ---\n{err_captured}")
 
@@ -767,11 +835,7 @@ def main() -> int:
     # the host parsed their stdout independently; now all six share one stdout
     # stream, so we buffer to avoid mixed JSON/raw-text corruption.
     #
-    # STDOUT is feature output: systemMessage JSON (user-facing, tax-free),
-    # bare plain-text nudges/star-pitch (model-facing additionalContext), and
-    # hookSpecificOutput JSON from prompt-continuity / verbosity-steer /
-    # compact-restore (model-facing additionalContext). All of it collapses
-    # into ONE envelope via ``_emit_stdout_envelope`` at the end.
+    # Keep advisory text separate from model context, including on timeout.
     # STDERR is diagnostic -> log file (the host captures both streams into
     # the model's session context, so diagnostics must reach neither).
     _stdout_bufs: list[str] = []
@@ -788,6 +852,9 @@ def main() -> int:
         # ALL stdout -> envelope (systemMessage + bare-text + JSON all
         # collapse into one host-valid object). stderr -> log.
         if captured:
+            if name.startswith(("quality-cache", "ensure-health")):
+                from context_delivery import advisory_output
+                captured = advisory_output(measure, captured)
             _stdout_bufs.append(captured)
         if err_captured:
             _write_diagnostics(f"--- {name} ---\n{err_captured}")
@@ -798,6 +865,12 @@ def main() -> int:
         answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
         _clear_runner_deadline()
         return 0
+    if reason := _capture("task-boundary-guard", _sub_task_boundary_guard, hook_input):
+        answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
+        _clear_runner_deadline()
+        return 0
+    _capture("attachment-guard", _sub_attachment_guard, hook_input)
+    note_claim = _capture("postcompact-note", _sub_postcompact_note, hook_input)
 
     # 1-3: always-on subcommands. Ordering: the cheap,
     # user-visible subcommands (prompt-continuity, verbosity-steer) run BEFORE
@@ -835,6 +908,9 @@ def main() -> int:
     # Collapse all subcommand stdout into ONE host-valid JSON envelope.
     # systemMessage -> user (tax-free), bare text + additionalContext -> model.
     answer.on_time(_emit_stdout_envelope, _stdout_bufs)
+    if note_claim:
+        import postcompact_note  # noqa: PLC0415
+        postcompact_note.settle(note_claim)
 
     _clear_runner_deadline()
     return 0

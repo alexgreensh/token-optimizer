@@ -31,7 +31,7 @@ def history(facade, *, stamp=NOW, at_risk=20, returned=14):
 @pytest.fixture
 def policy(tmp_path, monkeypatch):
     # The fixture card bills $1 a ping; the daily dollar limit has its own tests.
-    settings = {'keepwarm_auto': True, 'keepwarm_daily_usd': 1000}
+    settings = {'keepwarm_auto': True, 'keepwarm_daily_usd': 1000, 'keepwarm_headless': True}
     facade = SimpleNamespace(
         SNAPSHOT_DIR=tmp_path, CONFIG_PATH=tmp_path / 'config.json', os=SimpleNamespace(environ={}), time=SimpleNamespace(time=lambda: NOW),
         _read_config_flag=lambda key, default: settings.get(key, default),
@@ -74,7 +74,7 @@ def attempt(n, *, sid=SID, ts=NOW - 60, source='claude-code-mod', auto=True, sta
     ('small', {'context_tokens': 99_999, 'model': 'unpriced'}),
     ('unpriced', {'model': 'unpriced', 'five_hour_pct': 80}),
     ('limits', {'five_hour_pct': 80, 'week_pct': None}),
-    ('meters-unknown', {'week_pct': None}),
+    ('meters-unknown', {'five_hour_pct': None, 'week_pct': None}),
     ('cap-pause', {}),
     ('cap-session', {}),
     ('cap-day', {}),
@@ -128,11 +128,21 @@ def test_caps_are_shared_rolling_and_ignore_cancelled_or_manual_attempts(policy)
 
 def test_limits_and_kill_switch(policy):
     assert decide(policy, week_pct=90)['reason'] == 'limits'
-    assert decide(policy, five_hour_pct=None)['reason'] == 'meters-unknown'
+    assert decide(policy, five_hour_pct=None, week_pct=None)['reason'] == 'meters-unknown'
     policy.keepwarm_billing_mode = lambda **kw: 'api'
     assert decide(policy, five_hour_pct=None, week_pct=None)['action'] == 'ping'
     policy.os.environ['TOKEN_OPTIMIZER_KEEPWARM'] = 'OFF'.lower()
     assert decide(policy)['reason'] == 'off'
+
+
+def test_an_account_with_one_limit_window_is_kept_warm(policy):
+    """A real Max session reported only the weekly window (2026-12-22), and no ping ever went out."""
+    both = decide(policy)
+    for one in ({'five_hour_pct': None}, {'week_pct': None}):
+        got = decide(policy, **one)
+        assert (got['action'], got['dollars'], got['reserve_usd']) == ('ping', both['dollars'], both['reserve_usd'])
+    assert decide(policy, five_hour_pct=None, week_pct=90)['reason'] == 'limits'
+    assert decide(policy, five_hour_pct=80, week_pct=None)['reason'] == 'limits'
 
 
 def test_net_tripwire_starts_at_five_pings(policy, monkeypatch):
@@ -476,10 +486,10 @@ def test_apply_undo_restores_the_default_for_a_user_who_had_no_preference(m, mon
     assert safety.headless_disabled(facade) is None
 
 
-def test_status_bar_keeps_signed_amount_even_below_headline_threshold(policy):
+def test_status_bar_shows_keep_warm_at_zero_and_never_below(policy):
     headline = {'display': None}
     assert auto.status_headline(policy, headline, {'events': 1, 'cost_saved_usd': -.12}) is None
-    assert headline['display']['short'] == 'Keep-warm -$0.12 est.'
+    assert headline['display']['short'] == 'Keep-warm $0.00 est.'
     safety._headless_latch(policy).touch()
     assert auto.status_headline(policy, {'display': None}, None) == auto.HEADLESS_STOP
 
@@ -519,7 +529,7 @@ def test_resume_during_headless_reservation_cancels_without_spend(m, monkeypatch
     assert safety.headless_disabled(facade) is None
 
 
-def test_dashboard_and_limits_expose_same_signed_net(policy):
+def test_dashboard_and_limits_show_the_same_net_never_below_zero(policy):
     root = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/assets'
     data = {'runway': {}, 'cache_health': {'keepwarm': {}, 'keepwarm_auto': {
         'state': 'on', 'headless_state': 'stopped', 'headless_reason': 'headless-proof',
@@ -532,7 +542,7 @@ def test_dashboard_and_limits_expose_same_signed_net(policy):
     health, limits = json.loads(proc.stdout)
     assert 'Automatic keep-warm is on, inside open sessions only.' in health
     assert 'warm-up failed the cache proof' in health
-    assert all('&minus;$0.12 estimated at API rates' in panel for panel in (health, limits))
+    assert all('$0.00 estimated at API rates' in panel and '0.12' not in panel for panel in (health, limits))
 
 
 def test_scheduler_keeps_proven_desktop_arm_until_the_return(m):

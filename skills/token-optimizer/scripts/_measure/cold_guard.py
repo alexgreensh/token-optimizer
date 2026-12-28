@@ -1,7 +1,6 @@
 """Warn or ask before a large Claude Code session rewrites its cold cache."""
 from __future__ import annotations
 
-import argparse
 import hashlib
 import itertools
 import json
@@ -16,7 +15,7 @@ from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import dated_cards
+from . import config_cache, dated_cards
 
 
 LABEL = "Cold-session guard"
@@ -255,7 +254,7 @@ def _read_marker(path):
 def _maybe_marker(path):
     try:
         return _read_marker(path)
-    except FileNotFoundError:
+    except (OSError, ValueError, UnicodeError):
         return {}
 
 
@@ -781,6 +780,52 @@ def on_savings_refresh(facade, summary):
 
     now = time.time()
     resolve(facade, now)
+    if (Path(facade.SNAPSHOT_DIR) / "task-boundary").is_dir():
+        try:
+            import task_boundary_guard  # noqa: PLC0415
+            task_boundary_guard.resolve(
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                trends_db=Path(facade.TRENDS_DB),
+                now=now,
+            )
+        except Exception:
+            pass
+    if (Path(facade.SNAPSHOT_DIR) / "attachment-guard").is_dir():
+        try:
+            import attachment_guard  # noqa: PLC0415
+            attachment_guard.resolve(
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                trends_db=Path(facade.TRENDS_DB),
+                now=now,
+            )
+        except Exception:
+            pass
+    if (Path(facade.SNAPSHOT_DIR) / "postcompact-restore").is_dir():
+        try:
+            import postcompact_restore  # noqa: PLC0415
+            postcompact_restore.resolve(
+                facade,
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                trends_db=Path(facade.TRENDS_DB),
+                now=now,
+            )
+        except Exception:
+            pass
+    if (Path(facade.SNAPSHOT_DIR) / "postcompact-reread").is_dir():
+        try:
+            import postcompact_reread  # noqa: PLC0415
+            postcompact_reread.resolve(
+                facade,
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                trends_db=Path(facade.TRENDS_DB),
+                now=now,
+            )
+        except Exception:
+            pass
     previous = summary.get(ESTIMATE_KEY)
     current = estimate(
         facade, days=summary.get("period_days"), since=savings_story.install_anchor(), now=now,
@@ -801,8 +846,7 @@ def print_estimate(summary, cents, format_cents, period):
     row = summary.get(ESTIMATE_KEY) or {}
     if row.get("events"):
         amount = cents.get(ESTIMATE_KEY, 0)
-        sign = "-" if amount < 0 else ""
-        print(f"  + est. {LABEL}: {sign}${format_cents(abs(amount))}{period} "
+        print(f"  + est. {LABEL}: ${format_cents(max(0, amount))}{period} "
               f"({savings_story.n(row['events'], 'fresh start')}, net of handover writes) [estimated]")
     if row.get("unpriced_events"):
         print(f"  i  {LABEL}: {savings_story.n(row['unpriced_events'], 'fresh start')} without complete cache-write pricing")
@@ -826,13 +870,17 @@ def plan_item(facade):
     events, dollars = opportunity["events"], opportunity["cost_saved_usd"]
     if events < 3:
         return None
+    path = config_cache.approval_path(facade)
+    current = _configured_mode(facade)
+    saved = "cold_guard_mode" in config_cache.read(facade.CONFIG_PATH, json)
     return {
         "id": "cold_guard:ask", "kind": "cold_guard",
+        "config_path": path, "current": current, "choice": {"saved": saved},
         "label": "Ask before re-reading a cold session over 300K",
         "tokens_per_request": None, "net_usd_month": None, "own_cost_usd_month": 0.0,
         "basis": f"{events:,} cold resumes cost ${dollars:,.2f} in your last 30 days; "
                  "the saving depends on what you choose each time",
-        "undo": "measure.py cold-guard set warn", "default_selected": True,
+        "undo": "measure.py apply-safe --undo <receipt_id>", "default_selected": True,
     }
 
 
@@ -844,7 +892,22 @@ def _set_mode(facade, mode):
 
 def apply_item(facade, item):
     previous = _configured_mode(facade)
-    _set_mode(facade, "ask")
+    if 'config_path' in item:
+        if previous != item['current']:
+            return {'ok': False}
+
+        def edit(cfg):
+            config_cache.check_path(facade, item['config_path'])
+            if (_configured_mode(facade) != previous
+                    or ('cold_guard_mode' in cfg) != item['choice']['saved']
+                    or cfg.get('cold_guard_mode', previous) != previous):
+                raise config_cache.Changed('Cold guard mode changed')
+            cfg['cold_guard_mode'] = 'ask'
+        facade._write_config_flag('cold_guard_mode', edit)
+        if _configured_mode(facade) != 'ask':
+            return {'ok': False}
+    else:
+        _set_mode(facade, "ask")
     return {'ok': True, 'before': previous, 'after': 'ask'}
 
 
@@ -852,11 +915,25 @@ def undo_item(facade, receipt):
     before = receipt.get('before')
     if before not in MODES or _configured_mode(facade) != receipt.get('after'):
         return False
+    if 'config_path' in receipt:
+        def restore(cfg):
+            config_cache.check_path(facade, receipt['config_path'])
+            if cfg.get('cold_guard_mode') != receipt['after']:
+                raise config_cache.Changed('Cold guard mode changed')
+            if receipt['choice']['saved']:
+                cfg['cold_guard_mode'] = before
+            else:
+                del cfg['cold_guard_mode']
+        facade._write_config_flag('cold_guard_mode', restore)
+        cfg = config_cache.read(facade.CONFIG_PATH, json)
+        return (cfg.get('cold_guard_mode', before) == before
+                and ('cold_guard_mode' in cfg) == receipt['choice']['saved'])
     _set_mode(facade, before)
     return True
 
 
 def main(facade, args):
+    import argparse
     parser = argparse.ArgumentParser(prog="measure.py cold-guard")
     subcommands = parser.add_subparsers(dest="command", required=True)
     for command in ("status", "pool"):

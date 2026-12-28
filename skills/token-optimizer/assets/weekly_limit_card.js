@@ -16,7 +16,9 @@ function weeklyLimitCardHtml(data, warm) {
   var sv = (data || {}).savings || {}, si = sv.since_install || {};
   // The hero's stored since-install balance when there is one, so both cards agree.
   var head = sv.overall_headline || {};
-  var saved = num(head.usd) > 0 ? num(head.usd) : num(si.total_usd), spend = num(si.spend_usd);
+  var action = sv.action_savings || {};
+  if (num(si.total_usd) < 0 || num(action.total_usd) + Math.max(0, num(action.routing_usd)) < 0 || (sv.before_after || {}).transformation_state === 'net_negative') return '';
+  var saved = f.has(head.usd) ? num(head.usd) : num(si.total_usd), spend = num(si.spend_usd);
   if (!(saved > 0 && spend > 0)) return '';
   var more = saved / spend;
   var hours = 168 * more;
@@ -51,12 +53,12 @@ function weeklyLimitCardHtml(data, warm) {
     '<li>What the same period cost, at today’s ' + esc(String(si.spend_basis || 'reference card')) + ' prices: ' + savingsCents(spend) + '.</li>' +
     '<li>Extra work that fits in the same limit: ' + savingsCents(saved) + ' ÷ ' + savingsCents(spend) + ' = ' + pct + '%. Over a 7-day week that is ' + plural(wholeHours, 'more hour') + ' of work.</li>' +
     '<li>Weekly limits are metered by the provider in its own units. Dollars at one fixed price card stand in for that meter, so this is an estimate.</li>' +
-    '</ul>';
-  return '<div class="card st-card st-limits-card st-limits-card--stack">' +
+    '</ul>' + savingsUnpricedNote(sv);
+  return '<div class="card st-card st-limits-card st-limits-card--week">' +
     '<div class="st-limits__head">' +
       '<h2 class="st-h">Your weekly limit lasts longer</h2>' +
       '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">+' + esc(big) + '</span></p>' +
-      '<p class="st-lead">of work in every weekly limit, about +' + pct + '% more work, from everything Token Optimizer saved since ' + esc(since) + ' (estimated)</p>' +
+      '<p class="st-lead">of work in every weekly limit, about +' + pct + '% more work, from everything saved since ' + esc(since) + ' (estimated)</p>' +
     '</div>' +
     '<div class="st-limits__body">' + bars + (warm || '') + f.fold('How this is calculated', method) + '</div></div>';
 }

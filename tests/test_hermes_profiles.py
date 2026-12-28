@@ -149,7 +149,8 @@ def test_secondary_profile_checkpoint_is_written_in_that_profile(plugin, profile
     assert not _outside(default, secondary, f"checkpoints/{sid}-*.md")
 
 
-def test_secondary_profile_tool_results_are_archived_in_that_profile(plugin, profiles):
+def test_secondary_profile_tool_results_are_archived_in_that_profile(plugin, profiles, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_IMMUTABLE_MCP_TOOLS", "mcp__docs__fetch")
     default, secondary = profiles
     sid = "20261028_101500_tool01"
     with scope(secondary):

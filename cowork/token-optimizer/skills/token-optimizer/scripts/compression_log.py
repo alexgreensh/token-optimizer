@@ -31,7 +31,7 @@ from pathlib import Path
 from plugin_env import resolve_snapshot_dir
 
 try:
-    from token_estimate import estimate_tokens as _estimate_tokens
+    from token_estimate import estimate_host_billed_tokens as _estimate_tokens
 except Exception:  # pragma: no cover - fail-open if shared estimator missing
     def _estimate_tokens(text: str) -> int:
         if not text:
@@ -133,6 +133,8 @@ def log_compression_event(
     detail: str | None = None,
     original_tokens: int | None = None,
     compressed_tokens: int | None = None,
+    idempotency_key: str | None = None,
+    delivery: tuple | None = None,
 ) -> None:
     """Write one compression_events row. Fail-open: never raises.
 
@@ -144,6 +146,9 @@ def log_compression_event(
     the caller already has accurate counts (e.g. the first-read shadow path holds
     the file's token estimate and the skeleton's `replacement_tokens_est`). This
     avoids re-encoding multi-megabyte content on the hot PreToolUse path.
+
+    `delivery` is ``(hook payload, raw output, text handed to the host)`` when the
+    saving depends on the host using that text (see compression_verify).
     """
     conn: sqlite3.Connection | None = None
     try:
@@ -202,6 +207,25 @@ def log_compression_event(
                 has_origin = False
         origin_cols = ", origin" if has_origin else ""
         origin_mark = ", ?" if has_origin else ""
+        has_idem = False
+        if idempotency_key:
+            has_idem = "backfill_key" in cols
+            if not has_idem:
+                try:
+                    conn.execute("ALTER TABLE compression_events ADD COLUMN backfill_key TEXT")
+                    has_idem = True
+                except sqlite3.Error:
+                    has_idem = False
+            if has_idem:
+                try:
+                    conn.execute(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS idx_compression_events_backfill_key "
+                        "ON compression_events (backfill_key) WHERE backfill_key IS NOT NULL"
+                    )
+                except sqlite3.Error:
+                    has_idem = False
+        idem_cols = ", backfill_key" if has_idem else ""
+        idem_mark = ", ?" if has_idem else ""
         values = (datetime.now().isoformat(), session_id, session_uuid, feature, command_pattern,
                   original_tokens, compressed_tokens, ratio,
                   1 if quality_preserved else 0,
@@ -209,14 +233,20 @@ def log_compression_event(
                   detail, resolved_model, safe_tier)
         if has_origin:
             values = values + (_run_origin(),)
-        conn.execute(
-            "INSERT INTO compression_events "
+        if has_idem:
+            values = values + (str(idempotency_key),)
+        insert_verb = "INSERT OR IGNORE" if has_idem else "INSERT"
+        event = conn.execute(
+            insert_verb + " INTO compression_events "
             "(timestamp, session_id, session_uuid, feature, command_pattern, original_tokens, "
             "compressed_tokens, compression_ratio, quality_preserved, verified, detail, model, tier"
-            + origin_cols + ") "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" + origin_mark + ")",
+            + origin_cols + idem_cols + ") "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" + origin_mark + idem_mark + ")",
             values,
         )
+        if delivery and event.rowcount > 0:
+            import compression_verify
+            compression_verify.track(conn, event.lastrowid, *delivery)
         conn.commit()
         for suffix in ("", "-wal", "-shm"):
             _chmod_private(Path(str(TRENDS_DB) + suffix))

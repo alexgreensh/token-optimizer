@@ -30,7 +30,7 @@ These run on parsed session history and your project config.
 | Output waste | Output tokens disproportionate to the complexity of the task. |
 | Cache instability | CLAUDE.md patterns that break Anthropic's prefix-based prompt cache, so the prefix is re-written. |
 | WebSearch routing | Heavy web search or fetch usage that a cheaper routing choice would serve. |
-| PDF ingestion | Large PDF or image reads that inflate context when a cached or trimmed read would do. |
+| PDF ingestion | Large PDF or image reads that inflate context when a cached or trimmed read would do. Recorded only, no note to the model. |
 
 <Aside type="note" title="Two detectors run at the hook, not the report">
 Ten of the twelve run in the report batch (session history or config). WebSearch routing is a post-hoc nudge over trend data, and PDF ingestion runs inline at the read-cache hook. All twelve surface through the same coach and audit reports.

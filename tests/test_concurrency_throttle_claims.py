@@ -119,7 +119,7 @@ def test_throttle_not_concurrently_reachable_via_worker(tmp_path, monkeypatch):
     # Lock is acquired first, and None causes early return.
     assert "_acquire_session_end_flush_lock()" in worker
     assert "if lock_dir is None:" in worker
-    assert "return" in worker[worker.index("if lock_dir is None:"):worker.index("_install_hook_budget")]
+    assert "return" in worker[worker.index("if lock_dir is None:"):worker.index("session_flush_lock.limit(")]
     # Throttle check comes after the lock guard.
     lock_pos = worker.index("_acquire_session_end_flush_lock()")
     throttle_pos = worker.index("_session_refresh_due()")

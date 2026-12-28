@@ -1,4 +1,5 @@
 import type { SessionStore } from "../storage/session-store.js";
+import { createHash } from "node:crypto";
 
 const STALE_READ_DISTANCE_THRESHOLD = 120;
 const BLOAT_THRESHOLD_CHARS = 4000;
@@ -66,16 +67,60 @@ export interface BloatedResultsResult {
   estimatedWasteTokens: number;
 }
 
+// A synthetic assistant row has no evidence of use. Match distinctive
+// identifiers and quoted lines in subsequent tool inputs or completed replies.
+// Keep bounded fingerprints in memory only, never the actual tool output.
+const pending = new WeakMap<SessionStore, Map<number, Set<string>>>();
+const cited = new WeakMap<SessionStore, Set<number>>();
+
+function fingerprints(text: string): Set<string> {
+  const hashes = new Set<string>();
+  const sample = text.length <= 8192 ? text : text.slice(0, 4096) + "\n" + text.slice(-4096);
+  for (const line of sample.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length >= 24 && trimmed.length <= 256) hashes.add(trimmed);
+    for (const word of trimmed.match(/[\w./:-]{12,128}/g) ?? []) {
+      if (/[0-9_./:-]/.test(word)) hashes.add(word);
+      if (hashes.size >= 32) break;
+    }
+    if (hashes.size >= 32) break;
+  }
+  return new Set([...hashes].map(value => createHash("sha256").update(value).digest("hex")));
+}
+
+export function trackResult(store: SessionStore, idx: number, text: string): void {
+  if (text.length < BLOAT_THRESHOLD_CHARS) return;
+  const active = pending.get(store) ?? new Map<number, Set<string>>();
+  for (const start of active.keys()) if (idx - start >= 10) active.delete(start);
+  active.set(idx, fingerprints(text));
+  pending.set(store, active);
+}
+
+export function referenceResult(store: SessionStore, idx: number, text: string): void {
+  const active = pending.get(store);
+  if (!active?.size || !text) return;
+  const used = fingerprints(text);
+  for (const [start, identifiers] of active) {
+    if (idx > start + 10) {
+      active.delete(start);
+      continue;
+    }
+    if (idx <= start || ![...identifiers].some(key => used.has(key))) continue;
+    active.delete(start);
+    const hits = cited.get(store) ?? new Set<number>();
+    hits.add(start);
+    if (hits.size > 2000) hits.delete(hits.values().next().value!);
+    cited.set(store, hits);
+  }
+}
+
+export function resetReferences(store: SessionStore): void {
+  pending.delete(store);
+  cited.delete(store);
+}
+
 export function detectBloatedResults(store: SessionStore, limit: number): BloatedResultsResult {
   const results = store.getRecentToolResults(limit);
-  const messages = store.getRecentMessages(limit);
-
-  // Sort ascending by idx so the early-break on idx > r.idx + 10 works correctly
-  // (DB returns DESC by id, but we need ASC by operation index for lookahead).
-  // `results` order does not affect the per-result scan, but sort it too so the
-  // two arrays share one ordering invariant and future edits stay correct.
-  messages.sort((a, b) => a.idx - b.idx);
-  results.sort((a, b) => a.idx - b.idx);
 
   let bloatedCount = 0;
   let wasteTokens = 0;
@@ -83,16 +128,7 @@ export function detectBloatedResults(store: SessionStore, limit: number): Bloate
   for (const r of results) {
     if (r.result_size < BLOAT_THRESHOLD_CHARS) continue;
 
-    let wasReferenced = false;
-    for (const m of messages) {
-      if (m.idx > r.idx && m.role === "assistant" && m.is_substantive) {
-        wasReferenced = true;
-        break;
-      }
-      if (m.idx > r.idx + 10) break;
-    }
-
-    if (!wasReferenced) {
+    if (!cited.get(store)?.has(r.idx)) {
       bloatedCount++;
       wasteTokens += Math.floor(r.result_size / CHARS_PER_TOKEN);
     }

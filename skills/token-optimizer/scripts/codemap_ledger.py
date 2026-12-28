@@ -23,6 +23,7 @@ agent's tools.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -84,11 +85,14 @@ def session_id_from_env() -> str:
     return "unknown"
 
 
-def _connect() -> sqlite3.Connection:
+def _connect(timeout_ms=3000) -> sqlite3.Connection:
     db = _trends_db()
     db.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db), timeout=3.0)
-    conn.execute("PRAGMA busy_timeout=3000")
+    conn = sqlite3.connect(str(db), timeout=timeout_ms / 1000)
+    conn.execute(f"PRAGMA busy_timeout={timeout_ms}")
+    if timeout_ms == 0:
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(codemap_failures)")}
     for column in ("stage", "code"):
@@ -130,13 +134,23 @@ def _read_pending() -> Dict:
 
 def _write_pending(data: Dict) -> None:
     p = _pending_path()
+    tmp = None
     try:
+        import tempfile
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".pending-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, separators=(",", ":")))
         os.replace(tmp, p)
+        tmp = None
     except OSError:
         pass
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def log_lookup(
@@ -203,18 +217,95 @@ def note_read(file_path: str, *, now: Optional[float] = None) -> bool:
         return False
     if not ids:
         return False
+    # The resolver owns SQLite. Publish one private ticket without waiting
+    # for its writer or committing a separate transaction in the Read hook.
     try:
-        conn = _connect()
-        try:
-            for eid in ids:
-                conn.execute("INSERT INTO codemap_reads VALUES (?,?,?)", (int(eid), str(file_path), now))
-                conn.execute("UPDATE codemap_events SET reads_after=reads_after+1 WHERE id=?", (int(eid),))
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:
+        from read_savings import _enqueue
+        _enqueue(_pending_path().parent / "followups",
+                 {"ids": ids, "path": str(file_path), "ts": now})
+        return True
+    except OSError:
         return False
-    return True
+
+
+def _read_key(path):
+    # SQLite TEXT cannot represent the surrogate escapes Python uses for
+    # non-UTF-8 filenames. Preserve these paths losslessly as distinct BLOBs.
+    try:
+        path.encode("utf-8")
+        return path
+    except UnicodeEncodeError:
+        return path.encode("utf-8", "surrogatepass")
+
+
+def _replay_followups(conn):
+    """Apply visible tickets before estimating avoided reads, in the same transaction."""
+    tickets = []
+    changed = set()
+    for path in (_pending_path().parent / "followups").glob("*.json"):
+        try:
+            ticket = json.loads(path.read_text(encoding="utf-8"))
+            file_path, ts = ticket["path"], float(ticket["ts"])
+            ids = ticket["ids"]
+            if (not isinstance(file_path, str) or not math.isfinite(ts) or not isinstance(ids, list)
+                    or not all(type(eid) is int and 0 < eid < 2**63 for eid in ids)):
+                raise ValueError("invalid follow-up ticket")
+            file_path = _read_key(file_path)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            from read_savings import _quarantine
+            _quarantine(path)
+            continue
+        for eid in ids:
+            # After a crash between commit and unlink, the same observation
+            # can reappear while its lookup is still inside the window.
+            inserted = conn.execute(
+                "INSERT INTO codemap_reads SELECT id, ?, ? FROM codemap_events "
+                "WHERE id=? AND kind='lookup' AND status IN ('pending','resolved') "
+                "AND ts_epoch<=? AND ts_epoch>=? "
+                "AND NOT EXISTS (SELECT 1 FROM codemap_reads WHERE event_id=? AND path=? AND ts_epoch=?)",
+                (file_path, ts, eid, ts, ts - FOLLOWUP_WINDOW_S, eid, file_path, ts))
+            if inserted.rowcount:
+                conn.execute("UPDATE codemap_events SET reads_after=reads_after+1 WHERE id=?", (eid,))
+                changed.add(eid)
+        tickets.append(path)
+    return tickets, changed
+
+
+def _avoided(conn, eid, cov_raw):
+    try:
+        cov = json.loads(cov_raw or "[]")
+    except ValueError:
+        cov = []
+    read = {r[0] for r in conn.execute("SELECT path FROM codemap_reads WHERE event_id=?", (eid,))}
+    return sum(int(t) for p, t in cov if _read_key(p) not in read)
+
+
+def _correct_late_reads(conn, changed):
+    """Undo only the credit the original session batch would have lost."""
+    correction = 0
+    for eid in changed:
+        row = conn.execute(
+            "SELECT session_id, resolved_ts, covered, avoided_tokens FROM codemap_events "
+            "WHERE id=? AND status='resolved'", (eid,)).fetchone()
+        if not row:
+            continue
+        sid, resolved, covered, old = row
+        avoided = _avoided(conn, eid, covered)
+        if avoided >= old:
+            continue
+        # A session was credited only for its positive net in this resolution.
+        # Recompute the remaining credit before each correction, including
+        # earlier corrections in the same transaction.
+        net, = conn.execute(
+            "SELECT SUM(avoided_tokens - answer_tokens) FROM codemap_events "
+            "WHERE kind='lookup' AND status='resolved' AND session_id IS ? AND resolved_ts=?",
+            (sid, resolved)).fetchone()
+        debit = min(old - avoided, max(0, net))
+        conn.execute("UPDATE codemap_events SET avoided_tokens=? WHERE id=?", (avoided, eid))
+        if debit and not _book_savings("codemap_lookup", -debit, sid, "late follow-up Read", transaction=conn):
+            raise sqlite3.IntegrityError("missing code-map correction")
+        correction -= debit
+    return correction
 
 
 def resolve_pending(*, now: Optional[float] = None, window_s: float = FOLLOWUP_WINDOW_S) -> Dict[str, int]:
@@ -226,18 +317,16 @@ def resolve_pending(*, now: Optional[float] = None, window_s: float = FOLLOWUP_W
     except Exception:
         return out
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        tickets, changed = _replay_followups(conn)
+        out["booked"] = _correct_late_reads(conn, changed)
         rows = conn.execute(
             "SELECT id, session_id, answer_tokens, covered FROM codemap_events "
             "WHERE kind='lookup' AND status='pending' AND ts_epoch < ? LIMIT 500",
             (now - window_s,)).fetchall()
         by_session: Dict[str, List[int]] = {}
         for eid, sid, ans, cov_raw in rows:
-            try:
-                cov = json.loads(cov_raw or "[]")
-            except ValueError:
-                cov = []
-            read = {r[0] for r in conn.execute("SELECT path FROM codemap_reads WHERE event_id=?", (eid,))}
-            avoided = sum(int(t) for p, t in cov if p not in read)
+            avoided = _avoided(conn, eid, cov_raw)
             conn.execute(
                 "UPDATE codemap_events SET status='resolved', avoided_tokens=?, resolved_ts=? WHERE id=?",
                 (avoided, now, eid))
@@ -247,16 +336,24 @@ def resolve_pending(*, now: Optional[float] = None, window_s: float = FOLLOWUP_W
             out["resolved"] += 1
             out["avoided_tokens"] += avoided
             out["answer_tokens"] += int(ans or 0)
+        # The estimate and its correction must commit alongside their evidence.
+        for sid, (avoided, answers) in by_session.items():
+            net = avoided - answers
+            if net > 0:
+                detail = f"lookups resolved; avoided={avoided} answers={answers}"
+                if not _book_savings("codemap_lookup", net, sid, detail, transaction=conn):
+                    raise sqlite3.IntegrityError("missing code-map credit")
+                out["booked"] += net
         conn.commit()
     except Exception:
-        return out
+        return dict.fromkeys(out, 0)
     finally:
         conn.close()
-    # Net per session: lookups that did not help still cost their answers.
-    for sid, (avoided, answers) in by_session.items():
-        net = avoided - answers
-        if net > 0 and _book_savings("codemap_lookup", net, sid, f"lookups resolved; avoided={avoided} answers={answers}"):
-            out["booked"] += net
+    for ticket in tickets:
+        try:
+            ticket.unlink(missing_ok=True)
+        except OSError:
+            pass
     if rows:
         try:
             if _read_pending() and float(_read_pending().get("until") or 0) < now:
@@ -271,7 +368,7 @@ def log_outline_served(file_path: str, file_tokens: int, outline_tokens: int, se
     net = max(0, int(file_tokens) - int(outline_tokens))
     now = time.time()
     try:
-        conn = _connect()
+        conn = _connect(timeout_ms=0)
         try:
             conn.execute(
                 "INSERT INTO codemap_events (timestamp, ts_epoch, session_id, kind, command, answer_tokens, "
@@ -288,7 +385,7 @@ def log_outline_served(file_path: str, file_tokens: int, outline_tokens: int, se
     return net
 
 
-def _book_savings(event_type: str, tokens: int, session_id: str, detail: str) -> bool:
+def _book_savings(event_type: str, tokens: int, session_id: str, detail: str, *, transaction=None) -> bool:
     """Write through read_cache's savings writer (pricing, uuid join, origin)."""
     try:
         import read_cache
@@ -296,23 +393,9 @@ def _book_savings(event_type: str, tokens: int, session_id: str, detail: str) ->
         # resolver so a long-lived importer never writes a stale trends.db.
         read_cache.SNAPSHOT_DIR = _snapshot_dir()
         read_cache.TRENDS_DB = _trends_db()
-        before = _count_rows(event_type)
-        read_cache._log_savings_event(event_type, int(tokens), session_id, detail)
-        return _count_rows(event_type) > before
+        return read_cache._log_savings_event(event_type, int(tokens), session_id, detail, transaction=transaction)
     except Exception:
         return False
-
-
-def _count_rows(event_type: str) -> int:
-    try:
-        conn = sqlite3.connect(str(_trends_db()), timeout=3.0)
-        try:
-            return int(conn.execute("SELECT COUNT(*) FROM savings_events WHERE event_type=?",
-                                    (event_type,)).fetchone()[0])
-        finally:
-            conn.close()
-    except Exception:
-        return -1
 
 
 def summary(days: int = 30) -> Dict[str, int]:

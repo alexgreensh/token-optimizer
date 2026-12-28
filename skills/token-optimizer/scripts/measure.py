@@ -69,43 +69,29 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """
 from __future__ import annotations
 
-import bisect
 import copy
 import errno
 import hashlib
-import heapq
-import hmac
 import io
 import itertools
 import json
 import math
 import os
 import stat
-import glob
 import re
-import secrets
 import shlex
 import signal
 import sqlite3
 import subprocess
 import sys
 import threading
-import tempfile
-import textwrap
 import time
 import types
-import unicodedata
-import platform
 import posixpath
-import shutil
 from collections import Counter, deque
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
-try:
-    import tomllib
-except ImportError:  # Python 3.9/3.10, without runtime pip dependencies
-    from _measure._vendor import tomli as tomllib
 
 
 def _redirect_bytecode_out_of_repo():
@@ -147,10 +133,7 @@ def _redirect_bytecode_out_of_repo():
         pass
 
 
-# Only for a direct CLI run: an importing process (a hook runner, the test
-# suite) already chose its bytecode location, and must not have its
-# environment rewritten by an import. (Spelled as a tuple test: the plain
-# main-guard line must appear only once in this file, see below.)
+# Direct CLI runs only. Keep the unique main guard at the entry point.
 if __name__ in ("__main__",):
     _redirect_bytecode_out_of_repo()
     # A leading `--runtime NAME` must reach the environment BEFORE plugin_env
@@ -161,9 +144,9 @@ if __name__ in ("__main__",):
     from runtime_env import consume_runtime_flag as _consume_runtime_flag_early
     sys.argv[:] = _consume_runtime_flag_early(sys.argv, os.environ)
 
-from _measure import install_baseline as _install_baseline, routing_credit as _routing_credit, _compat as _measure_compat, counted_pricing_v5 as _counted_pricing_v5, transcript_backfill as _transcript_backfill, counted_subagents as _counted_subagents, headline as _headline, structural_report as _structural_report
+from _measure import report_work as _report_work, install_baseline as _install_baseline, routing_credit as _routing_credit, _compat as _measure_compat
 _measure_providers = _measure_compat.prepare(sys.modules[__name__]); _measure_providers.update(routing_credit=_routing_credit, install_baseline=_install_baseline)
-from _measure import counted_cap as _counted_cap, output_reread as _output_reread, transcript_product as _transcript_product  # noqa: E402
+from _measure import counted_cap as _counted_cap  # noqa: E402
 from hook_io import read_stdin_hook_input as _read_stdin_hook_input_shared
 from hook_runtime import (
     HookDeadline,
@@ -182,6 +165,7 @@ from plugin_env import (
 )
 from utf8_io import enforce_utf8_io, reexec_in_utf8_mode
 from runtime_env import (
+    ARCHIVE_FALLBACK_RUNTIMES as _EXPAND_FALLBACK_RUNTIMES,
     _safe_home, claude_home, consume_runtime_flag, detect_runtime, hint_python, is_cowork,
     is_claude_code_cloud, project_config_value, run_origin,
     runtime_home, runtime_name_for_humans, shell_path, _windows_hints,
@@ -215,16 +199,20 @@ _run_script_child = _measure_compat.bind(_measure_providers['runtime']._run_scri
 _detached_python_exe = _measure_compat.bind(_measure_providers['runtime']._detached_python_exe, __name__)
 
 
-import antigravity_session
-import checkpoint_state
-import codex_io
-import codex_session
+if not _measure_providers.deferred:  # hooks resolve these through _compat on first use
+    from _measure import counted_pricing_v5 as _counted_pricing_v5, counted_subagents as _counted_subagents
+    from _measure import headline as _headline, output_reread as _output_reread
+    import antigravity_session, copilot_session, cursor_session, hermes_session
+    import codex_state, deterministic_candidates, platform, textwrap, unicodedata
+    import bisect, glob, heapq, hmac, secrets, tempfile, shutil
+    import checkpoint_state, codex_io, codex_session
+    from _measure import structural_report as _structural_report, transcript_backfill as _transcript_backfill
+    from _measure import transcript_product as _transcript_product
+    try:
+        import tomllib
+    except ImportError:  # Python 3.9/3.10
+        from _measure._vendor import tomli as tomllib
 from session_activity import activity_days as _activity_days, activity_bounds as _activity_bounds, activity_coverage, ensure_activity_schema, ensure_activity_view, repair_activity_dates
-import deterministic_candidates
-import codex_state
-import copilot_session
-import cursor_session
-import hermes_session
 
 CHARS_PER_TOKEN = 4.0
 _SKILL_DESC_TRUNCATION_LIMIT = 1536
@@ -252,7 +240,7 @@ _CLAUDE_TARGET_CMDS = frozenset(
         "ensure-health", "setup-hook", "setup-all-hooks",
         "cleanup-duplicate-hooks", "setup-daemon", "setup-quality-bar",
         "setup-smart-compact", "inject-routing", "inject-coach",
-        "setup-coach-injection", "check-staleness", "subagent-cache",
+        "setup-coach-injection", "check-staleness", "subagent-cache", "skill-listing",
         # The dashboard daemon serves Claude-targeted data and derives its
         # port/label identity from the runtime ternaries, which default to
         # Claude for unknown runtimes — wrong identity under a foreign host.
@@ -595,7 +583,7 @@ _FALLBACK_CLAUDE_MODELS = {
     "mythos_5": {"input": 10.0, "output": 50.0, "cache_read": 1.0, "cache_write": 12.5, "cache_write_1h": 20.0},
     "mythos_5_1": {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5, "cache_write_1h": 20.0}, "mythos_5_2": {"input": 8.0, "output": 40.0, "cache_read": 0.2, "cache_write": 10.0, "cache_write_1h": 16.0},
     # Opus 5.5 is $4/$20 with 0.05x cache reads; Opus 4.5+ is $5/$25; Opus <=4.1 is $15/$75.
-    "opus_5_5": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0},
+    "opus_5_5": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0}, "opus_5_6": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0},
     "opus":   {"input": 5.0,  "output": 25.0, "cache_read": 0.5,  "cache_write": 6.25,  "cache_write_1h": 10.0},
     "opus_3":  {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75, "cache_write_1h": 30.0},
     "opus_4":  {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75, "cache_write_1h": 30.0},
@@ -613,7 +601,7 @@ _FALLBACK_CLAUDE_MODELS = {
     "sonnet_4_6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75, "cache_write_1h": 6.0},
     "sonnet_5": {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 2.5, "cache_write_1h": 4.0},
     # Sonnet 5.5's cache reads are 0.05x input ($0.10), not the usual 0.1x.
-    "sonnet_5_5": {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5, "cache_write_1h": 4.0},
+    "sonnet_5_5": {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5, "cache_write_1h": 4.0}, "sonnet_5_6": {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5, "cache_write_1h": 4.0},
     # Sonnet 4.6 / 4.5 / 4.0 keep the $3/$15 card. Sonnet 5 (2026-06-30) is $2/$10,
     # so one shared "sonnet" bucket silently misprices the older generation by 50%.
     "sonnet_legacy": {"input": 3.0,  "output": 15.0, "cache_read": 0.3,  "cache_write": 3.75,  "cache_write_1h": 6.0},
@@ -1257,7 +1245,7 @@ _context_window_for_model_str = _measure_compat.bind(_measure_providers['audit']
 # the settings reference:
 #   precedence: env CLAUDE_CODE_AUTO_COMPACT_WINDOW > per-model
 #   modelSettings[<canonical id>].autoCompactWindow (written by /autocompact)
-#   > top-level autoCompactWindow > default (~967K on 1M-native models, the
+#   > top-level autoCompactWindow > default (~367K on 1M-native models, the
 #   model limit on 200K models). Explicit values clamp to 100000..1000000 and
 #   cap at the model's own window. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is then the
 #   percentage of the window already used when compaction runs -- lower values
@@ -1272,8 +1260,9 @@ _context_window_for_model_str = _measure_compat.bind(_measure_providers['audit']
 # ---------------------------------------------------------------------------
 _COMPACT_WINDOW_MIN = 100_000
 _COMPACT_WINDOW_MAX = 1_000_000
-# Native 1M models compact at ~967K by default (docs: "approximately 967K").
-_COMPACT_WINDOW_1M_DEFAULT = 967_000
+# Native 1M models compact at about 367K by default since Claude Code 2.1.334
+# (docs: "On auto at 400K, compaction runs at about 367K tokens"). It was 967K before.
+_COMPACT_WINDOW_1M_DEFAULT = 367_000
 
 
 # Host parse of CLAUDE_CODE_AUTO_COMPACT_WINDOW (Claude Code 2.1.296 Dd/FOo/GFe):
@@ -1765,7 +1754,7 @@ _extract_topic = _measure_compat.bind(_measure_providers['sessions']._extract_to
 
 
 _parse_session_jsonl_cache = {}
-_PARSE_CACHE_MAX = 2000
+_PARSE_CACHE_MAX = 32
 
 
 # A slash-command invocation is written into the user turn as
@@ -2231,7 +2220,7 @@ _FEATURE_FIRST_READ_EDIT_FOLLOWUP = "first_read_edit_followup"
 # (archive_result._AGENT_RESULT_HARM_PCT) so this label never drifts from the
 # backfill number. Fail-open to a bare label if the import is unavailable.
 try:
-    from archive_result import _AGENT_RESULT_HARM_PCT as _AGENT_HARM_PCT
+    from recovery_output import AGENT_RESULT_HARM_PCT as _AGENT_HARM_PCT
     _AGENT_RESULT_LABEL = (
         f"Agent/Task result (measure-only, harm {_AGENT_HARM_PCT:.0f}%)"
     )
@@ -3524,7 +3513,7 @@ _session_mix_class_terms = _measure_compat.bind(_measure_providers['pricing']._s
 # 1h cache-write rate of the avoided reload (v5.13.1 resume_lean rework); it is
 # estimated-tier and never reaches the counted headline, so the reprice leaves
 # its rows exactly as logged.
-_REPRICE_SKIP_EVENT_TYPES = frozenset({"resume_lean"})
+_REPRICE_SKIP_EVENT_TYPES = frozenset({"resume_lean", "expand_round_trip"})
 
 # Token class each event type's avoided tokens belong to. The default is fresh
 # input. A measured verbosity reduction is output tokens (counted from the
@@ -3539,7 +3528,8 @@ _EVENT_RATE_CLASS = {"verbosity_steer_measured": "output", "verbosity_steer": "o
 _REPRICE_SQL = _sql_variants(
     "SELECT {day}, " + _counted_cap.reexpand_type("e") + ", SUM(e.tokens_saved), SUM(e.cost_saved_usd), {mu}, {amu}, {mdl} "
     "FROM {table} e "
-    "LEFT JOIN session_log s ON e.session_uuid = s.session_uuid "
+    "LEFT JOIN session_log s ON s.rowid = (SELECT MAX(owner.rowid) FROM session_log owner "
+    "WHERE owner.session_uuid = e.session_uuid) "
     "WHERE e.timestamp >= ? {scope}"
     "GROUP BY 1, 2, e.session_uuid, 7",
     table={"counted_savings_events": "counted_savings_events", "savings_events": "savings_events"},
@@ -3558,20 +3548,8 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 
 
 # ---------------------------------------------------------------------------
-# The cumulative COUNTED number for the "Counted to date" card.
-# Method: context REMOVALS only, trajectory held fixed -- each removal's
-# prevented re-reads are the deduped API turns from the event to the next REAL
-# compact_boundary in its own session, priced at that turn's model cache-read
-# rate. resume_lean (counterfactual lever) and opportunity/unapplied rows are
-# excluded; the one-shot floor prices each removal once at the input rate of
-# the first call after it. Pre-ledger months (before _COUNTED_LEDGER_ERA_START)
-# are represented by the transcripts' own "Full result archived" markers so
-# thin early logging cannot zero the period out.
-# ---------------------------------------------------------------------------
-
-# Removal event classes that ride the context until compaction -- METERED
-# magnitudes only: the counted card may only
-# compound removals whose token count was measured. Deliberately absent:
+# The cumulative counted ledger follows removals through compaction.
+# Only measured changes to context count through compaction. Deliberately absent:
 #   * resume_lean -- estimated tier; the avoided reload is a counterfactual;
 #   * checkpoint_restore -- estimated tier; the credit is the working set the
 #     resume WOULD have re-read, inferred from session reads, never observed;
@@ -3580,29 +3558,27 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 #     estimated tier, so a counted annuity here would cross tiers);
 #   * verbosity_* -- output reductions are estimated, not counted removals.
 _COUNTED_SE_EVENT_TYPES = (
-    "tool_archive", "tool_archive_reexpand", "tool_archive_refetch_block",
-    "structure_map", "delta_read", "delta_read_reread", "codemap_outline", "builtin_grep", "builtin_glob", "big_read_preview",
+    "tool_archive", "tool_archive_reexpand", "refetch_denial",
+    "structure_map", "delta_read", "delta_read_reread", "codemap_outline", "read_retry_cost",
+    "builtin_grep", "builtin_glob", "big_read_preview", "contextignore_block", "redundant_block",
 )
 # compression_events features that are bookkeeping, not removals.
 _COUNTED_CE_EXCLUDED_FEATURES = (
     "quality_nudge", "loop_detection", "cohort_demoted", "fresh_session_nudge",
     "cache_drop_warning", "first_read_edit_followup",
-    "delta_read", "delta_read_reread",  # read_cache emits both ledgers; savings_events owns this key and its debit
-    "structure_map", "big_read_preview",  # same: logged to both ledgers, savings_events owns it
+    "delta_read", "delta_read_reread", "read_retry_cost",  # signed effects belong to savings_events
+    "structure_map", "big_read_preview", "contextignore_block", "redundant_block",  # same: savings_events owns it
 )
-# Ledger events count from here; earlier months use transcript markers instead
-# (the Mar-Apr ledger logged 4+13 events against 73+232 physical markers).
+# Ledger events count from here; earlier months use the pointers in the
+# transcripts' tool results instead (_measure/counted_markers.py).
 _COUNTED_LEDGER_ERA_START = "2026-05-01"
-# Old-format markers carry no size; median of the 33 sized Mar-May markers.
-_COUNTED_MARKER_MEDIAN_TOKENS = 3100
-_COUNTED_MARKER_RX = re.compile(r"Full result archived(?: \(([0-9,]+) chars\))?")
 # Per-collect-pass caps: the backlog drains over flushes (same philosophy as
 # _COLLECT_MAX_PER_RUN); `counted-backfill` runs uncapped interactively.
 _COUNTED_MAX_SESSIONS_PER_PASS = 8
 _COUNTED_MARKER_FILES_PER_PASS = 120
 _COUNTED_PASS_DEADLINE_SECONDS = 6.0
-_COUNTED_META_MARKER_DONE = "counted_marker_backfill_done"
-_COUNTED_META_MARKER_CURSOR = "counted_marker_backfill_cursor"
+_COUNTED_META_MARKER_DONE = "counted_result_pointer_backfill_done"
+_COUNTED_META_MARKER_CURSOR = "counted_result_pointer_backfill_cursor"
 
 
 _counted_event_utc = _measure_compat.bind(_measure_providers['savings']._counted_event_utc, __name__)
@@ -3964,7 +3940,7 @@ _dedupe_session_rows = _measure_compat.bind(_measure_providers['sessions']._dedu
 #   None     hook path: the per-pass caps every flush has always used.
 #   "inline" a user-run collect (dashboard skill, terminal): no session-count
 #            caps, each stage stopped by a wall-clock budget instead.
-#   "full"   the detached upgrade drain: no caps at all, commits often so
+#   "full"   the detached upgrade drain: paced CPU slices, commits often so
 #            hook collects running at the same time are never locked out.
 _COLLECT_DRAIN_BUDGETS = {
     None: {"count_capped": True, "parse_seconds": None, "commit_batch": None,
@@ -4489,7 +4465,7 @@ _existing_line_ending = _measure_compat.bind(_measure_providers['lifecycle']._ex
 _note_settings_os_error = _measure_compat.bind(_measure_providers['lifecycle']._note_settings_os_error, __name__)
 
 
-_write_settings_atomic_locked = _measure_compat.bind(_measure_providers['lifecycle']._write_settings_atomic_locked, __name__, defaults=(None, True, None,))
+_write_settings_atomic_locked = _measure_compat.bind(_measure_providers['lifecycle']._write_settings_atomic_locked, __name__, defaults=(None, True, None, None))
 
 
 _merge_concurrent_settings = _measure_compat.bind(_measure_providers['lifecycle']._merge_concurrent_settings, __name__, defaults=(None,))
@@ -5108,7 +5084,7 @@ _external_memory_present = _measure_compat.bind(_measure_providers['quality_arch
 _QUALITY_CACHE_RETENTION_DAYS = _int_env("TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS", 7)
 _CHECKPOINT_EVENT_MAX = _int_env("TOKEN_OPTIMIZER_CHECKPOINT_EVENT_MAX", 1000)
 _TRENDS_RETENTION_DAYS = _int_env("TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS", 0)  # 0 = unlimited
-_ARCHIVE_RETENTION_HOURS = _int_env("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS", 24)
+_ARCHIVE_RETENTION_HOURS = _int_env("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS", 168)
 
 # Progressive checkpoint thresholds (% fill, fires once each per session)
 _PROGRESSIVE_BANDS = [20, 35, 50, 65, 80]
@@ -5480,11 +5456,6 @@ _log_reexpand_debit = _measure_compat.bind(_measure_providers['quality_archive']
 
 
 _find_archive_entry = _measure_compat.bind(_measure_providers['quality_archive']._find_archive_entry, __name__, defaults=(None, False,))
-
-
-# Every runtime whose archive an unpinned expand may fall back to, in lookup order.
-_EXPAND_FALLBACK_RUNTIMES = ("claude", "codex", "hermes", "copilot", "cursor",
-                             "opencode", "antigravity", "grok", "devin")
 
 
 _expand_may_cross_runtimes = _measure_compat.bind(_measure_providers['quality_archive']._expand_may_cross_runtimes, __name__)
@@ -6126,11 +6097,7 @@ generate_compact_instructions = _measure_compat.bind(_measure_providers['continu
 
 
 _DYNAMIC_COMPACT_CAP = 2500
-_STATIC_COMPACT_FALLBACK = (
-    "COMPACTION GUIDANCE: Preserve code changes, key decisions, "
-    "and file paths. Discard intermediate attempts, explanations, "
-    "and verbose tool output."
-)
+from hook_io import COMPACT_FALLBACK as _STATIC_COMPACT_FALLBACK
 
 _MODE_PRESERVE_HINTS = {
     "code": "Focus: preserve edited files, their test files, and build output. Drop exploration reads.",
@@ -6357,13 +6324,8 @@ _NUDGE_FOLLOWTHROUGH_WINDOW_SECONDS = 600  # 10 minutes
 _LOOP_SESSION_CAP = 2
 _LOOP_LAST_MESSAGES = 4
 
-# Transient nudge/loop/warning state that must survive across the separate
-# UserPromptSubmit and PostCompact hook processes. compute_quality_score() builds
-# a fresh result each run, so quality_cache() carries these forward from the prior
-# on-disk cache. Any new "_nudge_*"/"_loop_*"/"_warn_*"/warning-dedup key set in
-# _maybe_nudge, _maybe_loop_warning, or _maybe_quality_warn MUST be registered
-# here — a sibling key silently missing from this set is exactly what broke the
-# nudge follow-through credit (A6).
+# quality_cache carries these counters across refreshes. Score warnings and
+# optional verbosity steering have independent caps and cooldowns.
 _COMPACT_BUMP_WINDOW_S = 60
 _COMPACT_BOUNDARY_FRESH_S = 120
 _COMPACT_TAIL_BYTES = 4 << 20
@@ -6381,6 +6343,8 @@ _CARRY_KEYS = (
     "_nudge_count",
     "_nudge_last_epoch",
     "_nudge_previous_score",
+    "nudge_count",
+    "last_nudge_time",
     "_fresh_nudge_fired",
     "_loop_warning_count",
     "progressive_bands_captured",
@@ -6675,15 +6639,15 @@ V5_FEATURES = {**__import__('_measure.keepwarm_economics', fromlist=['feature_se
     "first_read_active": {
         "env_var": "TOKEN_OPTIMIZER_FIRST_READ_ACTIVE",
         "config_key": "v5_first_read_active",
-        "default": True,
-        "label": "First-Read Skeleton (serve, not just measure)",
-        "what": "When on, validated CODE cohorts are served a structural skeleton (signatures/imports) on first read instead of the full file. When off, those cohorts are measured only and served full.",
-        "value": "A large first-read code file (e.g. a 180KB module) comes back as a compact API skeleton, with the full content one `expand` away. As of v5.11.27 markdown/prose is NOT skeletoned -- only code.",
-        "impact_pct": 15,
-        "how": "Requires the master switch (above) on. The full original is archived first and recoverable via `expand <key>`, a ranged Read, or a direct Edit. A runtime tripwire auto-demotes a cohort back to measure-only if its live edit-rate exceeds the safety gate.",
-        "risk": "Low. Code skeletons preserve structure; the full file is always recoverable. Set TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=0 (or toggle here) to serve full content while keeping measurement.",
+        "default": False,
+        "label": "Maps of related files on a first read",
+        "what": "When on, the first full read of a large Python or TypeScript file also brings short maps of the files it imports or calls. The file itself always comes in full. When off, nothing is added.",
+        "value": "Can spare a later read of a related file. Off by default: the maps cost context on every such read, and no saving from them has been measured.",
+        "impact_pct": 0,  # adds context; no measured saving
+        "how": "Requires the master switch (above) on. Applies to validated code cohorts of 16KB-256KB. Outlines for a cohort you promoted yourself (`measure.py cohorts promote`) do not need this switch; only TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=0 stops them.",
+        "risk": "Costs context. Up to about 1,200 characters stay in the conversation until the next compaction.",
         "risk_level": "low",
-        "recommended": True,
+        "recommended": False,
     },
 }
 
@@ -6789,7 +6753,7 @@ _LEGACY_SAVINGS_LABELS = {
     # was answered from the archive instead of re-running the tool.
     "tool_archive_refetch_block": "Re-fetches answered from archive",
     # keepwarm: cache rewrites avoided by keeping the prompt cache warm.
-    "keepwarm": "Cache kept warm",
+    "keepwarm": "Cache kept warm", "cache_prefix_stabilized": "Cache prefix stabilized [est]", "mcp_cache_reuse_measured": "MCP cache reuse (stabilized)", "tool_schema_deferral": "Tools loaded on demand", "listing_trim": "Shorter MCP and agent guides", "skill_bodies": "Shorter skills after a compaction", "task_boundary_restart": "Task-boundary clean restarts [est]", "attachment_waste_reduction": "Attachment waste avoided [est]", "postcompact_restore_lean": "Lean post-compact restore", "postcompact_reread_guided": "Post-compact re-read guide [est]",
 }
 
 # v5 Active Compression categories — stored in compression_events and
@@ -6840,7 +6804,7 @@ _V5_COMPRESSION_LABELS = {
     # errors and the summary line.
     "build_output_compress": "Build output compression",
     # Codex sessions: command output compressed by the Codex hook path.
-    "codex_command_compress": "Command output (Codex)", "mod_clean": "Clean-up from the Claude Code mod", "mod_clean_first": "Clean-up first from the Claude Code mod", "cmd_git_diff_stat": "Git diff --stat compression", "cmd_git_ls": "Git ls-files/ls-tree compression", "cmd_gh_log": "GitHub Actions log compression", "cmd_gh_list": "GitHub CLI list compression", "cmd_terraform": "Terraform/OpenTofu plan compression", "cmd_kubectl_describe": "kubectl describe compression", "cmd_pkg_install": "Package installer compression", "cmd_mypy": "mypy output compression", "big_read_preview": "Big non-code read previews", "pipe_compress": "Bash pipelines", "bash_reread_unchanged": "Bash unchanged file re-reads", "large_output_policy": "Large Bash output policy",
+    "codex_command_compress": "Command output (Codex)", "mod_clean": "Clean-up from the Claude Code mod", "mod_clean_first": "Clean-up first from the Claude Code mod", "cmd_git_diff_stat": "Git diff --stat compression", "cmd_git_ls": "Git ls-files/ls-tree compression", "cmd_gh_log": "GitHub Actions log compression", "cmd_gh_list": "GitHub CLI list compression", "cmd_terraform": "Terraform/OpenTofu plan compression", "cmd_kubectl_describe": "kubectl describe compression", "cmd_pkg_install": "Package installer compression", "cmd_mypy": "mypy output compression", "big_read_preview": "Big non-code read previews", "pipe_compress": "Bash pipelines", "bash_reread_unchanged": "Bash unchanged file re-reads", "large_output_policy": "Large Bash output policy", "carry_file_read_shrink": "Bash unchanged file-read carry shrink", "carry_search_shrink": "Bash search carry shrink", "carry_dup_block_shrink": "Bash duplicate-block carry shrink", "carry_log_noise_shrink": "Bash log-noise carry shrink", "carry_shell_noise_shrink": "Repeated shell startup errors",
 }
 
 # compression_events features that are bookkeeping, shadow measurement, or a
@@ -6924,7 +6888,8 @@ _RUNWAY_COMPRESSED_SQL = _counted_sql(
 # The runway figure is the measured floor, so it leaves them out too.
 _RUNWAY_ESTIMATED_EVENT_TYPES = frozenset(
     {"setup_optimization", "mcp_cap", "hint_followed", "resume_lean",
-     "checkpoint_restore", "codemap_lookup"})
+     "checkpoint_restore", "codemap_lookup", "nudge_followed", "keepwarm_estimated",
+     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "tool_schema_deferral", "listing_trim", "skill_bodies", "skill_listing_policy_observed", "skill_listing_policy_estimated", "skill_listing_policy_reversal", "postcompact_restore_lean", "postcompact_reread_guided"})
 
 
 _runway_saved_tokens = _measure_compat.bind(_measure_providers['savings']._runway_saved_tokens, __name__, defaults=(False,))
@@ -6971,9 +6936,6 @@ _unused_skill_overhead_tokens = _measure_compat.bind(_measure_providers['savings
 _compute_structural_potential = _measure_compat.bind(_measure_providers['savings']._compute_structural_potential, __name__, defaults=(30,))
 
 
-_estimate_uncaptured_runtime = _measure_compat.bind(_measure_providers['savings']._estimate_uncaptured_runtime, __name__, defaults=(30, None, None,))
-
-
 # How many extra iterations a caught loop would have run if not stopped. Used
 # only for the clearly-labelled behavioral estimate; configurable + conservative.
 _BEHAVIORAL_PREVENTED_LOOP_ITERATIONS = _int_env("TOKEN_OPTIMIZER_PREVENTED_LOOP_ITERATIONS", 3)
@@ -6998,11 +6960,6 @@ _estimate_behavioral_savings = _measure_compat.bind(_measure_providers['savings'
 
 _CONTAMINATION_COHORT_MIN = _int_env("TOKEN_OPTIMIZER_COHORT_MIN", 3)
 
-# U-D: conservative per-avoided-read token estimate and a per-session cap so the
-# avoided-search estimate stays grounded and can never run away.
-_AVG_EXPLORATORY_READ_TOKENS = _int_env("TOKEN_OPTIMIZER_AVG_READ_TOKENS", 2500)
-_RETRIEVAL_AVOIDED_READS_CAP = _int_env("TOKEN_OPTIMIZER_AVOIDED_READS_CAP", 8)
-
 
 _NUDGE_FIRED_SQL = _counted_sql(
     "compression_events",
@@ -7026,16 +6983,6 @@ _CHECKPOINT_RESTORED_SQL = _counted_sql(
 
 
 _estimate_handover_rerun_savings = _measure_compat.bind(_measure_providers['savings']._estimate_handover_rerun_savings, __name__, defaults=(30,))
-
-
-_RETRIEVAL_SERVED_SQL = _counted_sql(
-    "savings_events",
-    "SELECT DISTINCT session_uuid, session_id FROM {table} "
-    "WHERE event_type IN ('checkpoint_restore','tool_archive') "
-    "AND timestamp >= ?")
-
-
-_estimate_retrieval_serve_savings = _measure_compat.bind(_measure_providers['savings']._estimate_retrieval_serve_savings, __name__, defaults=(30,))
 
 
 _model_mix_shares = _measure_compat.bind(_measure_providers['pricing']._model_mix_shares, __name__, defaults=(14, None,))
@@ -7128,16 +7075,7 @@ set_pretool_baseline = _measure_compat.bind(_measure_providers['pricing'].set_pr
 _compute_model_routing_savings = _measure_compat.bind(_measure_providers['pricing']._compute_model_routing_savings, __name__, defaults=(30, None,))
 
 
-# Share of full-file Writes assumed avoidable via a targeted Edit, and the
-# output tokens a typical avoidable rewrite emits beyond an Edit. Conservative.
-_AVOIDABLE_WRITE_FRACTION = _float_env("TOKEN_OPTIMIZER_AVOIDABLE_WRITE_FRACTION", 0.3)
-_AVOIDABLE_WRITE_OUTPUT_TOKENS = _int_env("TOKEN_OPTIMIZER_AVOIDABLE_WRITE_TOKENS", 1500)
-
-
 _sum_tool_calls = _measure_compat.bind(_measure_providers['savings']._sum_tool_calls, __name__, defaults=(30,))
-
-
-_estimate_output_waste = _measure_compat.bind(_measure_providers['savings']._estimate_output_waste, __name__, defaults=(30,))
 
 
 _estimate_cache_drop_savings = _measure_compat.bind(_measure_providers['savings']._estimate_cache_drop_savings, __name__, defaults=(30,))
@@ -7846,7 +7784,7 @@ _settings_write_atomic_silent = _measure_compat.bind(_measure_providers['lifecyc
 _settings_reconstruct_extra_known_marketplaces = _measure_compat.bind(_measure_providers['lifecycle']._settings_reconstruct_extra_known_marketplaces, __name__)
 
 
-_settings_scan_transcripts_for_plugin_evidence = _measure_compat.bind(_measure_providers['lifecycle']._settings_scan_transcripts_for_plugin_evidence, __name__, defaults=(14, 3.0,))
+_settings_scan_transcripts_for_plugin_evidence = _measure_compat.bind(_measure_providers['lifecycle']._settings_scan_transcripts_for_plugin_evidence, __name__, defaults=(30, 5.0,))
 
 
 _settings_reconstruct_enabled_plugins = _measure_compat.bind(_measure_providers['lifecycle']._settings_reconstruct_enabled_plugins, __name__)

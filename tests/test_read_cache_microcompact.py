@@ -68,7 +68,13 @@ def _run_pre_read(rc, capsys, sid, fpath, transcript, tool_use_id):
         mode="active",
         quiet=True,
     )
-    return capsys.readouterr().out
+    out = capsys.readouterr().out
+    if not out:
+        from read_delivery import confirm_read
+        from read_delivery_fixture import success
+        confirm_read(success({"session_id": sid, "tool_name": "Read", "tool_use_id": tool_use_id,
+                              "tool_input": {"file_path": str(fpath)}}))
+    return out
 
 
 def test_microcompact_boundary_invalidates_modified_read(rc, tmp_path, capsys):

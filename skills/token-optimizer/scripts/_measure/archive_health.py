@@ -12,3 +12,13 @@ def replacement_check(facade):
             conn.close()
     except Exception:
         return {"status": "unknown", "verified": 0, "full": 0, "full_streak": 0}
+
+
+def note_removed_secrets(facade, shown):
+    """Say that a saved copy differs from the original. On stderr, because
+    stdout is the stored text as stored."""
+    places = shown.count("[CREDENTIAL REDACTED:")
+    if places:
+        print(f"[Token Optimizer] Secrets are removed from saved copies: {places} "
+              f"{'place reads' if places == 1 else 'places read'} [CREDENTIAL REDACTED: ...] here. "
+              "The original values are not stored.", file=facade.sys.stderr)

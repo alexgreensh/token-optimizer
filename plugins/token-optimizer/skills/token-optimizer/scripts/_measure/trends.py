@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, fixture_context, counted_cap, archive_void_evidence, compression_fixture_void, upgrade_drain_control, run_memo
+from . import _compat, dated_cards, fixture_context, counted_cap, archive_void_evidence, booked_correction, compression_fixture_void, upgrade_drain_control, run_memo
 
 
 def _classify_jsonl_is_sidechain(filepath, max_lines=None):
@@ -41,13 +41,10 @@ def _classify_jsonl_is_sidechain(filepath, max_lines=None):
     except (OSError, ValueError):
         return (None, None)
 
-
 def _scan_jsonl_is_sidechain(filepath, max_lines=None):
     """Return True/False for a readable transcript, otherwise None."""
     _measure_facade = _compat.facade()
-    verdict, _reason = _measure_facade._classify_jsonl_is_sidechain(filepath, max_lines=max_lines)
-    return verdict
-
+    return _measure_facade._report_work.sidechain(_measure_facade, filepath, max_lines)
 
 def _backfill_is_sidechain(conn, batch_limit=None):
     """Reclassify legacy rows once with the corrected classifier.
@@ -63,6 +60,8 @@ def _backfill_is_sidechain(conn, batch_limit=None):
     written when the cursor reaches the end.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_is_sidechain", conn, batch_limit)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS token_optimizer_meta "
         "(key TEXT PRIMARY KEY, value TEXT)"
@@ -100,6 +99,7 @@ def _backfill_is_sidechain(conn, batch_limit=None):
     missing = 0
     last_id = cursor_id
     for row_id, jpath in rows:
+        _measure_facade._report_work.checkpoint()
         verdict, reason = _measure_facade._classify_jsonl_is_sidechain(jpath)
         last_id = row_id
         if verdict is None:
@@ -137,13 +137,14 @@ def _backfill_is_sidechain(conn, batch_limit=None):
     conn.commit()
     return (len(updates), missing)
 
-
 def _backfill_reported_token_usage(conn, batch_limit=None):
     """Persist the official-compatible, non-deduped usage basis for old rows.
 
     Batched with a resume cursor (see _backfill_is_sidechain for rationale).
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_reported_token_usage", conn, batch_limit)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS token_optimizer_meta "
         "(key TEXT PRIMARY KEY, value TEXT)"
@@ -178,7 +179,7 @@ def _backfill_reported_token_usage(conn, batch_limit=None):
     for row_id, jpath in rows:
         parsed = _measure_facade._parse_session_jsonl(jpath)
         last_id = row_id
-        if not parsed:
+        if not parsed or parsed.get("incomplete"):
             continue
         updates.append((
             int(parsed.get("reported_input_tokens", 0) or 0),
@@ -326,7 +327,6 @@ def _repair_osrc_sidechain_misflag(conn):
     conn.commit()
     return len(updates)
 
-
 def _recompute_session_tokens(conn, rel_tol=None, limit=None):
     """Re-parse stored sessions with the CURRENT collector and refresh stale token columns.
 
@@ -345,6 +345,8 @@ def _recompute_session_tokens(conn, rel_tol=None, limit=None):
     `recompute-tokens` command or a maintenance pass.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_recompute_session_tokens", conn, rel_tol, limit)
     rows = conn.execute(
         "SELECT id, jsonl_path, input_tokens FROM session_log "
         "WHERE jsonl_path IS NOT NULL ORDER BY id DESC"
@@ -358,7 +360,7 @@ def _recompute_session_tokens(conn, rel_tol=None, limit=None):
             missing += 1
             continue
         parsed = _measure_facade._parse_session_jsonl(jpath)
-        if not parsed:
+        if not parsed or parsed.get("incomplete"):
             missing += 1
             continue
         checked += 1
@@ -559,10 +561,12 @@ def _counted_view_statements():
         f"WHERE NOT {_measure_facade._fixture_session_sql('e.session_id')} AND NOT {_measure_facade._fixture_session_sql('e.session_uuid')} AND {fixture_context.excluded_session_sql('e')}"
         f" AND NOT COALESCE({counted_cap.contradicted('e')}, 0) AND NOT (e.event_type IN ({media_types}) AND e.detail IS NOT NULL AND ({media}))"
         f" AND NOT (e.event_type = 'tool_archive_reexpand' AND COALESCE(e.session_id, '') != '' AND {media_pair})"
-        f" AND NOT (e.tokens_saved > 0 AND COALESCE(e.session_id, '') != '' AND {se_twin})",
+        " AND e.event_type != 'tool_archive_refetch_block'"
+        f" AND NOT (e.tokens_saved > 0 AND e.event_type != 'expand_round_trip' AND COALESCE(e.session_id, '') != '' AND {se_twin})",
         "CREATE TEMP VIEW IF NOT EXISTS counted_compression_events AS "
         "SELECT c.* FROM main.compression_events c "
         f"WHERE NOT {_measure_facade._fixture_session_sql('c.session_id')} AND NOT {_measure_facade._fixture_session_sql('c.session_uuid')} AND {fixture_context.excluded_session_sql('c')}"
+        " AND (c.verified=1 OR c.original_tokens<=c.compressed_tokens OR c.tier IN ('estimated','opportunity'))"
         f" AND NOT (c.original_tokens > c.compressed_tokens AND COALESCE(c.session_id, '') != '' AND {ce_twin})",
     )
 
@@ -584,12 +588,7 @@ def _counted_media_candidate_statement():
 
 
 def _ensure_counted_views(conn):
-    """Create the per-connection counted views (idempotent, TEMP, read-only).
-
-    counted_savings_events and counted_compression_events have the same
-    columns as the tables they read. Safe to call on any trends.db connection;
-    returns False (and callers fall back to the raw table) only if the tables
-    are missing or the SQLite build lacks window functions."""
+    """Create the TEMP views. Return False on unsupported schemas."""
     _measure_facade = _compat.facade()
     try:
         conn.create_function('to_transcript_has_usage', 1, fixture_context.has_usage)
@@ -601,14 +600,23 @@ def _ensure_counted_views(conn):
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_void_evidence_v2'").fetchone():
             conn.create_function('archive_proof_current', 5, archive_void_evidence.proof_current)
             statements[0] += " AND NOT EXISTS (SELECT 1 FROM main.archive_void_evidence_v2 v WHERE v.event_id=e.id AND archive_proof_current(v.path,v.size,v.mtime_ns,v.parent,v.fingerprint)=1)"
-        try:
-            import archive_verify
-        except ImportError:
-            archive_verify = None
-        if archive_verify and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (archive_verify.TABLE,)).fetchone():
-            statements[0] += " AND " + archive_verify.view_filter("e")
+        if booked_correction.has_table(conn):
+            statements[0] += " AND " + booked_correction.view_filter("e"); statements[1] += booked_correction.shrink_view_filter("c")
+        import archive_verify
+        proof = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (archive_verify.TABLE,)).fetchone()
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(savings_events)")}
+        evidence = archive_verify.view_filter("e", bool(proof))
+        if {"backfill_key", "origin"} <= columns:
+            evidence = f"({evidence} OR (e.origin='transcript_backfill' AND e.backfill_key IS NOT NULL))"
+        statements[0] += " AND " + evidence
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone() and compression_fixture_void.applies(_measure_facade):
             statements[1] += " AND " + compression_fixture_void.view_filter("c")
+        import compression_verify
+        from . import structural_dedupe
+        statements[1] += compression_verify.view_filter(conn, "c")
+        for i, (alias, table) in enumerate((("e", "savings_events"), ("c", "compression_events"))):
+            if {"backfill_key", "origin"} <= {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                statements[i] += " AND " + structural_dedupe.copied_booking_filter(alias, table)
         for statement in statements:
             conn.execute(statement)
         # Probe lazy view resolution so older schemas can fall back safely.
@@ -641,15 +649,12 @@ def _counted_sql(table, template):
 
 def _connect_trends_db():
     """Open the trends DB with the standard pragmas (no migrations run)."""
+    from . import history_migration
     _measure_facade = _compat.facade()
-    conn = _measure_facade.sqlite3.connect(str(_measure_facade.TRENDS_DB), factory=upgrade_drain_control.SessionLogConnection)
+    history_migration.keep_private(_measure_facade.TRENDS_DB)
+    conn = history_migration.connect(_measure_facade)
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    # Auto-checkpoint every 100 pages (~400 KiB) instead of 1000 (~4 MiB).
-    # A single large transaction (e.g. _rebuild_aggregate_tables) cannot
-    # checkpoint mid-flight, so a smaller threshold bounds the WAL growth
-    # between transactions to ~400 KiB instead of ~4 MiB, keeping the
-    # post-checkpoint WAL closer to the 64 MiB journal_size_limit.
+    # Checkpoint every ~400 KiB to limit WAL growth between transactions.
     conn.execute("PRAGMA wal_autocheckpoint=100")
     conn.execute("PRAGMA journal_size_limit=67108864")
     return conn
@@ -931,19 +936,16 @@ def _init_trends_db():
         conn.commit()
     except (_measure_facade.sqlite3.Error, OSError, ValueError) as _e:
         _measure_facade._log_migration_error("session_uuid backfill", _e)
-    # One-time backfill of the corrected sidechain classifier. It revisits old
-    # rows, including the 1-valued rows the broad marker test misclassified.
     sidechain_changed = 0
-    try:
-        sidechain_changed, _sidechain_missing = _measure_facade._backfill_is_sidechain(conn)
-    except (_measure_facade.sqlite3.Error, OSError) as _e:
-        _measure_facade._log_migration_error("sidechain backfill", _e)
-    # One-time backfill of official-compatible usage for existing rows. New
-    # collection writes these fields directly from every assistant record.
-    try:
-        _measure_facade._backfill_reported_token_usage(conn)
-    except (_measure_facade.sqlite3.Error, OSError) as _e:
-        _measure_facade._log_migration_error("reported token backfill", _e)
+    if not _measure_facade._report_work.explicit_hook():
+        try:
+            pending = _measure_facade._report_work.pending_migrations(conn)
+            if "sidechain_classifier_v2_done" in pending:
+                sidechain_changed, _ = _measure_facade._backfill_is_sidechain(conn)
+            if "reported_token_backfill_done" in pending:
+                _measure_facade._backfill_reported_token_usage(conn)
+        except (_measure_facade.sqlite3.Error, OSError) as _e:
+            _measure_facade._log_migration_error("transcript backfill", _e)
     if sidechain_changed:
         try:
             _measure_facade._rebuild_aggregate_tables(conn)
@@ -1177,7 +1179,7 @@ def _init_trends_db():
         pre_activity_rows = conn.execute(
             "SELECT jsonl_path,date,first_activity_day,last_activity_day,daily_calls_json FROM session_log").fetchall()
     try:
-        if _measure_facade.repair_activity_dates(conn):
+        if not _measure_facade._report_work.explicit_hook() and _measure_facade.repair_activity_dates(conn):
             _measure_facade._snapshot_activity_dating_prestate(conn, pre_activity_rows)
             _measure_facade._rebuild_aggregate_tables(conn)
             # Keep original evidence recoverable. These derived comparisons used
@@ -1234,7 +1236,6 @@ def _make_session_key(jsonl_path):
     normalized = str(_measure_facade.Path(jsonl_path).resolve())
     return _measure_facade.hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
 
-
 def _retry_db_operation(conn, operation, max_retries=None, initial_backoff=None):
     """Retry a database operation with exponential backoff on lock errors.
 
@@ -1243,6 +1244,8 @@ def _retry_db_operation(conn, operation, max_retries=None, initial_backoff=None)
     Non-lock OperationalErrors are re-raised so real bugs aren't silently swallowed.
     """
     _measure_facade = _compat.facade()
+    if isinstance(conn, upgrade_drain_control.CollectionConnection):
+        max_retries = 1
     for attempt in range(max_retries):
         try:
             return operation()
@@ -1255,77 +1258,39 @@ def _retry_db_operation(conn, operation, max_retries=None, initial_backoff=None)
                 return None  # exhausted retries on lock error — fail open
             raise  # non-lock error — propagate, don't swallow
 
-
 def _backfill_session_metrics(conn, days=None, limit=None):
-    """Populate derived session metrics for rows collected before fields existed.
-    
-    Bounded per-flush work (limit=50) to prevent re-parse storms. Batched
-    UPDATEs in single transaction to minimize lock duration. Retry with backoff
-    on DB lock errors (mirrors Total Recall's pattern).
-    """
+    """Fill missing derived metrics in a bounded batch."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_session_metrics", conn, days, limit)
     cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).strftime("%Y-%m-%d")
     
     def fetch_rows():
-        _measure_facade = _compat.facade()
-        return conn.execute(
-            """SELECT jsonl_path
-               FROM session_log
-               WHERE date >= ?
-                 AND (
-                       IFNULL(cache_ttl_scanned, 0) = 0
-                    OR avg_call_gap_seconds IS NULL
-                    OR max_call_gap_seconds IS NULL
-                    OR p95_call_gap_seconds IS NULL
-                    -- quality_score IS NULL on an unmeasured ('?') row is the
-                    -- stored truth, not a gap: re-parsing it every flush is a
-                    -- perpetual latency tax that can never fill (#360).
-                    OR (quality_score IS NULL AND IFNULL(quality_grade, '') != '?')
-                 )
-               ORDER BY date DESC, collected_at DESC
-               LIMIT ?""",
-            (cutoff, limit),
-        ).fetchall()
+        return _measure_facade._report_work.metric_candidates(conn, cutoff, limit)
     
     rows = _measure_facade._retry_db_operation(conn, fetch_rows)
     if rows is None:
         return 0
 
-    updates = []
+    updates, stamps = [], []
     for row in rows:
-        jsonl_path = row[0]
-        ttl_1h = 0
-        ttl_5m = 0
-        avg_gap = None
-        max_gap = None
-        p95_gap = None
-        q_score = None
-        q_grade = None
-        parsed = _measure_facade._parse_session_jsonl(jsonl_path) if jsonl_path and _measure_facade.os.path.exists(jsonl_path) else None
-        if not parsed:
+        jsonl_path, stamp = row
+        parsed = _measure_facade._parse_session_jsonl(jsonl_path)
+        if not parsed or parsed.get("incomplete"):
             continue
-        if parsed:
-            ttl_1h = int(parsed.get("total_cache_create_1h", 0) or 0)
-            ttl_5m = int(parsed.get("total_cache_create_5m", 0) or 0)
-            avg_gap = parsed.get("avg_call_gap_seconds")
-            max_gap = parsed.get("max_call_gap_seconds")
-            p95_gap = parsed.get("p95_call_gap_seconds")
-            sq = _measure_facade.score_session_quality(parsed)
-            q_score = sq["score"] if sq.get("measured") else None
-            q_grade = sq["grade"]
-        updates.append((ttl_1h, ttl_5m, avg_gap, max_gap, p95_gap, q_score, q_grade, str(jsonl_path)))
+        sq = _measure_facade.score_session_quality(parsed)
+        updates.append((int(parsed.get("total_cache_create_1h", 0) or 0),
+                        int(parsed.get("total_cache_create_5m", 0) or 0),
+                        parsed.get("avg_call_gap_seconds"), parsed.get("max_call_gap_seconds"),
+                        parsed.get("p95_call_gap_seconds"), sq["score"] if sq.get("measured") else None,
+                        sq["grade"], str(jsonl_path)))
+        stamps.append((str(jsonl_path), stamp))
     
     if not updates:
         return 0
     
     def batch_update():
-        # Batch all UPDATEs into one commit to minimize lock duration (Total
-        # Recall's small-chunk pattern). Deliberately NO explicit BEGIN IMMEDIATE:
-        # a caller (collect_sessions) may have uncommitted inserts on this same
-        # conn — an explicit BEGIN would raise "transaction within a transaction",
-        # and rolling back on that error would DISCARD the caller's pending work.
-        # Sharing the implicit transaction commits our updates and theirs together.
-        _measure_facade = _compat.facade()
+        # Share the caller's transaction so a retry cannot discard pending inserts.
         conn.executemany(
             """UPDATE session_log
                SET cache_create_1h_tokens = ?,
@@ -1339,12 +1304,12 @@ def _backfill_session_metrics(conn, days=None, limit=None):
                WHERE jsonl_path = ?""",
             updates,
         )
+        conn.executemany("INSERT OR REPLACE INTO report_metrics VALUES (?, ?)", stamps)
         conn.commit()
         return len(updates)
     
     result = _measure_facade._retry_db_operation(conn, batch_update)
     return result if result is not None else 0
-
 
 def _backfill_daily_usage(conn, days=None, budget_seconds=None):
     """Fill daily_usage_json for rows collected before per-day attribution.
@@ -1355,6 +1320,8 @@ def _backfill_daily_usage(conn, days=None, budget_seconds=None):
     incomplete; missing transcripts can be filled when their files return.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_daily_usage", conn, days, budget_seconds)
     # Hermes skill days are real metadata evidence. Its undated token totals
     # stay unknown; generic non-JSONL cleanup would wipe those skill days.
     rows = _measure_facade._retry_db_operation(conn, lambda: conn.execute(
@@ -1387,8 +1354,7 @@ def _backfill_daily_usage(conn, days=None, budget_seconds=None):
         except Exception:
             evidence = None
         if evidence is None:
-            updates.append(("{}", _measure_facade._canonical_session_uuid(jsonl_path) if jsonl_path else None,
-                            None, None, "", None, None, None, jsonl_path))
+            # Keep the previous activity dates and leave the row retryable.
             continue
         bounds = evidence["bounds"]
         updates.append((_measure_facade.json.dumps(evidence["daily_usage"]),
@@ -1450,22 +1416,12 @@ def _log_spawn_failure(msg):
 
 
 def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, model=None,
-                       cost_per_mtok=None):
+                       cost_per_mtok=None, *, nonblocking=False):
     """Log a savings event to the trends database.
 
-    Cost is calculated at the session's actual model rate. Resolution order:
-    explicit `model` arg → session JSONL (via session_id) → CLAUDE_MODEL env →
-    trends DB dominant → Sonnet fallback. See `_resolve_session_model`.
-
-    `cost_per_mtok` overrides the default input-rate pricing for event classes
-    whose avoided token is NOT an input-class token (e.g. resume_lean prices at
-    the cache-read / 1h cache-write rate of the avoided reload). When given, the
-    stored cost is tokens_saved * cost_per_mtok / 1e6 at the caller's rate.
-
-    Also writes session_uuid (the Claude UUID = JSONL stem) so aggregation
-    joins directly on session_log.session_uuid rather than LIKE-scanning
-    jsonl_path. Agent_ids that cannot be joined are flagged unjoinable=1 so
-    the reprice logic skips them instead of silently attributing them to Sonnet.
+    cost_per_mtok overrides default pricing (e.g. a cache read on resume).
+    Hook callers supply their own model evidence and use an existing schema
+    only. Never run migrations or wait on another writer during delivery.
     """
     _measure_facade = _compat.facade()
     try:
@@ -1480,7 +1436,9 @@ def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, m
         # Output-class events (a measured verbosity reduction) avoid output tokens,
         # so they are priced at the output rate rather than the input rate.
         output_class = _measure_facade._EVENT_RATE_CLASS.get(event_type) == "output"
-        if _measure_facade.detect_runtime() == 'codex':
+        if nonblocking and not model:
+            normalized = None  # Resolving a model can scan history and open the writable DB.
+        elif _measure_facade.detect_runtime() == 'codex':
             normalized = model or _measure_facade._resolve_session_model(session_id)
             rates = _measure_facade._input_and_cached_read_rates(normalized, dated_cards.today(_measure_facade))
             if cost_per_mtok is None:
@@ -1493,14 +1451,18 @@ def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, m
             normalized = _measure_facade._claude_price_key(model, tier_data["claude_models"]) or "sonnet"
         else:
             normalized = _measure_facade._resolve_session_model(session_id)
-        if _measure_facade.detect_runtime() != 'codex':
+        if (not nonblocking or normalized) and _measure_facade.detect_runtime() != 'codex':
             rates = tier_data["claude_models"].get(normalized, tier_data["claude_models"].get("sonnet", {}))
             if cost_per_mtok is None:
                 cost_per_mtok = (rates.get("output", 15.0) if output_class
                                  else rates.get("input", 3.0))
         cost_saved = tokens_saved * cost_per_mtok / 1e6 if cost_per_mtok is not None else None
 
-        conn = _measure_facade._init_trends_db()
+        if nonblocking:
+            uri = _measure_facade.TRENDS_DB.resolve(strict=True).as_uri() + "?mode=rw"
+            conn = _measure_facade.sqlite3.connect(uri, uri=True, timeout=0)
+        else:
+            conn = _measure_facade._init_trends_db()
         try:
             o_col, o_mark, o_val = _measure_facade._origin_insert_parts(conn, "savings_events")
             conn.execute(

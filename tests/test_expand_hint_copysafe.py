@@ -58,7 +58,9 @@ def test_mcp_replacement_hint_bracket_is_on_its_own_line(tmp_path):
     replacement = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"]
     lines = replacement.splitlines()
     assert lines[-1] == "]"
-    assert lines[-2].strip().endswith("expand tuid0001")
+    command = lines[-2].strip()
+    assert "expand tuid0001_mcp_" in command and "--lines " in command
+    assert "--session mcp_" in command and not command.endswith("]")
 
 
 @pytest.mark.parametrize("suffix", ["]", " --session s1]"])
@@ -79,10 +81,12 @@ def test_bracket_tolerance_does_not_admit_operators(suffix):
 
 def test_expand_cli_strips_a_stray_bracket(tmp_path):
     """A verbatim copy of an old-format pointer still retrieves the entry."""
-    _run_hook(tmp_path, "archive_result.py", {
+    out = _run_hook(tmp_path, "archive_result.py", {
         "tool_name": "mcp__demo__dump", "session_id": "s1",
         "tool_use_id": "tuid0001", "tool_input": {}, "tool_response": BODY})
-    argv = [sys.executable, str(SCRIPTS / "measure.py"), "expand", "tuid0001]"]
+    pointer = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"]
+    key = pointer.splitlines()[-2].split(" expand ")[1].split()[0]
+    argv = [sys.executable, str(SCRIPTS / "measure.py"), "expand", key + "]"]
     result = subprocess.run(argv, env=_env(tmp_path), capture_output=True,
                             text=True, timeout=30)
     assert result.returncode == 0, result.stderr

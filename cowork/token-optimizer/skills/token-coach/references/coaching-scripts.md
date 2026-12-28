@@ -119,7 +119,7 @@ Keep it under 2 minutes of reading. "That's the quick view. For the deep dive, r
 "Different tools for different situations. /compact preserves conversation context but may lose nuance. /clear gives you a completely fresh window. Rule of thumb: /compact within a topic, /clear between topics."
 
 ### "My setup is already minimal. What else can I do?"
-"Focus on behavioral habits: batch related requests into one message, use /compact at phase boundaries (don't wait for auto-compact; on a 1M model set /autocompact lower than the ~967K default if you want it earlier), use subagents for file-heavy research, and match your model to the task complexity."
+"Focus on behavioral habits: batch related requests into one message, use /compact at phase boundaries (don't wait for auto-compact; on a 1M model set /autocompact lower than the ~367K default if you want it earlier), use subagents for file-heavy research, and match your model to the task complexity."
 
 ### "My session feels degraded but context isn't full."
 "That's a quality problem, not a quantity problem. Run `python3 measure.py quality current` to see what's rotting. Common culprits: stale file reads (you read a file, then edited it, but never re-read), bloated tool results nobody referenced again, and duplicate system reminders piling up. Smart Compaction can checkpoint your important state before /compact clears the noise."

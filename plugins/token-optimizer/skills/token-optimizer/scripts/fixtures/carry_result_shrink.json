@@ -1,0 +1,15 @@
+[
+  {
+    "name": "carry_compound_search_shrink",
+    "compressor": "carry_result_shrink",
+    "category": "carry_search_shrink",
+    "command": "cd /repo && grep -rn apply_tax_rule packages/ || true",
+    "raw_output": "packages/billing/engine/handlers/invoice_processor_0.py:11:    total += apply_tax_rule_001(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:12:    total += apply_tax_rule_002(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:13:    total += apply_tax_rule_003(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:14:    total += apply_tax_rule_004(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:15:    total += apply_tax_rule_005(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:16:    total += apply_tax_rule_006(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:17:    total += apply_tax_rule_007(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:18:    total += apply_tax_rule_008(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:19:    total += apply_tax_rule_009(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:20:    total += apply_tax_rule_010(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:21:    total += apply_tax_rule_011(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:22:    total += apply_tax_rule_012(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:23:    total += apply_tax_rule_013(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:24:    total += apply_tax_rule_014(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:25:    total += apply_tax_rule_015(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:26:    total += apply_tax_rule_016(invoice)\npackages/billing/engine/handlers/invoice_processor_0.py:27:    total += apply_tax_rule_017(invoice)\npackages/billing/engine/handlers/invoice_processor_1.py:28:    total += apply_tax_rule_018(invoice)\npackages/billing/engine/handlers/invoice_processor_2.py:55:    FATAL database timeout exit code 137\n",
+    "must_preserve": [
+      "FATAL database timeout exit code 137",
+      "invoice_processor_0.py",
+      "invoice_processor_1.py"
+    ],
+    "min_compression": 0.15
+  }
+]

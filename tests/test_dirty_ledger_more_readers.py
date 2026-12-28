@@ -101,8 +101,17 @@ def _apply_safe_used(monkeypatch):
     monkeypatch.setattr(apply_safe.prefix_cost, "_ledger_activity", lambda *a: {})
     monkeypatch.setattr(measure, "measure_components", lambda *a, **k: {})
     monkeypatch.setattr(measure, "_collect_management_data", lambda *a, **k: {})
-    with pytest.raises(Stop):
+    # A real cleanup plan refuses adapter profiles before reading any rows.
+    # Exercise that refusal separately, then isolate the ledger read from
+    # settings discovery just as we isolate it from live usage above.
+    measure.CLAUDE_DIR.mkdir(exist_ok=True)
+    with pytest.raises(ValueError):
         apply_safe.build_plan(measure)
+    with monkeypatch.context() as config:
+        config.setattr(apply_safe.targets, "snapshot", lambda facade: ({}, {}))
+        with pytest.raises(Stop):
+            apply_safe.build_plan(measure)
+    assert seen == {"used": ["used-here"], "tools": ["mcp__used-here__x"]}
     return seen
 
 
@@ -114,15 +123,12 @@ READERS = {
     # gated in count-13, not shown to fail there
     "runway": lambda c, mp: runway_all_in.extra_work(measure, c, 30, {}),
     "unused skills": lambda c, mp: measure._unused_skill_overhead_tokens(days=30),
-    "uncaptured": lambda c, mp: measure._estimate_uncaptured_runtime(
-        days=30, compression={"total_tokens": 60000}, savings={}),
     "limit units": lambda c, mp: limit_units.plan_limits_summary(measure, c, 30),
     "apply-safe": lambda c, mp: _apply_safe_used(mp),
     "pending count": _pending,
     "current model": lambda c, mp: measure._resolve_session_model(),
     # gated now
     "handover": lambda c, mp: measure._estimate_handover_rerun_savings(days=20),
-    "retrieval": lambda c, mp: measure._estimate_retrieval_serve_savings(days=20),
     "earliest day": lambda c, mp: baseline_provenance._earliest_session_day(measure),
     "call coverage": lambda c, mp: structural_value.call_coverage(c, _ago(30)),
     "activity coverage": lambda c, mp: run_memo.activity_coverage(measure, c),
@@ -142,7 +148,7 @@ def test_leaked_rows_change_no_figure(ledger, monkeypatch, runtime, name):
 
 
 @pytest.mark.parametrize("runtime", ["claude", "codex"])
-@pytest.mark.parametrize("name", ["handover", "retrieval", "earliest day", "call coverage", "activity coverage"])
+@pytest.mark.parametrize("name", ["handover", "earliest day", "call coverage", "activity coverage"])
 def test_claude_and_codex_still_count_every_row(ledger, monkeypatch, runtime, name):
     conn = ledger("clean", runtime, False)
     clean = READERS[name](conn, monkeypatch)

@@ -27,6 +27,20 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 BASH_COMPRESS_HOOK = REPO / "skills" / "token-optimizer" / "scripts" / "bash_compress_hook.py"
 
+
+@pytest.fixture(autouse=True)
+def _isolate_bash_compress_hook_home(tmp_path, monkeypatch):
+    """Isolate snapshot/archive state per test so parallel shards never contend
+    on the live ~/.claude/token-optimizer/.archive-cleanup.lease."""
+    home = tmp_path / "home"
+    home.mkdir()
+    snap = home / ".claude" / "token-optimizer"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snap))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(snap))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_PLUGIN_DATA", str(snap))
+
 # Realistic default-format `git log` (distinct hashes, bodies, trailers).
 _DEFAULT_GIT_LOG_OUTPUT = "\n".join(
     f"commit {i:040x}\nAuthor: Test User <test@example.com>\n"

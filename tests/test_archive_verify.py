@@ -12,6 +12,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 SID = "11111111-1111-1111-1111-111111111111"
-BODY = "payload\n" * 1000
+BODY = "payload\n" * 1024
 
 
 def _env(tmp_path):
@@ -30,8 +31,8 @@ def _env(tmp_path):
     return env
 
 
-def _hook(tmp_path, tid, transcript, body=BODY):
-    payload = {"tool_name": "mcp__demo__dump", "session_id": SID, "tool_use_id": tid, "tool_input": {},
+def _hook(tmp_path, tid, transcript, body=BODY, tool_input=None):
+    payload = {"tool_name": "mcp__demo__dump", "session_id": SID, "tool_use_id": tid, "tool_input": tool_input or {},
                "tool_response": body, "transcript_path": str(transcript)}
     p = subprocess.run([sys.executable, str(SCRIPTS / "archive_result.py")], input=json.dumps(payload),
                        text=True, capture_output=True, env=_env(tmp_path), timeout=60)
@@ -49,6 +50,12 @@ def _verdicts(tmp_path):
         return dict(conn.execute("SELECT tool_use_id, verdict FROM archive_verifications").fetchall())
 
 
+def _await_verdict(tmp_path, tid):
+    deadline = time.monotonic() + 5
+    while _verdicts(tmp_path)[tid] is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 def test_host_that_kept_the_full_result_is_caught_on_the_next_call(tmp_path):
     transcript = tmp_path / "s.jsonl"
     transcript.write_text("")
@@ -57,10 +64,12 @@ def test_host_that_kept_the_full_result_is_caught_on_the_next_call(tmp_path):
     with transcript.open("a") as f:
         f.write(_result_line("toolu_a", BODY))                      # the host ignored the replacement
     replacement = _hook(tmp_path, "toolu_b", transcript)
+    _await_verdict(tmp_path, "toolu_a")
     assert _verdicts(tmp_path) == {"toolu_a": "full", "toolu_b": None}
     with transcript.open("a") as f:
         f.write(_result_line("toolu_b", replacement))               # this time it was applied
     _hook(tmp_path, "toolu_c", transcript)
+    _await_verdict(tmp_path, "toolu_b")
     assert _verdicts(tmp_path)["toolu_b"] == "pointer"
 
 
@@ -70,7 +79,9 @@ def test_full_verdict_leaves_counted_totals_and_keeps_the_ledger_row(tmp_path, m
     transcript = tmp_path / "s.jsonl"
     transcript.write_text("")
     _hook(tmp_path, "toolu_a", transcript)
-    replacement = _hook(tmp_path, "toolu_b", transcript, body=BODY + "x" * 500)   # distinct row, not a twin
+    # Different arguments: a distinct row, not a twin. Same arguments with a different
+    # result would (correctly) teach the tool as live and pass the result through.
+    replacement = _hook(tmp_path, "toolu_b", transcript, body=BODY + "x" * 500, tool_input={"page": 2})
     with transcript.open("a") as f:
         f.write(_result_line("toolu_a", BODY) + _result_line("toolu_b", replacement))
     import archive_verify

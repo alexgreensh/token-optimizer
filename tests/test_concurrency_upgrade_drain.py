@@ -286,7 +286,7 @@ def test_killed_daily_backfill_preserves_each_session(tmp_path, monkeypatch):
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="kill -9 fixture requires POSIX")
 def test_killed_marker_backfill_preserves_each_session(m, tmp_path, monkeypatch):
     from datetime import datetime
-    from test_counted_cumulative import _iso_z
+    from test_counted_cumulative import shortened_result
 
     db = _db(m, tmp_path, monkeypatch)
     start = datetime(2026, 3, 10, 12, 0, 0)
@@ -294,8 +294,7 @@ def test_killed_marker_backfill_preserves_each_session(m, tmp_path, monkeypatch)
         sid = "0ad00000-1111-2222-3333-44445555666%d" % i
         path, _ = _transcript(m, tmp_path, monkeypatch, sid=sid, n_turns=6, start=start)
         lines = path.read_text().splitlines()
-        lines.insert(4, json.dumps({"type": "user", "timestamp": _iso_z(start + timedelta(seconds=80)),
-                                    "message": {"content": "[Full result archived (40,000 chars) - saved]"}}))
+        lines.insert(4, shortened_result(start + timedelta(seconds=80)))
         path.write_text("\n".join(lines) + "\n")
         old = datetime(2026, 3, 11).timestamp()
         os.utime(path, (old, old))

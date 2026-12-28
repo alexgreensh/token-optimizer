@@ -191,3 +191,110 @@ def test_killed_receiver_scan_keeps_completed_sessions(tmp_path, monkeypatch):
         lr.collect(conn, convert, max_files=None)
         expected = conn.execute('SELECT event_id,receiver FROM lean_receiver_candidates ORDER BY receiver').fetchall()
     assert actual == expected
+
+
+# Notes of 5.11.4 to 5.12 used an older wording. They are searched for on their own,
+# so what the search for the newer wording already proved is not taken back meanwhile.
+
+OLDER = 'lean resume vs --resume cold rewrite'
+SECOND = 'ffff0000-1111-2222-3333-444455556666'
+
+
+def _older_marker(stamp, target=SECOND):
+    return _marker(stamp, target).replace('Cold-resume lean (', 'Cold-resume-lean reconstruction (')
+
+
+def _searched_by_an_earlier_version(conn):
+    search = getattr(lr, '_search', None)
+    if search:
+        search(conn, CONVERT.__func__, None, None, older=False)
+    else:
+        lr.collect(conn, CONVERT.__func__, max_files=None)
+
+
+def _older_event(conn, ident=2, stamp='2026-01-05T10:00:00', target=SECOND):
+    conn.execute('INSERT INTO savings_events VALUES (?, ?, ?, ?, ?, ?)', (ident, stamp, 'resume_lean', target, target, OLDER))
+
+
+def test_an_older_note_is_found_in_a_transcript_already_searched_for_the_newer_one(tmp_path):
+    conn = _ledger(tmp_path)
+    _add_session(conn, tmp_path, 2, 'june', '2026-01-05', _older_marker('2026-01-05T10:00:30Z'))
+    _older_event(conn)
+    _searched_by_an_earlier_version(conn)
+    assert lr.resolved(conn) == {1: RECEIVER}
+    assert lr.collect(conn, CONVERT.__func__, max_files=None)['matches'] == 1
+    assert lr.resolved(conn) == {1: RECEIVER, 2: 'june'}
+    assert lr.collect(conn, CONVERT.__func__, max_files=None)['scanned'] == 0
+
+
+def test_the_search_for_older_notes_never_takes_back_a_newer_receiver(tmp_path):
+    conn = _ledger(tmp_path)
+    _older_event(conn)
+    for n in range(20):  # more than may be read on the spot
+        _add_session(conn, tmp_path, 10 + n, 'busy%d' % n, '2026-01-05', 'nothing here\n')
+    _searched_by_an_earlier_version(conn)
+    lr.collect(conn, CONVERT.__func__, max_files=1)
+    assert lr.resolved(conn) == {1: RECEIVER}
+
+
+def test_an_older_note_waits_until_every_transcript_that_could_hold_it_was_searched(tmp_path, monkeypatch):
+    conn = _ledger(tmp_path)
+    _add_session(conn, tmp_path, 2, 'june', '2026-01-05', _older_marker('2026-01-05T10:00:30Z'))
+    _add_session(conn, tmp_path, 3, 'twin', '2026-01-05', _older_marker('2026-01-05T10:01:00Z'))
+    _older_event(conn)
+    monkeypatch.setattr(lr, '_INLINE_FILES', 0)
+    _searched_by_an_earlier_version(conn)
+    # Two files: the January one and june, where the note is found. The twin is still unread.
+    assert lr.collect(conn, CONVERT.__func__, max_files=2)['matches'] == 1
+    assert lr.resolved(conn) == {1: RECEIVER}
+    lr.collect(conn, CONVERT.__func__, max_files=None)
+    assert lr.resolved(conn) == {1: RECEIVER}  # delivered to two sessions: nobody's
+
+
+def test_an_older_row_is_proven_by_either_wording(tmp_path):
+    """5.13.0 already wrote today's note, but still logged the older row."""
+    conn = _ledger(tmp_path)
+    _add_session(conn, tmp_path, 2, 'june', '2026-01-05', _marker('2026-01-05T10:00:30Z', SECOND))
+    _older_event(conn)
+    lr.collect(conn, CONVERT.__func__, max_files=None)
+    assert lr.resolved(conn) == {1: RECEIVER, 2: 'june'}
+
+
+# Every opening of the note in any released version, from the git tags v5.11.4 to v5.13.88.
+# Transcripts keep them for ever: never take one out, add a new one in front of NOTES.
+SHIPPED = ('Cold-resume-lean reconstruction (session ', 'Cold-resume lean (session ')
+
+
+@pytest.mark.parametrize('opening', SHIPPED)
+@pytest.mark.parametrize('form', [
+    lambda text: {'type': 'hook_additional_context', 'content': text},
+    lambda text: {'type': 'hook_additional_context', 'content': [text]},
+    lambda text: {'type': 'hook_success', 'hookEvent': 'UserPromptSubmit', 'content': text},
+    lambda text: {'type': 'hook_success', 'hookEvent': 'SessionStart', 'content': text},
+], ids=['text', 'list', 'printed with a prompt', 'printed at the start'])
+def test_every_wording_ever_shipped_is_found_in_every_form_the_model_got_it(tmp_path, opening, form):
+    path = tmp_path / 't.jsonl'
+    path.write_text(json.dumps({'type': 'attachment', 'timestamp': '2026-01-05T10:00:30Z',
+                                'attachment': form('[Token Optimizer] ' + opening + 'abcd1234, 2026-01-05): work')}) + '\n')
+    assert [prefix for prefix, _when in lr._deliveries(path)] == ['abcd1234']
+    assert opening in lr.NOTES
+
+
+def test_only_transcripts_from_the_time_of_the_older_notes_are_searched(tmp_path):
+    conn = _ledger(tmp_path)
+    _older_event(conn)
+    _add_session(conn, tmp_path, 2, 'later', '2026-06-01', 'x\n')
+    before = _add_session(conn, tmp_path, 3, 'before', '2025-12-01', 'x\n')
+    stamp = datetime(2025, 12, 2).timestamp()
+    os.utime(before, (stamp, stamp))
+    _searched_by_an_earlier_version(conn)
+    assert lr.collect(conn, CONVERT.__func__, max_files=None)['scanned'] == 1  # the January one
+
+
+def test_both_searches_together_stay_within_the_files_of_one_pass(tmp_path):
+    conn = _ledger(tmp_path)
+    _older_event(conn)
+    for n in range(4):
+        _add_session(conn, tmp_path, 10 + n, 'busy%d' % n, '2026-01-01', 'nothing here\n')
+    # Newer wording: the four new files. Older wording: those and the January one.
+    assert [lr.collect(conn, CONVERT.__func__, max_files=3)['scanned'] for _ in range(4)] == [3, 3, 3, 0]

@@ -341,3 +341,20 @@ test("a locked database reads as unreadable (null), not as an empty session", ()
   }
   expect(readSqliteSessionLines(agentDbPath, "sess-1")!.length).toBe(EVENTS.length);
 });
+
+test('SQLite native usage produces the same session and turn cost', () => {
+  if (skipWithoutSqlite()) return;
+  const assistant = EVENTS[2] as { message: Record<string, unknown> };
+  makeInstall({ events: [...EVENTS.slice(0, 2), { ...assistant, message: { ...assistant.message,
+    usage: { input: 73, output: 19, cacheRead: 121, cacheWrite: 7, totalTokens: 220 },
+  } }, EVENTS[3]] });
+  const [run] = scanAllSessions(openclawDir, 30);
+  const [turn] = parseSessionTurns(run.sourcePath, openclawDir);
+  expect(run.tokens).toEqual({ input: 73, output: 19, cacheRead: 121, cacheWrite: 7 });
+  expect([turn.inputTokens, turn.outputTokens, turn.cacheRead, turn.cacheCreation]).toEqual([73, 19, 121, 7]);
+  expect(run.costUsd).toBeGreaterThan(0);
+  expect(turn.costUsd).toBeCloseTo(run.costUsd, 10);
+  const [prompt] = extractCostlyPrompts(run.sourcePath, 1, openclawDir);
+  expect(prompt.freshInput).toBe(73);
+  expect(prompt.tokensIn).toBe(201);
+});

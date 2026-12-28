@@ -52,7 +52,7 @@ AUDIT_OFFER_TEXT = (
 
 _INJECT_NOTICE = (
     "[Token Optimizer] Added model-routing guidance to {name}. "
-    "Opt out: TOKEN_OPTIMIZER_ROUTING=0."
+    "Remove it with measure.py inject-routing --uninstall."
 )
 
 
@@ -107,7 +107,7 @@ def _write_marker_once(f, name, value):
 
 
 def _utc_today():
-    """ISO date (UTC) used for markers and the pinned block timestamp."""
+    """ISO date (UTC) used for accounting markers."""
     return datetime.now(timezone.utc).date().isoformat()
 
 
@@ -225,47 +225,79 @@ def _routing_block(f):
     return _facade(f).generate_model_routing_block(trends={})
 
 
-def _inject_once(f, notices):
+def _queue_injection(f, target, directory):
+    """The worker rechecks the target, opt-out and version before writing."""
+    from subprocess import DEVNULL
+    script = Path(__file__).resolve().parents[1] / "routing_worker.py"
+    proc = f.spawn_detached(
+        [f._detached_python_exe(), str(script), str(target), str(directory)],
+        env={**os.environ, "TOKEN_OPTIMIZER_RUNTIME": f.detect_runtime()},
+        stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, close_fds=True)
+    if proc is None:
+        raise OSError("could not start routing worker")
+
+
+def _inject_once(f, notices, *, defer=False, expected=None):
     """Inject the routing block into the global instruction file. Idempotent."""
     f = _facade(f)
-    if routing_removed_at(f):
+    source = global_instruction_file(f)
+    if source is None:
+        return
+    # Resolve the parent only. A leaf symlink must still be refused.
+    target = source.parent.resolve() / source.name
+    directory = _data_dir(f).resolve()
+    if expected is not None and (target, directory) != expected:
+        return
+    markers = _compat.namespace({"SNAPSHOT_DIR": directory})
+
+    def allowed():
+        return (source.parent.resolve() == target.parent and _data_dir(f).resolve() == directory
+                and not routing_removed_at(markers))
+
+    if routing_removed_at(markers):
         return  # uninstalled on purpose; never re-add
     block = _routing_block(f)
     if not block:
         return
-    target = global_instruction_file(f)
-    if target is None:
-        return
-    injected = routing_injected_at(f)
-    # Pin the block's "updated" stamp to the first-injection date so the bytes
-    # are identical on every later day (cache stability, no daily rewrite).
-    stamp = f"{injected or _utc_today()}T00:00"
+    injected = routing_injected_at(markers)
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if not defer:
+            target.parent.mkdir(parents=True, exist_ok=True)
         import injection
         result = injection.inject_managed_block(
-            str(target), SECTION, block, timestamp=stamp)
+            str(target), SECTION, block,
+            writer_version=getattr(f, "TOKEN_OPTIMIZER_VERSION", None), defer=defer,
+            allowed=allowed)
+        if result["action"] == "cancelled" or result.get("absent"):
+            return
+        if result["action"] == "deferred":
+            _queue_injection(f, target, directory)
+            if not injected:
+                notices.append(f"[Token Optimizer] Queued model-routing guidance for {target.name}. "
+                               "Opt out: TOKEN_OPTIMIZER_ROUTING=0.")
+            return
     except Exception as exc:
-        _write_marker(f, FAILURE_MARKER, type(exc).__name__)
+        _write_marker(markers, FAILURE_MARKER, type(exc).__name__)
         return
     action = result.get("action")
     if action in ("inserted", "replaced", "unchanged"):
         try:
-            _marker_path(f, FAILURE_MARKER).unlink(missing_ok=True)
+            _marker_path(markers, FAILURE_MARKER).unlink(missing_ok=True)
         except OSError:
             pass
     else:
-        _write_marker(f, FAILURE_MARKER, "injection failed")
+        _write_marker(markers, FAILURE_MARKER, "injection failed")
     if action in ("inserted", "replaced", "unchanged") and not injected:
         # The block is present (fresh write or already there): stamp the
         # credit-window start once. "unchanged" still counts -- a missing
         # marker with a live block means the date was lost, not the guidance.
-        record_injection(f)
+        if not routing_removed_at(markers):
+            record_injection(markers, automatic=True)
     if action in ("inserted", "replaced"):
         notices.append(_INJECT_NOTICE.format(name=target.name))
 
 
-def record_injection(f=None):
+def record_injection(f=None, *, automatic=False):
     """Stamp ``routing_injected_at`` and clear ``routing_removed_at``.
 
     Called by ``measure.py inject-routing`` after a real (non-dry-run)
@@ -275,16 +307,16 @@ def record_injection(f=None):
     """
     f = _facade(f)
     injected, removed = routing_credit_window(f)
+    if automatic and removed:
+        return
     if not injected or removed:
         _append_interval(_data_dir(f), {'injected_at': _utc_today()}, injected, removed)
-    if _read_marker(f, REMOVED_MARKER) is not None:
+    if not automatic and _read_marker(f, REMOVED_MARKER) is not None:
         _write_marker(f, INJECTED_MARKER, _utc_today())
     else:
         _write_marker_once(f, INJECTED_MARKER, _utc_today())
-    try:
+    if not automatic:
         _marker_path(f, REMOVED_MARKER).unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def uninstall_routing(f=None):
@@ -292,21 +324,37 @@ def uninstall_routing(f=None):
     ``routing_removed_at``. Returns {"files": [paths removed]}."""
     f = _facade(f)
     removed = []
-    try:
-        import injection
-        for candidate in managed_instruction_candidates(f):
-            if not candidate.exists():
-                continue
-            result = injection.remove_managed_block(str(candidate), SECTION)
-            if result.get("action") == "removed":
-                removed.append(str(candidate))
-    except Exception:
-        pass
-    injected, prior_removed = routing_credit_window(f)
-    if injected and not prior_removed:
-        _append_interval(_data_dir(f), {'removed_at': _utc_today()}, injected, prior_removed)
-    _write_marker(f, REMOVED_MARKER, _utc_today())
+    import injection
+
+    def finish():
+        injected, prior_removed = routing_credit_window(f)
+        today = _utc_today()
+        if not _write_marker(f, REMOVED_MARKER, today) or routing_removed_at(f) != today:
+            raise OSError("could not record routing removal")
+        if injected and not prior_removed:
+            _append_interval(_data_dir(f), {'removed_at': today}, injected, prior_removed)
+
+    # The detached worker only targets the final (global) candidate. Hold
+    # that lease through the opt-out write, including before its first insert.
+    candidates = managed_instruction_candidates(f)
+    if not candidates:
+        finish()
+    for i, candidate in enumerate(candidates):
+        result = injection.remove_managed_block(
+            candidate, SECTION, on_complete=finish if i == len(candidates) - 1 else None)
+        if result.get("action") == "removed":
+            removed.append(str(candidate))
     return {"files": removed}
+
+
+def uninstall_cli():
+    try:
+        result = uninstall_routing()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Routing removal incomplete. Retry after resolving: {exc}") from exc
+    for path in result["files"]:
+        print(f"  Removed MODEL_ROUTING block from {path}")
+    print("  Routing guidance uninstalled.")
 
 
 # ------------------------------------------------------------ audit offer
@@ -339,7 +387,7 @@ def _maybe_offer_audit(f, notices):
 # ------------------------------------------------------------- entry point
 
 
-def session_start(f=None, environ=None):
+def session_start(f=None, environ=None, *, defer=False):
     """SessionStart body. Returns user-facing notice strings (possibly empty).
 
     Cheap by contract: env checks, two marker stats, one instruction-file
@@ -364,7 +412,7 @@ def session_start(f=None, environ=None):
         return notices
     if not _env_disabled(environ):
         try:
-            _inject_once(f, notices)
+            _inject_once(f, notices, defer=defer)
         except Exception:
             pass
     try:

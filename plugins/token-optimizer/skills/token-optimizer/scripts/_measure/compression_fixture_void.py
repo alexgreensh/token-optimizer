@@ -79,7 +79,9 @@ def collect(conn, event_utc, projects_dir, deadline_seconds=None):
     spans, calls = [], {}
     files = [(p, False) for p in projects_dir.glob("*/*.jsonl")] + \
             [(p, True) for p in projects_dir.glob("*/*/subagents/agent-*.jsonl")]
+    from . import report_work
     for path, sidechain in files:
+        report_work.checkpoint()
         if deadline_seconds is not None and time.monotonic() - started >= deadline_seconds:
             out["pending"] = len(rows)
             return out
@@ -101,7 +103,7 @@ def collect(conn, event_utc, projects_dir, deadline_seconds=None):
                 return out
         if last < low:
             continue
-        first = _first_ts(path)
+        first = report_work.cached("first-ts", path, lambda: _first_ts(path))
         if first is None or first > high:
             continue
         if not sidechain:

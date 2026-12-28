@@ -1002,9 +1002,8 @@ def test_hook_string_exit_code_response_feeds_failure_detection():
     for out in outputs:
         proc = _run_hook(_payload_string_response(cmd, out, sid))
         assert proc.returncode == 0
-    updated = _updated_stdout(proc)
-    assert updated is not None
-    assert updated.startswith("fine again\n")
+    # Replacing a string with stdout alone drops the original exit status.
+    assert "updatedToolOutput" not in json.loads(proc.stdout)["hookSpecificOutput"]
     # The burn nudge now travels as additionalContext, not appended to stdout.
     nudge = _additional_context(proc)
     assert nudge is not None, "burn nudge must be delivered via additionalContext"

@@ -210,11 +210,11 @@ _REPO_ANCESTORS: tuple[str, ...] = tuple(
 _TEMP_ANCESTORS: tuple[str, ...] = tuple(
     str(p) for p in Path(os.path.realpath(tempfile.gettempdir())).parents
     if str(p) == REAL_HOME or str(p).startswith(REAL_HOME + os.sep))
-# The names an upward project-root walk (run.py's work-tree probe, the code map's root finder)
-# stats at every ancestor. Existence probes of these names only; ``~/.claude`` and any other
-# real directory still count as a touch.
+# The names an upward project-root walk (run.py's work-tree probe, the code map's root finder,
+# keep-warm's look for MCP servers) stats at every ancestor. Existence probes of these names
+# only; ``~/.claude`` and any other real directory still count as a touch.
 _PROJECT_ROOT_MARKERS = (".git", "pyproject.toml", "package.json", "setup.py", "setup.cfg",
-                         "go.mod", "Cargo.toml")
+                         "go.mod", "Cargo.toml", ".mcp.json")
 HITS: list[tuple[str, str, str, str]] = []  # (nodeid, event, kind, path)
 _current: dict[str, str] = {"id": ""}
 _installed = False
@@ -443,6 +443,7 @@ def sanitize_child_env(env):
         fixed[var] = home if var in _CHILD_HOME_VARS or rel == "." else os.path.join(home, rel)
     if os.name == "nt":
         windows_home_alias(fixed, home)
+        windows_system_root(fixed, os.environ)
     return fixed
 
 
@@ -457,6 +458,17 @@ def windows_home_alias(env: dict, sandbox_home: str) -> dict:
     named = env.get("HOME")
     if isinstance(named, str) and named and env.get("USERPROFILE") == sandbox_home and named != sandbox_home:
         env["USERPROFILE"] = named
+    return env
+
+
+def windows_system_root(env: dict, parent) -> dict:
+    """Give a child with a hand-built env the SYSTEMROOT Windows programs need to start.
+
+    Names are compared without case, as Windows does; a value the test set itself, even an
+    empty one, stays.
+    """
+    if parent.get("SYSTEMROOT") and not any(str(name).upper() == "SYSTEMROOT" for name in env):
+        env["SYSTEMROOT"] = parent["SYSTEMROOT"]
     return env
 
 

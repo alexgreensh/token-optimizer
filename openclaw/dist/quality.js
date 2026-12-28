@@ -175,8 +175,8 @@ function scoreContextFill(runs, contextAudit) {
     let dominantWindow = 200_000;
     if (runs.length > 0) {
         const fills = runs.map((r) => {
-            const window = promoteWindowForObservedTokens(r.model, contextWindowForModel(r.model), r.tokens.input);
-            return r.tokens.input / window;
+            const window = promoteWindowForObservedTokens(r.model, contextWindowForModel(r.model), (0, models_1.contextTokens)(r));
+            return (0, models_1.contextTokens)(r) / window;
         });
         avgFill = fills.reduce((a, b) => a + b, 0) / fills.length;
         // Find the most-used model's window for the overhead calculation
@@ -634,8 +634,8 @@ function scoreQuality(runs, contextAudit) {
  */
 function scoreSessionQuality(run) {
     // Signal 1: Context fill (25%) - lower fill = better
-    const ctxWindow = promoteWindowForObservedTokens(run.model, contextWindowForModel(run.model), run.tokens.input);
-    const fillRatio = ctxWindow > 0 ? run.tokens.input / ctxWindow : 0;
+    const ctxWindow = promoteWindowForObservedTokens(run.model, contextWindowForModel(run.model), (0, models_1.contextTokens)(run));
+    const fillRatio = ctxWindow > 0 ? (0, models_1.contextTokens)(run) / ctxWindow : 0;
     let fillScore;
     if (fillRatio < 0.2)
         fillScore = 100;

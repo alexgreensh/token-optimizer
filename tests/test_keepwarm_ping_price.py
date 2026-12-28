@@ -9,16 +9,16 @@ from _measure import keepwarm_auto as auto
 def test_priced_model_pings_at_its_exact_card_not_the_family_row(m):
     facade, _ = m
     ping, avoided = auto._priced_value(facade, 200_000, 'claude-opus-5-5')
-    # Opus 5.5: input $4, cache read $0.20, 1h write $8 per MTok.
-    # Ping: 200,000 x 1.05 = 210,000 reads x $0.20/M = $0.042, plus 1,000 fresh
-    # input x $4/M = $0.004, total $0.046. The family 'opus' row gave $0.11.
-    assert ping == pytest.approx(0.046)
+    # 210,000 reads at $0.20/M, 100 fresh inputs at $4/M and 100 reply tokens at $20/M.
+    # Live pings used 14 and 4. The money reservation keeps its 4,096-token reply.
+    assert ping == pytest.approx(0.042 + 0.0004 + 0.002)
     # Avoided: 200,000 x ($8.00 - $0.20)/M = $1.56, times 0.73 = $1.1388.
     assert avoided == pytest.approx(1.1388)
-    assert facade._keepwarm_ping_cost_est(200_000, 'claude-opus-5-5') > 2 * ping
+    # The older watchdog budgets 1,000 fresh inputs and no reply, and uses the same card. It used the family's ($0.11).
+    assert facade._keepwarm_ping_cost_est(200_000, 'claude-opus-5-5') == pytest.approx(0.046)
 
 
-def test_unpriced_model_keeps_the_conservative_family_estimate(policy):
+def test_unpriced_model_keeps_the_watchdog_estimate(policy):
     policy._is_priced_model = lambda model: False
     policy._keepwarm_ping_cost_est = lambda tokens, model: 5.0
     assert auto._priced_value(policy, 120_000, 'x')[0] == 5.0
@@ -41,6 +41,6 @@ def test_avoided_reload_itself_is_not_haircut(policy):
 
 
 def test_thresholds_are_unchanged():
-    assert (auto.MIN_CONTEXT, auto.MARGIN, auto.MAX_PER_PAUSE, auto.MAX_PER_SESSION_DAY, auto.MAX_PER_DAY) == (
-        100_000, 3, 2, 4, 8)
+    assert (auto.MIN_CONTEXT, auto.MARGIN, auto.MAX_PER_PAUSE, auto.MAX_PER_SESSION_DAY, auto.MAX_PER_DAY,
+            auto.TRIP_PINGS, auto.LCB_BREAK_EVEN_MARGIN) == (100_000, 3, 2, 4, 8, 5, 1.25)
     assert auto._probability(19, 19) is None

@@ -277,3 +277,17 @@ def test_bare_uuid_uses_conditional_footer(measure):
     assert "the alpha task" in block
     assert _CONDITIONAL in block
     assert _CONFIDENT not in block
+
+
+def test_the_note_written_today_is_found_again_by_everything_that_reads_it(measure, tmp_path):
+    """Changing its wording without telling the readers would turn every new resume into $0."""
+    mod, cp_dir = measure
+    from _measure import lean_resume_receivers, session_effect
+    _write_checkpoint(cp_dir, _UUID_A, _sidecar(_UUID_A))
+    block = mod.build_lean_resume_context(_UUID_A)
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps({"type": "attachment", "timestamp": "2026-01-05T10:00:30Z", "attachment": {
+        "type": "hook_additional_context", "content": [block]}}) + "\n")
+    assert [prefix for prefix, _when in lean_resume_receivers._deliveries(path)] == [_UUID_A[:8]]
+    scan = session_effect.scan_transcript(str(path))
+    assert scan["restore_tokens"] > 0 and scan["injections"] == 0  # its size is already taken off the saving

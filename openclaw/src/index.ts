@@ -31,7 +31,7 @@ import {
   loadMessagesFromSessionFile,
 } from "./smart-compact";
 import {
-  handleReadBefore,
+  handleReadBefore, handleReadAfter,
   handleWriteAfter,
   clearCache,
   getActiveReadTokens,
@@ -47,7 +47,7 @@ import { generateCoachData } from "./coach";
 export { generateCoachData } from "./coach";
 export type { CoachData, CoachPattern } from "./coach";
 import { resetPricingCache } from "./pricing";
-import { auditContext, getSkillUsageHistory } from "./context-audit";
+import { auditContext, getSkillUsageCoverage } from "./context-audit";
 import {
   scoreQuality,
   buildFreshSessionNudgeMessage,
@@ -362,12 +362,9 @@ export function generateDashboard(days: number = 30): string | null {
   const contextAudit = auditContext(openclawDir);
   const qualityReport = scoreQuality(runs, contextAudit);
 
-  // Build coach data
-  const activeSkillNames = contextAudit.skills
-    .filter((s) => !s.isArchived)
-    .map((s) => s.name);
-  const skillUsage = getSkillUsageHistory(runs);
-  const unusedSkillFindings = detectUnusedSkills(activeSkillNames, skillUsage);
+  const activeSkillNames = contextAudit.skills.filter((s) => !s.isArchived).map((s) => s.name);
+  const skillCov = getSkillUsageCoverage(runs, days);
+  const unusedSkillFindings = detectUnusedSkills(activeSkillNames, skillCov.usageMap, { coverageComplete: skillCov.hasSufficientHistory, hasOpaqueGenericSkillTool: skillCov.hasOpaqueGenericSkillTool });
   const agentCosts = buildAgentCostBreakdown(runs);
 
   // Collect costly prompts from the 10 most recent sessions
@@ -760,10 +757,7 @@ export default definePluginEntry({
 
     // Read Cache: intercept redundant reads (PreToolUse equivalent)
     safeOn(api, "before_tool_call", (...args: unknown[]) => {
-      const event = args[0] as {
-        toolName?: string;
-        params?: Record<string, unknown>;
-      } | undefined;
+      const event = args[0] as { toolName?: string; params?: Record<string, unknown>; toolCallId?: string } | undefined;
       const context = args[1] as OpenClawHookContext | undefined;
       const sessionId = context?.sessionId ?? context?.sessionKey;
 
@@ -771,7 +765,7 @@ export default definePluginEntry({
 
       if (isReadTool(event.toolName)) {
         const result = handleReadBefore({
-          toolName: event.toolName,
+          toolName: event.toolName, toolCallId: event.toolCallId,
           toolInput: (event.params ?? {}) as { path?: string; file_path?: string; offset?: number; limit?: number },
           agentId: context?.agentId ?? "unknown",
           sessionId: sessionId ?? "unknown",
@@ -802,19 +796,18 @@ export default definePluginEntry({
       }
     });
 
-    // Read Cache: invalidate on file writes (PostToolUse equivalent)
+    // Confirm the bytes returned by Read and invalidate on writes.
     safeOn(api, "after_tool_call", (...args: unknown[]) => {
-      const event = args[0] as {
-        toolName?: string;
-        params?: Record<string, unknown>;
-      } | undefined;
+      const event = args[0] as { toolName?: string; params?: Record<string, unknown>;
+        result?: unknown; error?: unknown; toolCallId?: string } | undefined;
       const context = args[1] as OpenClawHookContext | undefined;
       const sessionId = context?.sessionId ?? context?.sessionKey;
 
       if (!event?.toolName) return;
 
-      handleWriteAfter({
-        toolName: event.toolName,
+      const after = isReadTool(event.toolName) ? handleReadAfter : handleWriteAfter;
+      after({
+        toolName: event.toolName, result: event.result, error: event.error, toolCallId: event.toolCallId,
         toolInput: (event.params ?? {}) as { path?: string; file_path?: string; offset?: number; limit?: number },
         agentId: context?.agentId ?? "unknown",
         sessionId: sessionId ?? "unknown",

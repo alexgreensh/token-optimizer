@@ -54,6 +54,7 @@ exports.getCheckpointHealth = getCheckpointHealth;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const fs_utils_1 = require("./fs-utils");
+const models_1 = require("./models");
 const quality_1 = require("./quality");
 const redact_1 = require("./redact");
 exports.FILL_BANDS = [20, 35, 50, 65, 80];
@@ -325,7 +326,7 @@ function checkpointCooldownActive(state, nowMs) {
 }
 function buildRuntimeSnapshot(run, contextAudit) {
     const ctxWindow = (0, quality_1.contextWindowForModel)(run.model);
-    const dynamicFill = ctxWindow > 0 ? (run.tokens.input / ctxWindow) * 100 : 0;
+    const dynamicFill = ctxWindow > 0 ? ((0, models_1.contextTokens)(run) / ctxWindow) * 100 : 0;
     const overheadFill = contextAudit ? (contextAudit.totalOverhead / ctxWindow) * 100 : 0;
     // Cap at 100%: the window is an assumption, so a token count above it (wrong
     // window, or genuinely over the assumed cap) must never display as >100% fill.

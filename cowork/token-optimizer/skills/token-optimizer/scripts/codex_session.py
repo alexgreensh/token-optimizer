@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
-"""Codex session JSONL adapter for Token Optimizer.
-
-Codex stores session logs in a different JSONL shape than Claude Code. This
-module normalizes the parts Token Optimizer needs so the mature quality,
-trends, and dashboard pipeline can stay shared.
-"""
+"""Codex session JSONL adapter for Token Optimizer."""
 
 from __future__ import annotations
 
 import heapq
 import itertools
 import json
-import sqlite3
 import re
 from collections import deque
 from datetime import datetime, timezone
@@ -19,8 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from runtime_env import codex_home
-
-import checkpoint_state
 
 CHARS_PER_TOKEN = 4
 MAX_PARSE_FILE_BYTES = 96 * 1024 * 1024
@@ -39,6 +31,7 @@ TOOL_ALIASES = {
 }
 
 READ_CMD_RE = re.compile(r"\b(?:cat|sed|nl|head|tail|less|rg|grep)\b")
+_FIX_RE = re.compile(r"\b(fix|fixed|instead|switched|resolved|retry|rerun|passing)\b", re.IGNORECASE)
 PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)
 _ERROR_RE = re.compile(r"\b(error|failed|traceback|exception|permission denied|not found)\b", re.IGNORECASE)
 
@@ -128,36 +121,37 @@ def _safe_int(value: Any) -> int:
         return 0
 
 
-def _iter_json_records(filepath: str | Path, *, skip_large_file: bool = True):
-    """Stream small logs; large logs advance a resumable telemetry index."""
+def _iter_json_records(filepath: str | Path, *, skip_large_file: bool = True, coverage=None):
+    """Stream records and disclose skipped evidence to history collectors."""
     path = Path(filepath)
+    status = coverage if coverage is not None else {}
     try:
         with path.open("rb") as handle:
-            size = path.stat().st_size
-            if skip_large_file and size > MAX_PARSE_FILE_BYTES:
+            if skip_large_file and path.stat().st_size > MAX_PARSE_FILE_BYTES:
                 import codex_log_index
-                values, _ = codex_log_index.records(path)
+                values, info = codex_log_index.records(path)
+                status.update(info)
                 try:
                     yield from values
                 finally:
                     values.close()
                 return
-            while True:
-                line = handle.readline(MAX_JSONL_LINE_CHARS + 1)
-                if not line:
-                    break
+            while line := handle.readline(MAX_JSONL_LINE_CHARS + 1):
                 if len(line) > MAX_JSONL_LINE_CHARS:
+                    status["incomplete"] = True
                     while line and not line.endswith(b'\n'):
                         line = handle.readline(65536)
                     continue
                 try:
                     record = json.loads(line)
-                except (ValueError, UnicodeError):
-                    continue
+                except (ValueError, RecursionError):
+                    record = None
                 if isinstance(record, dict):
                     yield record
-    except (PermissionError, OSError):
-        return
+                elif line.strip():
+                    status["incomplete"] = True
+    except OSError:
+        status["incomplete"] = True
 
 
 def _token_usage(payload: dict[str, Any], *, cumulative: bool = True) -> dict[str, int] | None:
@@ -285,23 +279,21 @@ def is_codex_session_path(path: str | Path) -> bool:
         return False
 
 
-def find_all_jsonl_files(days: int = 30, max_files: int = 500) -> list[tuple[Path, float, str]]:
+_LAST_FIND_TRUNCATED = False
+
+def find_all_jsonl_files(days: int = 30, max_files: int | None = 500) -> list[tuple[Path, float, str]]:
+    global _LAST_FIND_TRUNCATED
     cutoff = datetime.now(timezone.utc).timestamp() - (days * 86400)
     results: list[tuple[Path, float]] = []
     for root in session_roots():
-        if not root.exists():
-            continue
+        if not root.exists(): continue
         for jf in root.rglob("*.jsonl"):
-            try:
-                mtime = jf.stat().st_mtime
-            except OSError:
-                continue
-            if mtime < cutoff:
-                continue
-            results.append((jf, mtime))
-    # Limit after ordering, not before: rglob often returns old date folders
-    # first. Read metadata only for the selected files.
-    newest = heapq.nlargest(max_files, results, key=lambda item: (item[1], str(item[0])))
+            try: mtime = jf.stat().st_mtime
+            except OSError: continue
+            if mtime >= cutoff: results.append((jf, mtime))
+    _LAST_FIND_TRUNCATED = bool(max_files is not None and len(results) > max_files)
+    key_fn = lambda item: (item[1], str(item[0]))
+    newest = sorted(results, key=key_fn, reverse=True) if max_files is None else heapq.nlargest(max_files, results, key=key_fn)
     return [(jf, mtime, _project_name_from_file(jf)) for jf, mtime in newest]
 
 
@@ -396,6 +388,11 @@ def _session_meta_id(path: Path) -> str | None:
 
 
 def _project_name_from_file(path: Path) -> str:
+    from _measure import report_work
+    return report_work.cached("codex-project", path, lambda: _read_project_name(path))
+
+
+def _read_project_name(path):
     for record in _iter_json_records(path, skip_large_file=True):
         if record.get("type") != "session_meta":
             continue
@@ -412,6 +409,7 @@ def parse_session_jsonl(filepath: str | Path) -> dict[str, Any] | None:
     except OSError:
         return None
     if large:
+        import sqlite3
         try:
             import codex_log_index
             records, info = codex_log_index.records(filepath)
@@ -423,7 +421,11 @@ def parse_session_jsonl(filepath: str | Path) -> dict[str, Any] | None:
             # Contention must not stall a hook. A tail fallback remains labelled.
             from _measure.transcript_stream import sampled_records
             return _parse_session_records(sampled_records(filepath), incomplete=True, sampled=True)
-    return _parse_session_records(_iter_json_records(filepath))
+    coverage = {}
+    result = _parse_session_records(_iter_json_records(filepath, coverage=coverage))
+    if result and coverage.get("incomplete"):
+        result.update(incomplete=True, scan_mode="partial")
+    return result
 
 
 def _parse_session_records(records, incomplete=False, sampled=False):
@@ -490,18 +492,10 @@ def _parse_session_records(records, incomplete=False, sampled=False):
             if usage and info.get('total_token_usage'):
                 has_last = isinstance(info.get('last_token_usage'), dict)
                 if previous_usage and usage['input_tokens'] < previous_usage['input_tokens']:
-                    # Cumulative decreased (compaction reset, session resume
-                    # boundary, or a Codex quirk). The cumulative total is NOT
-                    # this call's work — it includes tokens from before the
-                    # reset. If last_token_usage is available, use it (per-
-                    # call, correct). If not, skip this record entirely rather
-                    # than attributing the full cumulative to one call (which
-                    # would over-count by the entire pre-reset total).
-                    # Keep previous_usage at the pre-decrease baseline so the
-                    # next delta is computed against the correct reference.
+                    # After a reset only last_token_usage identifies this call.
+                    # Keep the previous baseline for the next cumulative delta.
                     if not has_last:
                         turn_usage = None
-                    # Do NOT update previous_usage on decrease.
                 else:
                     if previous_usage and usage['input_tokens'] >= previous_usage['input_tokens']:
                         turn_usage = {k: max(0, usage[k] - previous_usage[k])
@@ -813,9 +807,11 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
     width cuts (200/300/500...): a secret straddling a cut would otherwise
     survive as a prefix no pattern recognises. No redactor means no state.
     """
-    question_re = re.compile(r"\?|TODO|FIXME|HACK|XXX", re.IGNORECASE)
     try:
-        from credential_patterns import redact_credentials as _ingest_redact
+        import checkpoint_state
+        from _measure import checkpoint_direction
+        from credential_patterns import redact_credentials
+        _ingest_redact = checkpoint_direction.reuse_redaction(redact_credentials)
     except Exception:
         return None
     active_files: list[tuple[str, str, str]] = []
@@ -823,24 +819,20 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
     decisions: list[str] = []
     open_questions: list[str] = []
     agent_state: list[tuple[str, str]] = []
-    error_context: list[tuple[str, str]] = []
+    fixes = checkpoint_state.FixLog()
+    note_file = checkpoint_state.note_file
     todos: list[tuple[str, str]] = []
     active_plan = None
     last_user_msg = ""
     last_assistant_msg = ""
-    seen_files: set[str] = set()
-    recent_errors: list[str] = []
-    # Versioned task-state observations (checkpoint_state.build_task_state) —
-    # same normalized shape the Claude extractor feeds it.
+    # Same task-state shape as the Claude extractor.
     user_texts: list[tuple[str, Any]] = []
     assistant_texts: list[tuple[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
     tool_results: list[dict[str, Any]] = []
 
-    records: deque[dict[str, Any]] = deque(maxlen=tail_lines)
-    for record in _iter_json_records(filepath):
-        records.append(record)
-
+    records = checkpoint_direction.rollout_tail(
+        filepath, tail_lines, MAX_JSONL_LINE_CHARS, MAX_PARSE_FILE_BYTES, _iter_json_records)
     if not records:
         return None
 
@@ -871,10 +863,9 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                 if len(assistant_texts) > 60:
                     assistant_texts.pop(0)
                 _append_decisions(text, decisions)
-                if recent_errors and _looks_like_fix(text):
-                    error_context.append((recent_errors[-1][:200], text[:200]))
-                    recent_errors = []
-            if question_re.search(text):
+                if fixes.recent and _FIX_RE.search(text):
+                    fixes.claim(text)
+            if checkpoint_direction.has_question(text):
                 _append_question(text, open_questions)
 
         elif payload_type in {"function_call", "custom_tool_call"}:
@@ -899,18 +890,18 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                 cmd = str(args.get("cmd") or args.get("command") or "")
                 if READ_CMD_RE.search(cmd):
                     for path in _extract_shell_paths(cmd):
-                        _append_file_path(path, "read", "", active_files, recent_reads, seen_files, max_files)
+                        note_file(path, "read", "", active_files, recent_reads)
                         if _is_plan_path(path):
                             active_plan = path
                 for path in _extract_probable_write_paths(cmd):
-                    _append_file_path(path, "modified", "", active_files, recent_reads, seen_files, max_files)
+                    note_file(path, "modified", "", active_files, recent_reads)
                     if _is_plan_path(path):
                         active_plan = path
             elif name == "apply_patch":
                 patch = str(args.get("patch") or "")
                 for path in PATCH_FILE_RE.findall(patch):
                     clean_path = path.strip()
-                    _append_file_path(clean_path, "modified", "", active_files, recent_reads, seen_files, max_files)
+                    note_file(clean_path, "modified", "", active_files, recent_reads)
                     if _is_plan_path(clean_path):
                         active_plan = clean_path
             elif name == "spawn_agent":
@@ -935,8 +926,9 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                     "text": checkpoint_state.result_excerpt(text)})
                 if len(tool_results) > 200:
                     tool_results.pop(0)
+            fixes.result(False, None, text)
             if _looks_like_error_text(text):
-                recent_errors.append(text[:300].strip())
+                fixes.error(text)
         elif payload_type in {"exec_command_end", "patch_apply_end"}:
             text = _ingest_redact(_event_output_text(payload))
             exit_code = payload.get("exit_code")
@@ -950,8 +942,9 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                     "text": checkpoint_state.result_excerpt(text)})
                 if len(tool_results) > 200:
                     tool_results.pop(0)
+            fixes.result("error" in status, exit_code, text)
             if exit_code not in (None, 0) or "error" in status or _looks_like_error_text(text):
-                recent_errors.append(text[:300].strip())
+                fixes.error(text)
 
     # Objective head-scan: the FIRST real user message. The tail deque loses
     # it on long sessions; _iter_json_records is lazy so this early-exits.
@@ -997,7 +990,7 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
         "decisions": decisions[-10:],
         "open_questions": open_questions[-5:],
         "agent_state": agent_state[-10:],
-        "error_context": error_context[-5:],
+        "error_context": fixes.items()[-5:],
         "todos": todos,
         "active_plan": active_plan,
         "current_step": {
@@ -1006,34 +999,6 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
         },
         "task_state": task_state,
     }
-
-
-def _append_file_path(
-    path: str,
-    action: str,
-    line_range: str,
-    active_files: list[tuple[str, str, str]],
-    recent_reads: list[str],
-    seen_files: set[str],
-    max_files: int,
-) -> None:
-    if not path:
-        return
-    if path in seen_files:
-        if action == "modified" and all(existing[0] != path for existing in active_files):
-            if len(active_files) < max_files:
-                active_files.append((path, action, line_range))
-            try:
-                recent_reads.remove(path)
-            except ValueError:
-                pass
-        return
-    seen_files.add(path)
-    if action == "modified":
-        if len(active_files) < max_files:
-            active_files.append((path, action, line_range))
-    else:
-        recent_reads.append(path)
 
 
 def _append_decisions(text: str, decisions: list[str]) -> None:
@@ -1064,10 +1029,6 @@ def _extract_probable_write_paths(command: str) -> list[str]:
 
 def _is_plan_path(path: str) -> bool:
     return "/docs/plans/" in path and path.endswith(".md")
-
-
-def _looks_like_fix(text: str) -> bool:
-    return bool(re.search(r"\b(fix|fixed|instead|switched|resolved|retry|rerun|passing)\b", text, re.IGNORECASE))
 
 
 def _extract_shell_paths(command: str) -> list[str]:

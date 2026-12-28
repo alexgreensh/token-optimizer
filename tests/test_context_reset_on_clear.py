@@ -43,6 +43,8 @@ _CLEARED_TABLE_COUNTS = {
     "hint_serves": "SELECT COUNT(*) FROM hint_serves",
 }
 OTHER_SESSION = "99999999-2222-3333-4444-555555555555"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _hook_harness import hook_route  # noqa: E402,F401
 
 
 def _env(root: Path, **extra) -> dict:
@@ -91,7 +93,8 @@ def _read(root: Path, path: Path, session: str = SESSION, agent: str | None = No
     }
     if agent:
         payload["agent_id"] = agent
-    out = _run(READ_CACHE, root, payload, "--quiet").stdout.strip()
+    from read_delivery_fixture import finish_allowed
+    out = finish_allowed(_run(READ_CACHE, root, payload, "--quiet"), payload, _env(root)).stdout.strip()
     if not out:
         return "allow", ""
     hook = json.loads(out)["hookSpecificOutput"]
@@ -145,6 +148,8 @@ def test_reset_is_scoped_to_the_cleared_session_and_leaves_subagents(tmp_path):
     for kwargs in ({}, {"session": OTHER_SESSION}, {"agent": "agent-A"}):
         _read(tmp_path, md, **kwargs)
         assert _read(tmp_path, md, **kwargs)[0] == "deny"
+        # Complete the promised full retry before checking which ledger resets.
+        assert _read(tmp_path, md, **kwargs)[0] == "allow"
 
     _session_start(tmp_path, "clear")
 
@@ -223,16 +228,18 @@ def _dedup_probe(root: Path) -> str:
 def _seed_mcp_archive(root: Path, session: str, tool: str, tool_input: dict) -> None:
     sys.path.insert(0, str(SCRIPTS))
     try:
-        from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
+        from refetch_fingerprint import AGENT_KEY, ARGS_HASH_KEY, tool_fingerprint
     finally:
         sys.path.remove(str(SCRIPTS))
     archive = root / "snap" / "tool-archive" / session
     archive.mkdir(parents=True)
     meta = {"tool_name": tool, "tool_use_id": "toolu_arch1", "tokens_est": 5000,
-            ARGS_HASH_KEY: tool_fingerprint(tool, tool_input),
+            ARGS_HASH_KEY: tool_fingerprint(tool, tool_input), AGENT_KEY: "",
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 5))}
-    (archive / "toolu_arch1.json").write_text(json.dumps({**meta, "response": "big result"}), encoding="utf-8")
-    (archive / "manifest.jsonl").write_text(json.dumps(meta) + "\n", encoding="utf-8")
+    body = "x" * 16500  # 5000 estimated tokens, eligible before the reset.
+    (archive / "toolu_arch1.json").write_text(json.dumps({**meta, "response": body}), encoding="utf-8")
+    (archive / "toolu_prior.json").write_text(json.dumps({"response": body}))
+    (archive / "manifest.jsonl").write_text(json.dumps(dict(meta, tool_use_id="toolu_prior")) + "\n" + json.dumps(meta) + "\n", encoding="utf-8")
 
 
 def _refetch(root: Path, tool: str, tool_input: dict) -> str:
@@ -242,15 +249,26 @@ def _refetch(root: Path, tool: str, tool_input: dict) -> str:
     return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
 
 
+def _repeat(root: Path, tool: str, tool_input: dict, tid: str) -> bool:
+    """The call always runs; report whether its result came back as the short repeat pointer."""
+    assert _refetch(root, tool, tool_input) == "allow"
+    out = _run(SCRIPTS / "archive_result.py", root, {
+        "session_id": SESSION, "hook_event_name": "PostToolUse", "tool_name": tool,
+        "tool_input": tool_input, "tool_use_id": tid, "tool_response": "x" * 16500}).stdout
+    replacement = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"] if out.strip() else ""
+    return replacement.startswith("[Same result as the previous identical call")
+
+
 def test_refetch_guard_allows_a_call_whose_result_was_cleared(tmp_path):
-    tool, args = "mcp__github__get_file_contents", {"owner": "a", "repo": "b", "path": "README.md"}
+    # A default-exempt verbatim fetch cannot exercise the guard before clear.
+    tool, args = "mcp__github__search_code", {"owner": "a", "repo": "b", "path": "README.md"}
     _seed_mcp_archive(tmp_path, SESSION, tool, args)
-    assert _refetch(tmp_path, tool, args) == "deny", "precondition: guard is live"
+    assert _repeat(tmp_path, tool, args, "toolu_pre"), "precondition: repeat pointer is live"
 
     time.sleep(1.1)  # manifest timestamps have one-second resolution
     start = _session_start(tmp_path, "clear")
 
-    decision = _refetch(tmp_path, tool, args)
+    decision = "allow" if not _repeat(tmp_path, tool, args, "toolu_post") else "pointer"
     if decision != "allow":
         # Failure-only context (does not change the pass condition): was the clear marker written, how
         # long did the SessionStart runner take against its shared 18s deadline, and what did it say.
@@ -289,6 +307,7 @@ def test_reset_waits_out_a_short_write_lock(tmp_path):
 
 # --- the hooks.json wiring ---------------------------------------------------
 
+@pytest.mark.usefixtures("hook_route")
 @pytest.mark.skipif(os.name == "nt", reason="drives the hooks.json command through /bin/sh")
 def test_hooks_json_session_start_resets_on_clear(tmp_path, monkeypatch):
     # A fresh HOME has no bytecode cache; wait for the one-time compile instead
@@ -311,6 +330,11 @@ def test_hooks_json_session_start_resets_on_clear(tmp_path, monkeypatch):
                         tmp_path / "raises.jsonl")
         assert proc.returncode == 0, proc.stderr[-2000:]
         out = proc.stdout.strip()
+        if not out:
+            from read_delivery_fixture import success
+            result = run_hook(hook_command("PostToolUse", "posttooluse_runner.py"), HREPO,
+                              success(payload), home, tmp_path / "raises.jsonl")
+            assert result.returncode == 0, result.stderr[-2000:]
         return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow") if out else "allow"
 
     assert read() == "allow"

@@ -47,8 +47,12 @@ _PAYLOAD_MODULES = (
     "cursor_hook_bridge.py",
     "cursor_read_cache.py",
     "structure_map.py",
+    "js_ts_strip.py",
     "structure_map_ts.py",
     "read_cache.py",
+    "read_delivery.py",
+    "read_evidence.py",
+    "read_savings.py",
     "big_noncode_read.py",
     "delta_serve.py",
     "path_privacy.py",  # read_cache, delta_serve, session_store import it at module load
@@ -59,10 +63,13 @@ _PAYLOAD_MODULES = (
     "cursor_quality.py",
     "bash_hook.py",
     "bash_compress.py",
+    "adapter_bash_compress.py",
+    "devin_hooks.py",
     "post_run_classify.py",
     "preserved_reinject.py",
     "bash_search_results.py",
     "visibility_rule.py",
+    "wrapper_booking.py",
     "emit_safety_gate.py",
     "command_compress_extra.py",
     # Dependency-free whitelist gate shared by bash_hook + bash_compress.
@@ -73,6 +80,9 @@ _PAYLOAD_MODULES = (
     "command_filters.py",
     "_tomli.py",
     "hook_io.py",
+    "hook_state_markers.py",
+    "hook_context.py",
+    "hook_checkpoint_fast.py",
     "plugin_env.py",
     "runtime_env.py",
     # codex_io supplies atomic_write_json — without it the bridge's tally and
@@ -116,9 +126,14 @@ _PAYLOAD_MODULES = (
     "hint_paths.py",  # session_store imports it at module load
     "delta_diff.py",
     "archive_result.py",
+    "shown_lines.py",  # archive_result books a replaced result through it
+    "archive_retention.py",
+    "archive_verify.py",
+    "_measure/mcp_archive_tripwire.py",
     "builtin_tool_compress.py",
     "recovery_output.py",
     "refetch_fingerprint.py",
+    "refetch_guard.py",  # archive_result points byte-identical MCP repeats through it
     "reset_epoch.py",
     "token_estimate.py",
     # session_store queues contended writes through the spool and publishes
@@ -213,7 +228,9 @@ def _hook_entries(bridge_path: Path) -> dict:
 
     def entry(event: str, *, matcher: str | None = None) -> dict:
         e = {
-            "command": adapter_hook_command.build(py, str(bridge_path), event, runtime="cursor"),
+            "command": adapter_hook_command.build(
+                py, str(bridge_path), event, runtime="cursor",
+                python_flags=("-S", "-I", "-X", "utf8")),
             "type": "command",
             "timeout": HOOK_TIMEOUT_SEC,
         }

@@ -503,18 +503,15 @@ export function listAllCheckpoints(maxAgeDays: number = MAX_AGE_DAYS): Checkpoin
 
 interface TopicScoreResult {
   score: number;
-  /** Content of the checkpoint file, for building the hint (avoid re-read). */
+  tieBonus: number;
   content: string;
 }
 
 /**
- * Score a single checkpoint against the prompt text.
- *
- * Ports measure.py:_checkpoint_topic_score():
- *   base_score = keywordRelevanceScore(text, path)
- *   +0.12 if cwd matches any path mentioned in the checkpoint
- *   +0.08 if checkpoint is <3 h old
- *   capped at 1.0
+ * Score a single checkpoint against the prompt text (real content score only).
+ * Same-work + recency bonuses are returned separately in ``tieBonus`` so they
+ * only break ties between content matches, never create unsolicited hints or
+ * clamp a partial score to a fake 1.00.
  */
 function checkpointTopicScore(
   text: string,
@@ -525,59 +522,34 @@ function checkpointTopicScore(
   try {
     content = fs.readFileSync(entry.path, "utf-8");
   } catch {
-    return { score: 0.0, content: "" };
+    return { score: 0.0, tieBonus: 0.0, content: "" };
   }
-
-  // Reuse the content we already read instead of letting keywordRelevanceScore
-  // read the same file a second time (2x I/O per candidate, up to 50/session).
-  let score = keywordRelevanceScore(text, entry.path, content);
-
-  // cwd bonus: if working directory name appears in the checkpoint's file paths.
-  // Skip generic dirs (home, root, empty): the gateway process's cwd is often
-  // the home dir, whose basename would match checkpoint text by coincidence and
-  // inflate every score.
+  const baseScore = keywordRelevanceScore(text, entry.path, content);
+  if (baseScore <= 0.0) {
+    return { score: 0.0, tieBonus: 0.0, content };
+  }
+  let tieBonus = 0.0;
   if (cwd) {
     const cwdName = path.basename(cwd).toLowerCase();
     const homeName = HOME ? path.basename(HOME).toLowerCase() : "";
     const generic = !cwdName || cwdName === homeName || cwd === "/" || cwd === HOME;
     if (!generic && content.toLowerCase().includes(cwdName)) {
-      score += 0.12;
+      tieBonus += 0.12;
     }
   }
-
-  // Recency bonus: <3 h old
-  const ageMinutes = (Date.now() - entry.createdAt) / 60_000;
-  if (ageMinutes < 180) {
-    score += 0.08;
+  if ((Date.now() - entry.createdAt) / 60_000 < 180) {
+    tieBonus += 0.08;
   }
-
-  return { score: Math.min(score, 1.0), content };
+  return { score: baseScore, tieBonus, content };
 }
-
-// ---------------------------------------------------------------------------
-// Cross-session candidate selection
-// ---------------------------------------------------------------------------
 
 export interface ContinuityCandidate {
   entry: CheckpointEntry;
   score: number;
   content: string;
+  tieBonus?: number;
 }
 
-/**
- * Find the best cross-session checkpoint for the given prompt text.
- *
- * Algorithm (mirrors measure.py:_continuity_prompt_hint()):
- *   1. Enumerate all checkpoints up to MAX_CANDIDATES, newest-first.
- *   2. SKIP checkpoints whose session directory name contains the current
- *      session's sanitized ID (same-session restore is handled by
- *      after_compaction, not continuity injection).
- *   3. Score each candidate with checkpointTopicScore().
- *   4. Filter to those clearing RELEVANCE_THRESHOLD.
- *   5. Return the highest-scored, most recent candidate.
- *
- * Returns null if nothing clears the threshold.
- */
 export function findBestContinuityCheckpoint(
   promptText: string,
   currentSessionId: string,
@@ -586,37 +558,33 @@ export function findBestContinuityCheckpoint(
 ): ContinuityCandidate | null {
   const text = promptText.trim();
   if (!text) return null;
-
   const allCheckpoints = listAllCheckpoints(maxAgeDays).slice(0, MAX_CANDIDATES);
   if (allCheckpoints.length === 0) return null;
-
-  // Sanitize current session ID the SAME way smart-compact.ts writes dir names
-  // (shared helper), so edge ids (".", "..", "") still match the same-session skip.
   const safeCurrentId = sanitizeSessionId(currentSessionId);
-
+  const homeName = HOME ? path.basename(HOME).toLowerCase() : "";
+  const cwdValid = Boolean(
+    cwd && cwd !== "/" && cwd !== HOME && path.basename(cwd).toLowerCase() !== homeName
+  );
   const candidates: ContinuityCandidate[] = [];
-
   for (const entry of allCheckpoints) {
-    // Skip same-session checkpoints (within-session restore is compact's job)
-    if (entry.sessionDirName === safeCurrentId) continue;
-    // Belt-and-suspenders: also skip if the checkpoint file path contains the
-    // current session ID (e.g. older flat-directory layouts)
-    if (entry.path.includes(safeCurrentId)) continue;
-
-    const { score, content } = checkpointTopicScore(text, entry, cwd);
-    if (score >= RELEVANCE_THRESHOLD) {
-      candidates.push({ entry, score, content });
+    if (entry.sessionDirName === safeCurrentId || entry.path.includes(safeCurrentId)) continue;
+    const { score, tieBonus, content } = checkpointTopicScore(text, entry, cwd);
+    if (score < RELEVANCE_THRESHOLD) continue;
+    if (cwdValid && cwd) {
+      const sections = parseCheckpointSections(content);
+      const inProj = inProjectFilePaths(content, cwd);
+      const hasForeign = checkpointHasCrossProjectPath(sections.fileChanges, cwd);
+      if (hasForeign && inProj.length === 0) continue;
     }
+    candidates.push({ entry, score, tieBonus, content });
   }
-
   if (candidates.length === 0) return null;
-
-  // Sort: highest score first; break ties by newest first
   candidates.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
+    const tb = (b.tieBonus ?? 0) - (a.tieBonus ?? 0);
+    if (tb !== 0) return tb;
     return b.entry.createdAt - a.entry.createdAt;
   });
-
   return candidates[0];
 }
 

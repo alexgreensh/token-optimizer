@@ -151,6 +151,15 @@ def test_copied_payload_names_every_optional_import_it_leaves_out(module, name):
     assert {m for m in missing if (module, m) not in OPTIONAL} == set()
 
 
+def test_bash_compress_never_ships_without_the_credential_patterns():
+    """It loads them on first use, so no load-time check can miss them (#148)."""
+    lists = {key: _files(*key) for key in LISTS if key[0] in COPIES}
+    shipping = {key: files for key, files in lists.items() if "bash_compress.py" in files}
+    assert ("cursor_install", "_PAYLOAD_MODULES") in shipping
+    for key, files in shipping.items():
+        assert {"credential_patterns.py", "credential_url_patterns.py"} <= files, key
+
+
 def test_no_list_of_scripts_escapes_the_walk():
     found = set()
     for path in sorted(SCRIPTS.glob("*.py")):

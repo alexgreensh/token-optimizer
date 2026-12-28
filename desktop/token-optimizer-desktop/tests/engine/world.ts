@@ -103,10 +103,17 @@ export type Status = {
   /** Seconds before NOW_MS of the last main-thread request; null for none. */
   requestAgoS: number | null
   cache_lifetime: '1h' | '5m' | null
+  cache_model?: string
 }
 
 export type World = {
   sessionId: string
+  /** What `$.session.info()` names; undefined: the session's own file, null: an older Claude Code without the call. */
+  transcriptPath?: string | null
+  /** Who wrote each message of the conversation so far. */
+  said?: ('user' | 'assistant')[] | 'unreadable'
+  /** The model `/model` shows. */
+  model?: string
   /** Environment variables beside HOME. */
   beforeContextRead?: () => Promise<void>
   rejectContextReadOnce?: boolean
@@ -115,6 +122,8 @@ export type World = {
   modelId?: string
   contextSummary?: () => unknown | Promise<unknown>
   files: Record<string, [mtimeMs: number, contents: string]>
+  /** What `fs.list` answers, by path; a folder not here is empty. */
+  folders: Record<string, { name: string; kind: 'file' | 'dir' | 'other'; size: number; mtimeMs: number; isLink: boolean }[]>
   status: Status
   /** How the next compact-capture / resume-lean runs answer. */
   capture: 'ok' | 'fail' | 'stub'
@@ -137,6 +146,12 @@ export type World = {
   /** How `$.model.fork()` answers. */
   fork: { read: number } | 'nothing'
   modActionFail: boolean
+  /** Runs as an automatic warm-up books its reservation. */
+  beforeWarmPrepare?: () => void
+  /** What `keepwarm-decide` prints; undefined for an install that fails it. */
+  decide?: string
+  /** Usage a fork reports as written to the cache. */
+  forkWrites?: number
   sessionCost: number
   theme: string
   /** Mocked-clock delay before compact-capture answers, and before a fork answers (ms). */
@@ -224,6 +239,7 @@ const ok = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stder
 export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toasts' | 'compacts' | 'forks' | 'commands'>> = {}): World {
   const w: World = {
     sessionId: 'sess-1',
+    folders: {},
     files: {
       [`${HOME}/.claude/plugins/installed_plugins.json`]: [
         1,
@@ -231,6 +247,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
       ],
       [`${SCRIPTS}/measure.py`]: [1, '#'],
       [RUNNER]: [1, '#'],
+      '/work/sess-1.jsonl': [1_700_000_000_123, '{"synthetic":true}\n'],
       [`${LEGACY_DIR}/quality-cache-sess-1.json`]: [1, quality(88, 0)],
     },
     status: { savings: SAVED, savings_state: 'fresh', savings_reason: null, requestAgoS: 30, cache_lifetime: '1h' },
@@ -303,6 +320,15 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('classic.SessionStart', () => ({ additionalContext: ['Recovered notes', '[Token Optimizer] Cross-session checkpoint (abcd1234): /p.md. Not your session\'s work.'] }))
   on('session.id', () => ({ value: w.sessionId }))
+  on('session.messages', () => {
+    if (w.said === 'unreadable') throw new Error('no transcript')
+    return { value: (w.said ?? []).map(role => ({ role, text: 'x', toolUses: [] })) }
+  })
+  on('session.info', () => {
+    if (w.transcriptPath === null) throw new Error('an older Claude Code')
+    return { value: { transcriptPath: w.transcriptPath ?? `/work/${w.sessionId}.jsonl` } as never }
+  })
+  on('session.model', () => ({ value: w.model ?? 'claude-opus-5-6' }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: w.cwd }))
   on('session.model', () => ({ value: w.modelId ?? 'claude-opus-5-6' }))
@@ -345,7 +371,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
   on('config.list', async () => {
     return { value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: w.theme, provider: { plugin: 'engine', tier: 'core' } }] as never }
   })
-  on('fs.list', () => ({ value: [] }))
+  on('fs.list', (_, e) => ({ value: w.folders[String(e.path)] ?? [] }))
   on('fs.stat', (_, e) => {
     const file = w.files[e.path]
     if (!file) throw missing(e.path)
@@ -388,6 +414,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
           ...(s.compactWindow === undefined ? {} : { compactWindow: { tokens: s.compactWindow } }),
           last_request_epoch: s.requestAgoS === null ? null : NOW_MS / 1000 - s.requestAgoS,
           cache_lifetime: s.cache_lifetime,
+          ...(s.cache_model ? { cache_model: s.cache_model } : {}),
           last_checkpoint_epoch: NOW_MS / 1000 - 120,
         }),
       )
@@ -407,6 +434,15 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
       if (w.dashboard === 'fail') return ok('', 1)
       if (w.dashboard === 'browser-fail') return ok('\n  Could not auto-open browser. Open manually:\n  file:///x/dashboard.html\n')
       return ok('  Opened: http://localhost:24842/token-optimizer\n')
+    }
+    if (argv.includes('keepwarm-decide')) return w.decide === undefined ? ok('', 1) : ok(`${w.decide}\n`)
+    if (argv.includes('mod-action') && JSON.parse(e.init?.stdin ?? '{}').action === 'warm-prepare') {
+      w.beforeWarmPrepare?.()
+      // As strict as measure.py (mod_action_booking): it books nothing without these, however well the timer works.
+      const { session_id, action_id, timestamp, transcript_path, byte_size, transcript_mtime, auto, context_tokens } = JSON.parse(e.init?.stdin ?? '{}')
+      const file = w.files[transcript_path]
+      if (!session_id || !String(transcript_path).endsWith(`/${session_id}.jsonl`) || !action_id || !(timestamp > 0) || !file || byte_size !== file[1].length || transcript_mtime !== file[0] / 1000
+          || (auto && !Number.isInteger(context_tokens))) return ok('{"ok":false,"reason":"receipt-unavailable"}\n', 1)
     }
     if (argv.includes('mod-action')) return w.modActionFail ? ok('{"ok":false}\n', 1) : ok('{"ok":true}\n')
     if (argv.includes('resume-lean')) return ok(w.lean ? `${w.lean}\n` : '', w.lean ? 0 : 1)
@@ -435,7 +471,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
       value: {
         isAnswered: true,
         text: 'ok',
-        usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: w.fork.read, cache_creation_input_tokens: 0 },
+        usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: w.fork.read, cache_creation_input_tokens: w.forkWrites ?? 0 },
       },
     }
   })

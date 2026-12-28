@@ -1,8 +1,8 @@
 // "Context before your first message": one big number (latest monthly median of
 // the first API call), the change since the first month, the monthly dot chart,
 // and a fold with the components, recorded trims and measured steps.
-// A measured step is priced on main-thread calls since the trim, the same count
-// the Setup cleanup card uses for that trim.
+// A measured step is priced on main-thread calls since the trim. The Setup cleanup card
+// uses the same count and adds the subagent calls that carried a shorter agent list.
 function firstCallContextHtml(result) {
   var months = result && Array.isArray(result.months) ? result.months.filter(function(m) {
     return /^\d{4}-\d{2}$/.test(m.month) && Number(m.median) > 0;
@@ -49,7 +49,7 @@ function firstCallContextHtml(result) {
       if (s.status === 'measured') {
         var calls = n(s.calls_since) + (s.calls_since == 1 ? ' main-thread call' : ' main-thread calls') + ' since the trim', usd = Number(s.usd);
         line = 'first call context fell from ' + n(s.before_median) + ' to ' + n(s.after_median) + (s.after_median == 1 ? ' token' : ' tokens') + (s.observed_drop_tokens > s.drop_tokens ? '; credited ' + n(s.drop_tokens) + ' per call, the trim\'s own size,' : ', a step of ' + n(s.drop_tokens)) +
-          ' carried by ' + calls + (usd > 0 ? ', about $' + usd.toFixed(2) + ' at each call\'s cache-read rate (measured)' : '') + '.';
+          ' carried by ' + calls + (usd > 0 ? ', about $' + usd.toFixed(2) + ' at the cache price each call paid (measured)' : '') + '.';
       } else if (s.status === 'no_step') {
         line = 'no step down is visible in the first call context, so nothing is credited here and any earlier estimate stands.';
       } else if (s.status === 'pending') {

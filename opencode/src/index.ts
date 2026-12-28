@@ -7,6 +7,7 @@ import { resolveConfig, resolveDataDir, hashProjectDir } from "./util/env.js";
 import { migrateLegacyDataDir } from "./util/migrate.js";
 import { contextWindowForModel } from "./util/context-window.js";
 import { computeQualityScore, enforceMonotonicity, type QualityResult } from "./quality/scoring.js";
+import { referenceResult, resetReferences, trackResult } from "./quality/signals.js";
 import {
   logToolUse,
   isFileReadTool,
@@ -532,19 +533,20 @@ export const TokenOptimizerPlugin: Plugin = async (
         // One transaction so the whole write burst shares a single op-index frame
         // and a single commit, rather than many autocommits per tool call.
         const db = store.connect();
-        db.transaction(() => {
+        const resultIndex = db.transaction(() => {
           const idx = store.incrementOperationIndex();
           store.incrementToolCallCount();
           store.recordToolResult(idx, toolName, resultSize, isFailure);
           if (writePath) store.recordWrite(idx, writePath);
           if (agentPromptSize >= 0) store.recordAgentDispatch(idx, agentPromptSize, resultSize);
-          // Record the tool result AND an assistant message (the tool invocation is
-          // itself an assistant action) so the bloated_results signal can detect
-          // referenced results.
           store.recordMessage(idx, "tool_result", resultSize, resultSize > 100);
-          const assistantIdx = store.incrementOperationIndex();
-          store.recordMessage(assistantIdx, "assistant", resultSize, true);
+          return idx;
         })();
+        if (input.args && typeof input.args === "object") {
+          const args = Object.values(input.args).filter((v): v is string => typeof v === "string");
+          referenceResult(store, resultIndex, args.slice(0, 16).map(v => v.slice(0, 4096)).join("\n"));
+        }
+        trackResult(store, resultIndex, resultText);
 
         if (config.features.activityTracking) {
           const command = input.args && typeof input.args === "object" && typeof input.args.command === "string"
@@ -684,6 +686,7 @@ export const TokenOptimizerPlugin: Plugin = async (
         const store = state.store;
         store.incrementCompaction();
         store.resetSignalAccumulators();
+        resetReferences(store);
         state.recentSummaries = [];
         state.lastQuality = null;
         state.lastQualityTime = 0;
@@ -701,6 +704,16 @@ export const TokenOptimizerPlugin: Plugin = async (
     async event(input) {
       try {
         const event = input.event;
+
+        if (event.type === "message.part.updated") {
+          const part = event.properties?.part;
+          if (part?.type === "text" && part.time?.end) {
+            const state = sessions.get(part.sessionID);
+            if (state?.usageByMessage.has(part.messageID)) {
+              referenceResult(state.store, state.store.incrementOperationIndex(), part.text);
+            }
+          }
+        }
 
         if (event.type === "session.created") {
           const created = event as SessionCreatedEvent;
@@ -822,9 +835,7 @@ export const TokenOptimizerPlugin: Plugin = async (
  * since the last compaction: user text plus tool-result output, at ~4 chars per
  * token. It is recomputed on every call (never read back from quality_cache,
  * which maybeComputeQuality itself writes, so reading it froze the first
- * near-zero value forever). Each tool result is counted once: the messages
- * table already holds it as a "tool_result" row, and the "assistant" row
- * recorded next to it only mirrors that size.
+ * near-zero value forever). Each tool result has a single tool_result row.
  */
 function estimateFillFromSession(store: SessionStore, model?: string): number {
   const estimatedTokens = store.getFillChars() / 4;

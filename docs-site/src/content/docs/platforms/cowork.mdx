@@ -54,7 +54,7 @@ The Cowork packager retains a subset of Claude Code hook events. These are the a
 
 | Event | What rides it in Cowork |
 |---|---|
-| `UserPromptSubmit` | Per-turn: prompt-continuity hint, verbosity steer, quality-cache warn. Plus the run-once features that normally ride SessionStart: ensure-health, forced cache warm, compact-restore pointer. |
+| `UserPromptSubmit` | Per-turn: prompt continuity (an earlier session when you ask for it), verbosity steer, quality-cache warn. Plus the run-once features that normally ride SessionStart: ensure-health, forced cache warm, compact-restore pointer. |
 | `PreToolUse` | `read_cache` on Read, checkpoint trigger on Agent and Task, refetch guard on MCP. |
 | `PostToolUse` | Large-result archiving and post-tool bookkeeping. |
 | `Stop` | compact-capture and session-end flush. |
@@ -79,7 +79,7 @@ Because Cowork runs the full engine and the four retained events carry the featu
 
 | Feature | Behavior in Cowork | Cause |
 |---|---|---|
-| In-place compaction restore | Capture-only. State is saved on `Stop` (compact-capture) and read back on the next session's first prompt (compact-restore, new-session-only). The in-place restore at the moment Cowork auto-compacts is lost. | `PreCompact` and `PostCompact` are not wired in the Cowork payload. |
+| In-place compaction restore | Capture-only. State is saved on `Stop` (compact-capture). The next session's first prompt shows where a relevant checkpoint is (compact-restore, new-session-only). The in-place restore at the moment Cowork auto-compacts is lost. | `PreCompact` and `PostCompact` are not wired in the Cowork payload. |
 
 ## Not available or not measurable
 

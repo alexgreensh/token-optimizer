@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import pytest
+from read_delivery_fixture import hermes_before as _read, hermes_after as _delivered
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
@@ -437,33 +438,23 @@ def test_terminal_session_falls_back_to_task_id(plugin):
     assert out and "600 paths total" in out
 
 
-# ---------------------------------------------------------------------------
 # Tool results: MCP archive + re-fetch guard; reads: dedup and delta
-# ---------------------------------------------------------------------------
 
 MCP_RESULT = json.dumps({"rows": [{"id": i, "name": f"row{i}", "v": "z" * 20} for i in range(300)]})
 
 
-def test_large_mcp_result_is_trimmed_and_refetch_is_redirected(plugin):
-    sid = "sess_mcp_01"
-    args = {"query": "all rows"}
-    first = plugin.on_pre_tool_call(tool_name="mcp__docs__fetch", args=args, task_id="t",
-                                    session_id=sid, tool_call_id="call_mcp_1")
-    assert first is None
-    out = plugin.on_transform_tool_result(tool_name="mcp__docs__fetch", args=args, result=MCP_RESULT,
-                                          task_id="t", session_id=sid, tool_call_id="call_mcp_1",
-                                          status="ok")
-    assert out and len(out) < len(MCP_RESULT) // 4
-    assert "Full result archived" in out and "--runtime hermes expand" in out
-    again = plugin.on_pre_tool_call(tool_name="mcp__docs__fetch", args=args, task_id="t",
-                                    session_id=sid, tool_call_id="call_mcp_2")
+def test_large_mcp_result_is_trimmed_and_refetch_is_redirected(plugin, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_IMMUTABLE_MCP_TOOLS", "mcp__docs__fetch")
+    call = dict(tool_name="mcp__docs__fetch", args={"query": "all rows"},
+                task_id="t", session_id="sess_mcp_01")
+    for call_id in ("call_mcp_1", "call_mcp_2"):
+        assert plugin.on_pre_tool_call(**call, tool_call_id=call_id) is None
+        out = plugin.on_transform_tool_result(**call, tool_call_id=call_id, result=MCP_RESULT, status="ok")
+        assert out and len(out) < len(MCP_RESULT) // 4 and "--runtime hermes expand" in out  # 2nd: pointer
+        assert ("Full result archived" if call_id == "call_mcp_1" else "[Same result as the previous") in out
+    again = plugin.on_pre_tool_call(**call, tool_call_id="call_mcp_3")
     assert again and again["action"] == "block"
     assert "--runtime hermes expand" in again["message"]
-
-
-def _read(plugin, sid, path, call_id):
-    return plugin.on_pre_tool_call(tool_name="read_file", args={"path": str(path)}, task_id="t",
-                                   session_id=sid, tool_call_id=call_id)
 
 
 def test_unchanged_reread_is_answered_from_cache_and_edit_gives_a_diff(plugin, tmp_path):
@@ -472,13 +463,15 @@ def test_unchanged_reread_is_answered_from_cache_and_edit_gives_a_diff(plugin, t
     src.parent.mkdir()
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None            # first read: full file
+    _delivered(plugin, sid, src, "r1")
     second = _read(plugin, sid, src, "r2")
     assert second and second["action"] == "block"
     assert "unchanged" in second["message"]
     # The model edits it through Hermes's patch tool; the read cache refreshes.
-    src.write_text(src.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")
-    plugin.on_transform_tool_result(tool_name="patch", args={"path": str(src), "old_string": "x",
-                                    "new_string": "y"}, result='{"success": true}', task_id="t",
+    first_line = src.read_text(encoding="utf-8").splitlines()[0]
+    src.write_text(src.read_text(encoding="utf-8").replace(first_line, first_line + "\n# edited", 1), encoding="utf-8")
+    plugin.on_transform_tool_result(tool_name="patch", args={"path": str(src), "old_string": first_line,
+                                    "new_string": first_line + "\n# edited"}, result='{"success": true}', task_id="t",
                                     session_id=sid, tool_call_id="p1", status="ok")
     src.write_text(src.read_text(encoding="utf-8") + "extra = 1\n", encoding="utf-8")
     third = _read(plugin, sid, src, "r3")
@@ -491,6 +484,7 @@ def test_partial_reads_are_not_treated_as_full_rereads(plugin, tmp_path):
     src = tmp_path / "big.py"
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None
+    _delivered(plugin, sid, src, "r1")
     ranged = plugin.on_pre_tool_call(tool_name="read_file", args={"path": str(src), "offset": 40, "limit": 20},
                                      task_id="t", session_id=sid, tool_call_id="r2")
     assert ranged is None
@@ -515,9 +509,7 @@ def test_read_cache_can_be_turned_off(plugin, tmp_path, monkeypatch):
     assert _read(plugin, "sess_read_03", src, "r2") is None
 
 
-# ---------------------------------------------------------------------------
 # Checkpoints and continuity
-# ---------------------------------------------------------------------------
 
 def test_turn_end_writes_a_checkpoint_from_hermes_messages(plugin, home):
     sid = "sess_ckpt_01"
@@ -564,10 +556,11 @@ def test_checkpoint_scratch_transcript_is_removed(home):
 
 def test_compaction_clears_read_cache_and_restores_checkpoint(plugin, home, tmp_path):
     sid = "sess_compact_01"
-    _make_state_db(home, sid)
+    _make_state_db(home, sid, cwd="/proj")
     src = tmp_path / "keep.py"
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None
+    _delivered(plugin, sid, src, "r1")
     assert _read(plugin, sid, src, "r2")["action"] == "block"
     # Hermes is about to compact: pre-compaction checkpoint.
     plugin.on_pre_auxiliary_call(aux_task="compression", session_id=sid, task_id="t",
@@ -591,6 +584,7 @@ def test_session_reset_clears_read_cache_for_the_reused_id(plugin, home, tmp_pat
     src = tmp_path / "keep.py"
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None
+    _delivered(plugin, sid, src, "r1")
     assert _read(plugin, sid, src, "r2")["action"] == "block"
     plugin.on_session_reset(session_id=sid, platform="cli", reason="new")
     # /new emptied the model's context: the next read is served in full.
@@ -599,36 +593,33 @@ def test_session_reset_clears_read_cache_for_the_reused_id(plugin, home, tmp_pat
 
 def test_rotated_session_restores_from_the_old_session(plugin, home):
     old, new = "sess_rot_old1", "sess_rot_new1"
-    _make_state_db(home, old)
+    _make_state_db(home, old, cwd="/proj")
+    _make_state_db(home, new, cwd="/proj", with_messages=False)
     subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "--runtime", "hermes",
                     "hermes-checkpoint", "--session", old, "--trigger", "auto"],
                    env=_clean_env(home), capture_output=True, text=True, timeout=120, check=True)
     plugin.on_post_compaction(session_id=new, old_session_id=old, kind="summarize", reason="overflow",
                               before_tokens=None, after_tokens=None, messages_removed=None)
-    # Delivered with the next tool result when the turn is still running.
-    out = plugin.on_transform_tool_result(tool_name="search_files", args={"pattern": "x"},
-                                          result='{"matches": []}', task_id="t", session_id=new,
-                                          tool_call_id="s1", status="ok")
+    out = plugin.on_transform_tool_result(tool_name="search_files", args={"pattern": "x"}, task_id="t",
+                                          result='{"matches": []}', session_id=new, tool_call_id="s1", status="ok")
     assert out
     assert "Refactor the parser module" in json.loads(out)["token_optimizer"]
 
 
 def test_new_session_gets_a_prior_session_hint(plugin, home):
-    _make_state_db(home, "sess_prior_01")
+    _make_state_db(home, "sess_prior_01", cwd="/proj")
+    _make_state_db(home, "sess_next_02", cwd="/proj", with_messages=False)
     subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "--runtime", "hermes",
                     "hermes-checkpoint", "--session", "sess_prior_01", "--trigger", "end"],
                    env=_clean_env(home), capture_output=True, text=True, timeout=120, check=True)
-    ctx = plugin.on_pre_llm_call(session_id="sess_next_02",
+    ctx = plugin.on_pre_llm_call(session_id="sess_next_02", is_first_turn=True, platform="cli",
                                  user_message="continue the parser refactor from last session",
-                                 is_first_turn=True, conversation_history=[],
-                                 model="claude-sonnet-4-5", platform="cli")
+                                 conversation_history=[], model="claude-sonnet-4-5")
     assert ctx and "RECOVERED DATA" in ctx["context"]
     assert "Refactor the parser module" in ctx["context"]
 
 
-# ---------------------------------------------------------------------------
 # Session lifecycle decisions (recording bridge)
-# ---------------------------------------------------------------------------
 
 def test_per_turn_session_end_checkpoints_without_ending_the_session(plugin, recorder):
     sid = "sess_life_01"

@@ -51,13 +51,7 @@ def parse_jsonl_for_quality(filepath: str | Path, checkpoint=None) -> dict[str, 
             last_turn_context = restored['last_turn_context']
             parsed_offset = checkpoint['offset']
             window_offset = parsed_offset
-        for line_offset, line in quality_checkpoint.lines(handle, 16 * 1024 * 1024):
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict):
-                continue
+        for line_offset, _, record in quality_checkpoint.records(handle, 16 * 1024 * 1024, ValueError):
             payload = _payload(record)
             payload_type = payload.get("type")
             ts = str(record.get("timestamp") or "")
@@ -183,7 +177,7 @@ def parse_jsonl_for_quality(filepath: str | Path, checkpoint=None) -> dict[str, 
                     task = _task_user_text(text)
                     if task:
                         topics[payload_type] = _extract_topic(task)
-                substantive = len(text.split()) > (20 if role == "assistant" else 10)
+                substantive = len(text.split(None, 20)) > (20 if role == "assistant" else 10)
                 messages.append((idx, role, len(text), substantive))
                 if re.search(r"\b(chose|decided|because|switched|going with)\b", text, re.IGNORECASE):
                     decisions.append((idx, text[:200].strip()))

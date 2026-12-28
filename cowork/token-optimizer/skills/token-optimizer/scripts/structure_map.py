@@ -18,6 +18,7 @@ from math import ceil
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
+from js_ts_strip import braces_balance, strip_comments_and_strings as _strip_js_ts_comments_and_strings
 from path_privacy import cut_text, redact_for_cut, safe_path
 
 PYTHON_SUFFIX = ".py"
@@ -745,7 +746,10 @@ def summarize_js_ts_source(
             file_size_bytes=file_size_bytes,
         )
 
-    imports, classes, functions, symbols = _collect_js_ts_structure(source)
+    try:
+        imports, classes, functions, symbols = _collect_js_ts_structure(source)
+    except ValueError:
+        imports = classes = functions = symbols = ()
     if not imports and not classes and not functions and not symbols:
         return _build_fallback_result(
             file_path=path,
@@ -864,7 +868,10 @@ def _collect_js_ts_structure(
     source: str,
 ) -> Tuple[Tuple[str, ...], Tuple[_ClassSummary, ...], Tuple[_FunctionSummary, ...], Tuple[_JsTsSymbolSummary, ...]]:
     raw_lines = source.splitlines()
-    clean_lines = _strip_js_ts_comments_and_strings(source).splitlines()
+    clean_source = _strip_js_ts_comments_and_strings(source)
+    if not braces_balance(clean_source):
+        raise ValueError("unbalanced braces")  # Depth is wrong somewhere, so symbols could be missing.
+    clean_lines = clean_source.splitlines()
 
     imports: List[str] = []
     classes: List[_ClassSummary] = []
@@ -929,82 +936,6 @@ def _collect_js_ts_structure(
         tuple(functions),
         tuple(_dedupe_js_ts_symbols(symbols)),
     )
-
-
-def _strip_js_ts_comments_and_strings(source: str) -> str:
-    NORMAL = 0
-    LINE_COMMENT = 1
-    BLOCK_COMMENT = 2
-    SINGLE_QUOTE = 3
-    DOUBLE_QUOTE = 4
-    TEMPLATE = 5
-
-    state = NORMAL
-    escaped = False
-    out: List[str] = []
-
-    for index, char in enumerate(source):
-        nxt = source[index + 1] if index + 1 < len(source) else ""
-        if state == LINE_COMMENT:
-            if char == "\n":
-                state = NORMAL
-                out.append("\n")
-            else:
-                out.append(" ")
-            continue
-        if state == BLOCK_COMMENT:
-            if char == "*" and nxt == "/":
-                out.extend("  ")
-                state = NORMAL
-                continue
-            out.append("\n" if char == "\n" else " ")
-            continue
-        if state in {SINGLE_QUOTE, DOUBLE_QUOTE, TEMPLATE}:
-            if char == "\n" and state != TEMPLATE:
-                state = NORMAL
-                out.append("\n")
-                escaped = False
-                continue
-            if escaped:
-                out.append(" ")
-                escaped = False
-                continue
-            if char == "\\":
-                out.append(" ")
-                escaped = True
-                continue
-            if (state == SINGLE_QUOTE and char == "'") or (
-                state == DOUBLE_QUOTE and char == '"'
-            ) or (state == TEMPLATE and char == "`"):
-                state = NORMAL
-                out.append(" ")
-                continue
-            out.append("\n" if char == "\n" else " ")
-            continue
-
-        if char == "/" and nxt == "/":
-            out.extend("  ")
-            state = LINE_COMMENT
-            continue
-        if char == "/" and nxt == "*":
-            out.extend("  ")
-            state = BLOCK_COMMENT
-            continue
-        if char == "'":
-            out.append(" ")
-            state = SINGLE_QUOTE
-            continue
-        if char == '"':
-            out.append(" ")
-            state = DOUBLE_QUOTE
-            continue
-        if char == "`":
-            out.append(" ")
-            state = TEMPLATE
-            continue
-        out.append(char)
-
-    return "".join(out)
 
 
 def _match_js_ts_class(clean: str, raw: str, lineno: int) -> Optional[_ClassSummary]:
@@ -1190,24 +1121,21 @@ def _render_js_ts_skeleton(
     lines: List[str] = []
     if imports:
         lines.append(f"imports ({len(imports)}):")
-        for item in _shorten_list(imports, MAX_JS_TS_IMPORTS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(imports, MAX_JS_TS_IMPORTS, str, "  "))
     if classes:
         lines.append(f"classes ({len(classes)}):")
-        for cls in _shorten_list(classes, MAX_SKELETON_CLASSES):
+        for cls in classes[:MAX_SKELETON_CLASSES]:
             lines.append(f"  - {cls.signature} @ L{cls.lineno}")
             if cls.methods:
-                lines.append("    methods:")
-                for method in _shorten_list(cls.methods, MAX_SKELETON_METHODS_PER_CLASS):
-                    lines.append(f"      - {_strip_signature_prefix(method.signature)} @ L{method.lineno}")
+                lines.append(f"    methods ({len(cls.methods)}):")
+                lines.extend(_listed(cls.methods, MAX_SKELETON_METHODS_PER_CLASS, lambda method: f"{_strip_signature_prefix(method.signature)} @ L{method.lineno}", "      "))
+        lines.extend(_left_out(classes, MAX_SKELETON_CLASSES))
     if functions:
         lines.append(f"functions ({len(functions)}):")
-        for func in _shorten_list(functions, MAX_JS_TS_SKELETON_FUNCTIONS):
-            lines.append(f"  - {func.signature} @ L{func.lineno}")
+        lines.extend(_listed(functions, MAX_JS_TS_SKELETON_FUNCTIONS, lambda func: f"{func.signature} @ L{func.lineno}", "  "))
     if symbols:
         lines.append(f"types/exports ({len(symbols)}):")
-        for symbol in _shorten_list(symbols, MAX_JS_TS_SKELETON_SYMBOLS):
-            lines.append(f"  - {symbol.signature} @ L{symbol.lineno}")
+        lines.extend(_listed(symbols, MAX_JS_TS_SKELETON_SYMBOLS, lambda symbol: f"{symbol.signature} @ L{symbol.lineno}", "  "))
     return lines
 
 
@@ -1221,16 +1149,14 @@ def _render_js_ts_top_level(
     lines: List[str] = []
     if imports:
         lines.append(f"imports ({len(imports)}):")
-        for item in _shorten_list(imports, MAX_JS_TS_IMPORTS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(imports, MAX_JS_TS_IMPORTS, str, "  "))
 
     symbol_lines: List[str] = [f"{cls.signature} @ L{cls.lineno}" for cls in classes]
     symbol_lines.extend(f"{func.signature} @ L{func.lineno}" for func in functions)
     symbol_lines.extend(f"{symbol.signature} @ L{symbol.lineno}" for symbol in symbols)
     if symbol_lines:
         lines.append(f"symbols ({len(symbol_lines)}):")
-        for item in _shorten_list(symbol_lines, MAX_JS_TS_TOP_LEVEL_SYMBOLS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(symbol_lines, MAX_JS_TS_TOP_LEVEL_SYMBOLS, str, "  "))
     return lines
 
 
@@ -1245,8 +1171,7 @@ def _render_js_ts_signatures(
     items: List[str] = []
     if imports:
         lines.append(f"imports ({len(imports)}):")
-        for item in _shorten_list(imports, MAX_JS_TS_IMPORTS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(imports, MAX_JS_TS_IMPORTS, str, "  "))
     for cls in classes:
         items.append(f"{cls.signature} @ L{cls.lineno}")
         for method in cls.methods:
@@ -1257,8 +1182,7 @@ def _render_js_ts_signatures(
         items.append(f"{symbol.signature} @ L{symbol.lineno}")
     if items:
         lines.append(f"signatures ({len(items)}):")
-        for item in _shorten_list(items, MAX_JS_TS_SIGNATURE_ITEMS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(items, MAX_JS_TS_SIGNATURE_ITEMS, str, "  "))
     return lines
 
 
@@ -1620,30 +1544,27 @@ def _render_skeleton(
 
     if imports:
         lines.append(f"imports ({len(imports)}):")
-        for item in _shorten_list(imports, MAX_SKELETON_TOP_LEVEL_IMPORTS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(imports, MAX_SKELETON_TOP_LEVEL_IMPORTS, str, "  "))
 
     if classes:
         ranked_classes = _rank_sort(classes, ranking)
         lines.append(f"classes ({len(classes)}):")
-        for cls in _shorten_list(ranked_classes, MAX_SKELETON_CLASSES):
+        for cls in ranked_classes[:MAX_SKELETON_CLASSES]:
             lines.append(f"  - {cls.signature} @ L{cls.lineno}")
             if cls.methods:
-                lines.append("    methods:")
+                lines.append(f"    methods ({len(cls.methods)}):")
                 ranked_methods = _rank_sort(cls.methods, ranking)
-                for method in _shorten_list(ranked_methods, MAX_SKELETON_METHODS_PER_CLASS):
-                    lines.append(f"      - {_strip_signature_prefix(method.signature)} @ L{method.lineno}")
+                lines.extend(_listed(ranked_methods, MAX_SKELETON_METHODS_PER_CLASS, lambda method: f"{_strip_signature_prefix(method.signature)} @ L{method.lineno}", "      "))
+        lines.extend(_left_out(ranked_classes, MAX_SKELETON_CLASSES))
 
     if functions:
         ranked_functions = _rank_sort(functions, ranking)
         lines.append(f"functions ({len(functions)}):")
-        for func in _shorten_list(ranked_functions, MAX_SKELETON_TOP_LEVEL_FUNCTIONS):
-            lines.append(f"  - {func.signature} @ L{func.lineno}")
+        lines.extend(_listed(ranked_functions, MAX_SKELETON_TOP_LEVEL_FUNCTIONS, lambda func: f"{func.signature} @ L{func.lineno}", "  "))
 
     if assignments:
         lines.append(f"assignments ({len(assignments)}):")
-        for item in _shorten_list(assignments, MAX_SKELETON_TOP_LEVEL_ASSIGNMENTS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(assignments, MAX_SKELETON_TOP_LEVEL_ASSIGNMENTS, str, "  "))
 
     return lines
 
@@ -1660,8 +1581,7 @@ def _render_top_level(
 
     if imports:
         lines.append(f"imports ({len(imports)}):")
-        for item in _shorten_list(imports, MAX_TOP_LEVEL_IMPORTS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(imports, MAX_TOP_LEVEL_IMPORTS, str, "  "))
 
     # Build (label, name, lineno) triples so centrality can order symbols
     # before the MAX_TOP_LEVEL_SYMBOLS truncation, keeping the most-referenced
@@ -1678,8 +1598,7 @@ def _render_top_level(
         ordered = _rank_sort_triples(triples, ranking)
         symbol_lines = [label for label, _, _ in ordered]
         lines.append(f"symbols ({len(symbol_lines)}):")
-        for item in _shorten_list(symbol_lines, MAX_TOP_LEVEL_SYMBOLS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(symbol_lines, MAX_TOP_LEVEL_SYMBOLS, str, "  "))
 
     return lines
 
@@ -1696,8 +1615,7 @@ def _render_signatures(
 
     if imports:
         lines.append(f"imports ({len(imports)}):")
-        for item in _shorten_list(imports, MAX_SKELETON_TOP_LEVEL_IMPORTS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(imports, MAX_SKELETON_TOP_LEVEL_IMPORTS, str, "  "))
 
     triples: List[Tuple[str, str, int]] = []
     for cls in classes:
@@ -1715,8 +1633,7 @@ def _render_signatures(
         ordered = _rank_sort_triples(triples, ranking)
         items = [label for label, _, _ in ordered]
         lines.append(f"signatures ({len(items)}):")
-        for item in _shorten_list(items, MAX_SIGNATURE_ITEMS):
-            lines.append(f"  - {item}")
+        lines.extend(_listed(items, MAX_SIGNATURE_ITEMS, str, "  "))
 
     return lines
 
@@ -2444,10 +2361,18 @@ def _short_docstring(docstring: Optional[str]) -> str:
     safe = redact_for_cut(docstring.strip(), MAX_DOCSTRING_CHARS) or ""; return " ".join(safe.split())[: MAX_DOCSTRING_CHARS - 1] + "…"
 
 
+def _left_out(items: Sequence, limit: int, pad: str = "  ") -> List[str]:
+    """The line that says a list was cut. A silent cut reads as "that is all"."""
+    return [f"{pad}- … +{len(items) - limit} more"] if len(items) > limit else []
+
+
+def _listed(items: Sequence, limit: int, render, pad: str = "  ") -> List[str]:
+    return [f"{pad}- {render(item)}" for item in items[:limit]] + _left_out(items, limit, pad)
+
+
 def _shorten_list(items: Sequence, limit: int) -> List:
-    if len(items) <= limit:
-        return list(items)
-    return list(items[:limit])
+    cut = len(items) - limit
+    return list(items) if cut <= 0 else [*items[:limit], f"… +{cut} more"]
 
 
 def _flatten_targets(node: ast.AST) -> List[str]:

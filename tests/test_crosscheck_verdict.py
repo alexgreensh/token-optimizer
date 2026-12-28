@@ -283,7 +283,6 @@ def test_methods_disagree_keeps_estimated_pools_superseded(priced):
     mod, tmp = priced
     _seed_divergent_units(tmp)
     res = mod._estimate_before_after_savings(days=30, estimated_pools={
-        "uncaptured_runtime": {"cost_saved_usd": 120.0},
         "behavioral_loops": {"cost_saved_usd": 45.0},
     })
     assert res.get("reason") == "methods_disagree"
@@ -493,7 +492,7 @@ def test_cli_methods_disagree_branch_shows_both_figures(
     out = capsys.readouterr().out
     assert "not headlined this period" in out
     assert "$1,200" in out
-    assert "-$8,400" in out
+    assert "($1,200 vs $0 this period)" in out
     assert "YOUR TRANSFORMATION: ~$1,200" not in out  # no hero claim
     assert "agrees within ~10%" not in out
 
@@ -515,7 +514,7 @@ def test_cli_insufficient_coverage_is_neutral_and_keeps_evidence(
     mod.savings_report(days=30)
     out = capsys.readouterr().out
     assert "not headlined this period" in out
-    assert "-$20" in out
+    assert "$0 this period (est. $120 now vs" in out and "-$" not in out
     assert "carries more context" not in out
     assert "carries less" not in out
 

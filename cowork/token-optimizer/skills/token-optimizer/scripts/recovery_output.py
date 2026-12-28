@@ -9,6 +9,9 @@ import re
 import shlex
 from pathlib import Path
 
+# Shared with measure's label without loading the archive writer on every hook.
+AGENT_RESULT_HARM_PCT = 39.1  # 2026-06-11 backfill
+
 _RECOVERY_TOOLS = frozenset({'headroom_retrieve', 'caveman_retrieve'})
 # Shell tools whose `command` can be our own `measure.py expand` (the archive matcher
 # covers both; PowerShell is the Windows-native one).

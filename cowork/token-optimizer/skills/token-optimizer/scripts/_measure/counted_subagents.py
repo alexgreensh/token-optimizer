@@ -26,7 +26,7 @@ import-time state and imports nothing from measure.
 """
 
 import hashlib
-from . import transcript_stream, run_memo
+from . import counted_markers, transcript_stream, run_memo, report_work
 import json
 import re
 import sqlite3
@@ -64,8 +64,8 @@ def walk(facade, path, collect_markers=None, sidechain=False):
                 writes one assistant line per content block, all sharing the
                 same usage);
       compacts= [utc-naive datetime] of real compact_boundary system lines;
-      markers = [(utc-naive datetime-or-None, tokens-or-None)] for
-                "Full result archived" injections (collect_markers only).
+      markers = [(utc-naive datetime-or-None, tokens)] for tool results that
+                ended in our pointer (collect_markers only).
     A parent transcript (sidechain=False) skips sidechain records; a sub-agent
     transcript (sidechain=True) is made only of them, so they are its turns.
     Never raises; returns ([], [], []) on unreadable files.
@@ -77,11 +77,7 @@ def walk(facade, path, collect_markers=None, sidechain=False):
         with transcript_stream.open_transcript(path) as f:
             for line in f:
                 if collect_markers and "Full result archived" in line:
-                    m = facade._COUNTED_MARKER_RX.search(line)
-                    tok = None
-                    if m and m.group(1):
-                        tok = max(1, int(m.group(1).replace(",", "")) // 4)
-                    markers.append((last_ts, tok))
+                    markers.extend((last_ts, tok) for tok in counted_markers.removed_tokens(line, sidechain))
                 if '"assistant"' not in line and "compact_boundary" not in line:
                     continue
                 try:
@@ -167,8 +163,11 @@ def run_walk(facade, path, collect_markers=None):
     if transcript_stream.needs_resume(path):
         return walk(facade, path, collect_markers)
     turns, compacts, markers = run_memo.file_memo(
-        "walk", path, bool(collect_markers), lambda: walk(facade, path, collect_markers))
-    return list(turns), list(compacts), list(markers)
+        "walk", path, bool(collect_markers), lambda: report_work.cached(
+            "walk-result-pointers" if collect_markers else "walk", path,
+            lambda: walk(facade, path, collect_markers), valid=lambda result: any(result)))
+    return ([(ts, model, prompt, tuple(parts) if parts is not None else None)
+             for ts, model, prompt, parts in turns], list(compacts), list(map(tuple, markers)))
 
 
 def subagent_files(path):
@@ -236,7 +235,28 @@ def index_results(path, sidechain):
 def _run_results(path, sidechain):
     if transcript_stream.needs_resume(path):
         return index_results(path, sidechain)
-    return list(run_memo.file_memo("results", path, sidechain, lambda: tuple(index_results(path, sidechain))))
+    return list(run_memo.file_memo("raw-results", path, sidechain, lambda: tuple(index_results(path, sidechain))))
+
+
+def command_key(stored):
+    return hashlib.sha256(stored.encode("utf-8", "replace")).hexdigest()
+
+
+def matching_results(path, sidechain):
+    """Retain only equality keys for commands. Raw commands may contain secrets."""
+    def scan():
+        keys = {}
+        result = []
+        for ts, tid, name, cmd, size in _run_results(path, sidechain):
+            if name == "Bash" and cmd and cmd not in keys:
+                keys[cmd] = command_key(_stored_command(cmd))
+            result.append((ts, tid, name, keys.get(cmd), size))
+        return result
+
+    if transcript_stream.needs_resume(path):
+        return scan()
+    return run_memo.file_memo("results", path, sidechain,
+                              lambda: report_work.cached("tool-results", path, scan, sidechain))
 
 
 def _stored_command(command):
@@ -305,12 +325,11 @@ class SessionScope:
         if not self.files:
             self.stats["unlocated"] += len(self.required_subagents)
             return
-        results = [(dt, -1, tid, name, cmd, size) for dt, tid, name, cmd, size in _run_results(path, False)]
+        results = [(dt, -1, tid, name, cmd, size) for dt, tid, name, cmd, size in matching_results(path, False)]
         for index, sub in enumerate(self.files):
-            results += [(dt, index, tid, name, cmd, size) for dt, tid, name, cmd, size in _run_results(sub, True)]
+            results += [(dt, index, tid, name, cmd, size) for dt, tid, name, cmd, size in matching_results(sub, True)]
         by_id = {r[2]: r for r in results if r[2]}
         used = set()
-        stored_commands = {}
         for key, ts in sorted(events, key=lambda e: str(e[1])):
             ev_dt = facade._counted_event_utc(ts)
             kind = info.get(key)
@@ -339,14 +358,8 @@ class SessionScope:
                 tool, chars = match.group(1), int(match.group(2).replace(",", ""))
                 cands = [r for r in results if r[3] == tool and r[5] == chars]
             elif key.startswith("ce:") and detail:
-                cands = []
-                for r in results:
-                    if r[3] != "Bash" or not r[4]:
-                        continue
-                    if r[4] not in stored_commands:
-                        stored_commands[r[4]] = _stored_command(r[4])
-                    if stored_commands[r[4]] == detail:
-                        cands.append(r)
+                expected = command_key(detail)
+                cands = [r for r in results if r[3] == "Bash" and r[4] == expected]
             else:
                 self.stats["unlocated"] += 1
                 continue
@@ -384,7 +397,9 @@ class SessionScope:
                 return [], [], SCOPE_SUBAGENT
             return parent_turns, parent_compacts, SCOPE_PARENT
         if index not in self._walks:
-            turns, compacts, _ = walk(self.facade, self.files[index], sidechain=True)
+            path = self.files[index]
+            turns, compacts, _ = report_work.cached("child-walk", path,
+                lambda: walk(self.facade, path, sidechain=True), valid=any)
             self._walks[index] = (turns, compacts)
         turns, compacts = self._walks[index]
         return turns, compacts, SCOPE_SUBAGENT

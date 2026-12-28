@@ -333,3 +333,8 @@ export async function prepareHandoff(
 
   return { ok: true, handoff: { fromSessionId: input.sessionId, cwd: input.cwd, checkpointPath: path, text, createdAt: input.now } }
 }
+
+/** The refusal for a press while our compaction or clear still runs. */
+export function stillRunning(kind: 'compact' | 'clear'): string {
+  return kind === 'compact' ? 'Still finishing the last clean-up.' : 'Still clearing.'
+}

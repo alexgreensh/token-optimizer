@@ -9,7 +9,6 @@ locking.
 from __future__ import annotations
 
 import errno
-import hashlib
 import json
 import os
 import threading
@@ -37,6 +36,7 @@ class HookDeadline:
         # (the dashboard rebuild does this). Each one is bounded; a callback
         # that hangs is abandoned, never allowed to delay the exit.
         self._on_timeout = [on_timeout] if on_timeout is not None else []
+        self.report = None  # Runs after them, so it never takes their time.
         self._cancelled = threading.Event()
         self._thread = threading.Thread(
             target=self._watch,
@@ -62,7 +62,7 @@ class HookDeadline:
     def _run_on_timeout(self, budget: float = 1.0) -> None:
         """Run the timeout callbacks, each on its own bounded thread."""
         end = time.monotonic() + max(0.0, budget)
-        for callback in list(self._on_timeout):
+        for callback in [*self._on_timeout, *([self.report] if self.report else [])]:
             runner = threading.Thread(
                 target=self._call_quietly,
                 args=(callback,),
@@ -205,6 +205,7 @@ def _entry_budget_rules():
         ("codex_hook_bridge", _flags_exactly("subagent-start"), BUDGET_CODEX_SUBAGENT, "Codex:SubagentStart"),
         ("codex_hook_bridge", _flags_exactly("subagent-stop"), BUDGET_CODEX_SUBAGENT, "Codex:SubagentStop"),
         ("codemap_hint", _flags_exactly(), BUDGET_CODEX_SUBAGENT, "SubagentStart:codemap-hint"),
+        ("precompact_runner", _flags_exactly(), BUDGET_POSTTOOL_MEASURE, "PreCompact:precompact_runner"),
         ("measure", _subcommand("dynamic-compact-instructions", "--quiet"), BUDGET_POSTTOOL_MEASURE, "PreCompact:dynamic-compact-instructions"),
         ("measure", _trigger("compact-capture", "auto"), BUDGET_PRECOMPACT_CAPTURE, "PreCompact:compact-capture"),
         ("measure", _flags_exactly("quality-cache", "--force", "--quiet"), BUDGET_POSTTOOL_MEASURE, "PostCompact:quality-cache"),
@@ -286,6 +287,7 @@ class LeaseLock:
         cohort_throttle: bool = True,
         reclaim_released: bool = False,
         may_reclaim_active=None,
+        durable: bool = True,
     ):
         # Preserve an already-materialized concrete path. This also lets tests
         # simulate Windows by changing os.name after pathlib created PosixPath
@@ -296,14 +298,14 @@ class LeaseLock:
         self.lease_seconds = max(0.1, float(lease_seconds))
         self.reclaim_grace = max(0.0, float(reclaim_grace))
         self.cohort_throttle = bool(cohort_throttle)
+        self._reserved_until = 0.0
         # A contender with a mutation of its own (not one more member of the
         # herd the reservation exists to absorb) may take a RELEASED lease at
         # once; a lease still held is never taken early.
         self.reclaim_released = bool(reclaim_released)
         self.may_reclaim_active = may_reclaim_active
-        import secrets  # lazy: lease paths only
-
-        self.nonce = secrets.token_hex(16)
+        self.durable = durable
+        self.nonce = os.urandom(16).hex()
         self._owner_path = self.path.with_name(
             f".{self.path.name}.candidate-{self.nonce}"
         )
@@ -355,7 +357,8 @@ class LeaseLock:
                     raise OSError("short lease metadata write")
                 offset += written
             try:
-                os.fsync(fd)
+                if self.durable:
+                    os.fsync(fd)
             except OSError:
                 pass
             os.close(fd)
@@ -416,7 +419,7 @@ class LeaseLock:
         owner = self._read_owner()
         if owner is not None and owner[0].get("nonce") == self.nonce:
             try:
-                self._retry_sharing_violation(self.path.unlink)
+                self._lease_operation(self.path.unlink)
             except OSError:
                 pass
         self.acquired = False
@@ -455,6 +458,7 @@ class LeaseLock:
         its claim behind, making future contenders fail open.
         """
 
+        import hashlib
         digest = hashlib.sha256(generation.encode("utf-8")).hexdigest()[:32]
         claim = self.path.with_name(f".{self.path.name}.reclaim-{digest}")
         try:
@@ -471,13 +475,12 @@ class LeaseLock:
             # Rename to a unique name instead of unlinking the pathname: a
             # successor linked after the check above would be moved, not
             # deleted, and is put back below.
-            import secrets  # lazy: lease paths only
 
             victim = self.path.with_name(
-                f".{self.path.name}.stale-{secrets.token_hex(8)}"
+                f".{self.path.name}.stale-{os.urandom(8).hex()}"
             )
-            self._retry_sharing_violation(
-                lambda: os.rename(str(self.path), str(victim))
+            self._lease_operation(
+                lambda: os.rename(str(self.path), str(victim)), claimed_rename=True
             )
             try:
                 ours = os.path.samestat(os.stat(victim), claimed)
@@ -485,14 +488,14 @@ class LeaseLock:
                 ours = False
             try:
                 if not ours:
-                    self._retry_sharing_violation(
+                    self._lease_operation(
                         lambda: os.link(str(victim), str(self.path))
                     )
             except OSError:
                 pass
             finally:
                 try:
-                    self._retry_sharing_violation(victim.unlink)
+                    self._lease_operation(victim.unlink)
                 except OSError:
                     pass
             return ours
@@ -500,9 +503,19 @@ class LeaseLock:
             return False
         finally:
             try:
-                self._retry_sharing_violation(claim.unlink)
+                self._lease_operation(claim.unlink)
             except OSError:
                 pass
+
+    def _lease_operation(self, operation, *, claimed_rename=False):
+        if self.acquire_timeout == 0:
+            if claimed_rename and self.durable:
+                # Only the winner of a durable claim can retry the rename.
+                # Yield to readers without the 5 ms backoff. Hook archives
+                # use non-durable leases and still make exactly one attempt.
+                return self._retry_sharing_violation(operation, interval=0)
+            return operation()
+        return self._retry_sharing_violation(operation)
 
     @staticmethod
     def _retry_sharing_violation(operation, *, attempts=50, interval=0.005):
@@ -523,6 +536,7 @@ class LeaseLock:
                 time.sleep(interval)
 
     def _reclaim_if_expired(self):
+        self._reserved_until = 0.0
         parsed = self._read_owner()
         if parsed is None:
             # A creator killed before older releases finished their direct
@@ -572,6 +586,7 @@ class LeaseLock:
         if owner.get("released"):
             reuse = float(owner.get("reuse_wall", created))
             if owner.get("pid") != os.getpid() and now <= reuse and not self.reclaim_released:
+                self._reserved_until = reuse
                 return False
         elif self.may_reclaim_active is not None:
             if not self.may_reclaim_active(owner):
@@ -626,6 +641,10 @@ class LeaseLock:
             remaining = stop - time.monotonic()
             if remaining <= 0:
                 return False
+            # A released cohort reservation cannot expire within this wait.
+            # Active writers can still release early and must be polled.
+            if self._reserved_until and self._reserved_until > time.time() + remaining:
+                return False
             import random  # lazy: contention back-off only
 
             time.sleep(min(remaining, random.uniform(0.004, 0.012)))
@@ -648,7 +667,8 @@ class LeaseLock:
                     if os.write(fd, b"1") != 1:
                         raise OSError("short lease release write")
                     try:
-                        os.fsync(fd)
+                        if self.durable:
+                            os.fsync(fd)
                     except OSError:
                         pass
                 finally:

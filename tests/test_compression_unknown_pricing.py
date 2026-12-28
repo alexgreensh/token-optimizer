@@ -38,7 +38,7 @@ def test_unpriced_and_mixed_model_compression(m):
     for sid, model, feature in [(uid, 'unknown', 'bash_compress_git'),
                                 ('other', 'future-model-unknown', 'bash_compress_pipeline'),
                                 ('another', 'gpt-5.4', 'bash_compress_ls')]:
-        conn.execute('INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model) VALUES (?,?,?,?,?,?,?,?)',
+        conn.execute('INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model,verified) VALUES (?,?,?,?,?,?,?,?,1)',
                      (now, sid, uid if sid == uid else None, feature, 1000100, 100, 'measured', model))
     conn.commit(); conn.close()
     summary = m._get_compression_summary(days=30)
@@ -105,14 +105,14 @@ def test_unpriced_coverage_flows_into_savings_report(m, monkeypatch, capsys):
 def _add_events(m, rows):
     conn = sqlite3.connect(str(m.TRENDS_DB))
     ts = (datetime.now() - timedelta(days=1)).isoformat()
-    for feature, model, original, compressed in rows:
-        conn.execute('INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model)'
-                     ' VALUES (?,?,?,?,?,?,?,?)', (ts, 'unpriced-session', None, feature, original, compressed, 'measured', model))
+    for feature, model, original, compressed, verified in rows:
+        conn.execute('INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model,verified)'
+                     ' VALUES (?,?,?,?,?,?,?,?,?)', (ts, 'unpriced-session', None, feature, original, compressed, 'measured', model, verified))
     conn.commit(); conn.close()
 
 
 def test_unknown_model_debit_is_kept_as_unpriced(m):
-    _add_events(m, [('bash_compress_git', 'future-model-unknown', 100, 200)])
+    _add_events(m, [('bash_compress_git', 'future-model-unknown', 100, 200, 0)])
     summary = m._get_compression_summary(days=30)
     part = summary['by_feature']['bash_compress_git']
     assert part['tokens_saved'] == -100
@@ -123,8 +123,10 @@ def test_unknown_model_debit_is_kept_as_unpriced(m):
 
 
 def test_unknown_credit_and_debit_in_one_group_do_not_cancel(m):
-    _add_events(m, [('bash_compress_git', 'future-model-unknown', 1000, 100),
-                    ('bash_compress_git', 'future-model-unknown', 100, 200)])
+    # Only delivered credits count. Debits survive even without proof.
+    _add_events(m, [('bash_compress_git', 'future-model-unknown', 1000, 100, 1),
+                    ('bash_compress_git', 'future-model-unknown', 5000, 100, 0),
+                    ('bash_compress_git', 'future-model-unknown', 100, 200, 0)])
     summary = m._get_compression_summary(days=30)
     part = summary['by_feature']['bash_compress_git']
     assert part['tokens_saved'] == 800

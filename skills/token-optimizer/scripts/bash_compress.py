@@ -12,25 +12,20 @@ Security:
 - shell=True is NEVER used
 - Token preservation scan runs on PRE-compression output
 - Output buffered completely before writing to stdout
-- Partial output on timeout is NEVER compressed
+- Streaming commands inherit the caller's streams and deadline
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import time
-import unicodedata
 from pathlib import Path
 
-# Windows: spawning a console exe (git, where, tasklist, ...) from a console-less
-# hook flashes a cmd window on every Bash call. CREATE_NO_WINDOW suppresses
-# it. getattr-guarded so it is 0 -- a no-op -- on POSIX and on builds without it.
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Windows: CREATE_NO_WINDOW (0x08000000) suppresses cmd flash; 0 on POSIX.
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 # ---------------------------------------------------------------------------
 # Claude Code tool-output truncation baseline (never show more than baseline)
@@ -45,137 +40,127 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CC_PERSISTED_OUTPUT_THRESHOLD_CHARS = 30_000  # raw tool result size that triggers CC's stub
 CC_PERSISTED_OUTPUT_STUB_CHARS = 2_206        # size of the stub CC shows for such results
 
-# ---------------------------------------------------------------------------
-# Token/credential preservation patterns (scanned PRE-compression)
-# ---------------------------------------------------------------------------
-try:
-    from credential_patterns import PATTERNS_ONLY as _TOKEN_PATTERNS
-except ImportError:
-    # Standalone execution or import failure: inline minimal set
-    _TOKEN_PATTERNS = [
-        re.compile(r"AKIA[0-9A-Z]{16}"),
-        re.compile(r"sk-[a-zA-Z0-9]{20,}"),
-        re.compile(r"sk-ant-[a-zA-Z0-9\-]{20,}"),
-        re.compile(r"ghp_[a-zA-Z0-9]{36}"),
-        re.compile(r"gho_[a-zA-Z0-9]{36}"),
-        re.compile(r"ghs_[a-zA-Z0-9]{36}"),
-        re.compile(r"ghr_[a-zA-Z0-9]{36}"),
-        re.compile(r"github_pat_[a-zA-Z0-9_]{80,}"),
-        re.compile(r"npm_[a-zA-Z0-9]{36}"),
-        re.compile(r"xoxb-[0-9]+-[a-zA-Z0-9]+"),
-        re.compile(r"xoxp-[0-9]+-[a-zA-Z0-9]+"),
-        re.compile(r"xoxa-[0-9]+-[a-zA-Z0-9]+"),
-        re.compile(r"sk_live_[a-zA-Z0-9]{24,}"),
-        re.compile(r"rk_live_[a-zA-Z0-9]{24,}"),
-        re.compile(r"hf_[a-zA-Z0-9]{34}"),
-        re.compile(r"gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|soat)-[a-zA-Z0-9_.\-]{20,}"),
-        re.compile(r"Bearer\s+[a-zA-Z0-9\-._~+/]+=*", re.I),
-        re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
-        re.compile(r"ya29\.[0-9A-Za-z_\-]{20,}"),
-        re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-        re.compile(r"(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis)://[^:\s/]+:[^@\s]+@", re.I),
-        re.compile(r"https?://[^:\s/@]+:[^@\s]+@", re.I),
-    ]
+_REGEX_CACHE = {}
 
-# ANSI escape code patterns.
-#
-# _ANSI_CSI_RE drops colour/style/cursor escape sequences.
-#
-# _ANSI_OSC8_RE matches a full OSC 8 hyperlink -- opener, label text, closer --
-# and is used with a ``\1`` backreference so the visible label text survives
-# (captured as group 1). The previous combined regex swallowed the label along
-# with the opener/closer, which meant any credential embedded in the visible
-# hyperlink text vanished before the preservation scan ran.
-_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
-_ANSI_OSC8_RE = re.compile(r"\x1b\]8;[^\x07]*\x07([^\x1b]*)\x1b\]8;;\x07")
+_ERROR_STDERR_SPECS = (
+    (r"\berror\s*:", re.I, ("error",)),
+    (r"\bfatal\s*:", re.I, ("fatal",)),
+    (r"\bpanic\s*:", re.I, ("panic",)),
+    (r"\bFAILED\b", 0, ("failed",)),
+    (r"\bTraceback\b", 0, ("traceback",)),
+    (r"\bfehler\s*:", re.I, ("fehler",)),
+    (r"\berreur\s*:", re.I, ("erreur",)),
+    (r"\berrore\s*:", re.I, ("errore",)),
+    (r"\bошибка\s*:", re.I, ("ошибка",)),
+    (r"错误\s*[:：]", 0, ("错误",)),
+    (r"錯誤\s*[:：]", 0, ("錯誤",)),
+    (r"エラー\s*[:：]", 0, ("エラー",)),
+    (r"오류\s*[:：]", 0, ("오류",)),
+)
 
-# Stderr patterns that indicate failure even with exit code 0 (linters often
-# emit errors on stderr but exit 0 because they only reported warnings).
-# Localised error markers are included so non-English toolchains still trip
-# the tee. The patterns are case-insensitive for Latin scripts and literal
-# for CJK scripts (case folding is a no-op there).
-_ERROR_STDERR_PATTERNS = [
-    re.compile(r"\berror\s*:", re.I),
-    re.compile(r"\bfatal\s*:", re.I),
-    re.compile(r"\bpanic\s*:", re.I),
-    re.compile(r"\bFAILED\b"),
-    re.compile(r"\bTraceback\b"),
-    # Localised variants:
-    re.compile(r"\bfehler\s*:", re.I),       # German
-    re.compile(r"\berreur\s*:", re.I),       # French
-    re.compile(r"\berrore\s*:", re.I),       # Italian
-    re.compile(r"\bошибка\s*:", re.I),       # Russian
-    re.compile(r"错误\s*[:：]"),              # Chinese (simplified)
-    re.compile(r"錯誤\s*[:：]"),              # Chinese (traditional)
-    re.compile(r"エラー\s*[:：]"),            # Japanese
-    re.compile(r"오류\s*[:：]"),              # Korean
-]
+_FOREIGN_ERROR_SPECS = (
+    (r"\bfout\s*[:：]", re.I, ("fout",)),
+    (r"\bfel\s*[:：]", re.I, ("fel",)),
+    (r"\bvirhe\s*[:：]", re.I, ("virhe",)),
+    (r"\bhiba\s*[:：]", re.I, ("hiba",)),
+    (r"\bhata\s*[:：]", re.I, ("hata",)),
+    (r"\berro\s*[:：]", re.I, ("erro",)),
+    (r"\bblad\s*[:：]", re.I, ("blad",)),
+    (r"l\u1ed7i\s*[:：]", re.I, ("l\u1ed7i",)),
+    (r"\u0e02\u0e49\u0e2d\u0e1c\u0e34\u0e14\u0e1e\u0e25\u0e32\u0e14", 0, ("\u0e02\u0e49\u0e2d\u0e1c\u0e34\u0e14\u0e1e\u0e25\u0e32\u0e14",)),
+    (r"\u05e9\u05d2\u05d9\u05d0\u05d4", 0, ("\u05e9\u05d2\u05d9\u05d0\u05d4",)),
+    (r"\u062e\u0637\u0623", 0, ("\u062e\u0637\u0623",)),
+    (r"\u062e\u0637\u0627", 0, ("\u062e\u0637\u0627",)),
+    (r"^\s*[X✗✖]\s+", 0, ("x", "✗", "✖")),
+)
+
+
+def _get_re(name):
+    obj = _REGEX_CACHE.get(name)
+    if obj is not None:
+        return obj
+    if name == "_ANSI_CSI_RE": obj = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+    elif name == "_ANSI_OSC8_RE": obj = re.compile(r"\x1b\]8;[^\x07]*\x07([^\x1b]*)\x1b\]8;;\x07")
+    elif name == "_DISTINCTIVE_TOKEN_RE": obj = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\-]{5,}")
+    elif name == "_BARE_NUMERIC_RE": obj = re.compile(r"^[0-9][0-9:.\-T/]*$")
+    elif name == "_GIT_LOG_COMMIT_RE": obj = re.compile(r"^commit ([0-9a-f]{40}|[0-9a-f]{64})(?: \((.*)\))?$")
+    elif name == "_GIT_LOG_HEADER_RE": obj = re.compile(r"^(Author|Date|Merge|Commit|CommitDate|AuthorDate):\s*(.*)$")
+    elif name == "_GIT_LOG_TRAILER_RE":
+        obj = re.compile(
+            r"^(Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by|Reported-by|"
+            r"Suggested-by|Helped-by|Cc|Change-Id|Fixes|Closes|Refs?)\s*:", re.IGNORECASE)
+    elif name == "_GIT_LOG_ALL_HASHES_RE": obj = re.compile(r"(?m)^commit ([0-9a-f]{40}|[0-9a-f]{64})\b")
+    elif name == "_GIT_LOG_OUT_HASH_RE": obj = re.compile(r"(?m)^([0-9a-f]{10}) ")
+    elif name == "_AMBIGUOUS_SEPARATORS_RE": obj = re.compile("[\x00\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+    elif name == "_LINT_CODE_PATTERNS":
+        obj = [
+            re.compile(r"\b([A-Z]{1,4}\d{2,5})\b"),
+            re.compile(r"\s([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s*$"),
+            re.compile(r"\b([A-Z][A-Za-z]+/[A-Z][A-Za-z]+)\b"),
+            re.compile(r"\(([a-z][a-z0-9]+)\)\s*$"),
+        ]
+    elif name == "_STACK_TRACE_FRAME_RE": obj = re.compile(r'^\s+(?:at\s+)?(.+?)\s+')
+    elif name == "_STACK_TRACE_FILE_RE": obj = re.compile(r'\((.+?):(\d+)(?::(\d+))?\)')
+    elif name == "_STACK_TRACE_MARKERS":
+        obj = re.compile(
+            r'(?:Traceback \(most recent call last\)|^\s+at\s+[\w.$]+\(|Caused by:|'
+            r'Exception in thread|^\s+at\s+[\w.]+\([^)]+:\d+\))', re.MULTILINE)
+    elif name == "_SEARCH_FILE_LINE_RE": obj = re.compile(r'^(.+?):(\d+)[:](.*)$')
+    elif name == "_GENERIC_IMPORTANT":
+        obj = re.compile(
+            r"\b(error|errors|warn|warning|fail|failed|failure|exception|traceback|"
+            r"fatal|panic|denied|refused|timeout|timed out)\b", re.IGNORECASE)
+    elif name == "_ERROR_STDERR_PATTERNS":
+        obj = [re.compile(p, fl) for p, fl, _ in _ERROR_STDERR_SPECS]
+    elif name == "_FOREIGN_ERROR_PATTERNS":
+        obj = [re.compile(p, fl) for p, fl, _ in _FOREIGN_ERROR_SPECS]
+    elif name == "_TOKEN_PATTERNS":
+        try:
+            from credential_patterns import PATTERNS_ONLY
+            obj = PATTERNS_ONLY
+        except ImportError:
+            obj = [re.compile(r"AKIA[0-9A-Z]{16}"), re.compile(r"sk-[a-zA-Z0-9]{20,}"), re.compile(r"ghp_[a-zA-Z0-9]{36}")]
+    else:
+        raise KeyError(name)
+    _REGEX_CACHE[name] = obj
+    return obj
+
+
+def _matching_specs(specs, key_prefix, text_low):
+    out = []
+    for i, (pat_s, fl, anchors) in enumerate(specs):
+        if any(a in text_low for a in anchors):
+            k = f"{key_prefix}:{i}"
+            p = _REGEX_CACHE.get(k)
+            if p is None:
+                p = re.compile(pat_s, fl)
+                _REGEX_CACHE[k] = p
+            out.append(p)
+    return out
 
 
 def _strip_ansi(text):
-    """Remove ANSI escape codes. Preserve visible text from OSC 8 hyperlinks.
-
-    Two-step replace: first collapse OSC 8 hyperlinks to their visible label
-    (via the captured group 1), then drop CSI escape sequences. This keeps
-    any credential that happens to appear inside the visible label text
-    available to the pre-compression preservation scan, instead of dropping
-    it with the surrounding hyperlink structure.
-    """
-    text = _ANSI_OSC8_RE.sub(r"\1", text)
-    return _ANSI_CSI_RE.sub("", text)
+    """Remove ANSI escape codes. Preserve visible text from OSC 8 hyperlinks."""
+    if "\x1b" not in text:
+        return text
+    text = _get_re("_ANSI_OSC8_RE").sub(r"\1", text)
+    return _get_re("_ANSI_CSI_RE").sub("", text)
 
 
 def _looks_like_failure(returncode, stderr):
-    """Return True when the command should not have its output compressed.
-
-    Triggers on non-zero exit, OR on exit code 0 with an error pattern on
-    stderr (common for linters that print "error:" on stderr while exiting 0).
-    Fail-open: on any surprise, treat as non-failure so the normal compression
-    path still runs.
-    """
+    """Return True when the command should not have its output compressed."""
     try:
         if returncode not in (0, None):
             return True
         if not stderr:
             return False
-        for pat in _ERROR_STDERR_PATTERNS:
+        for pat in _matching_specs(_ERROR_STDERR_SPECS, "err", stderr.lower()):
             if pat.search(stderr):
                 return True
     except Exception:
         return False
     return False
 
-
-# Error markers in scripts/languages the English-keyword handlers would
-# otherwise drop. Any line matching one of these is re-injected through the
-# same preservation path credentials use, so a foreign-language error
-# surfaces even when the compression handler speaks only English.
-#
-# Latin-script entries require a trailing colon so short Latin tokens that
-# also appear in English tech vocabulary do not false-positive. FOUT
-# (Flash Of Unstyled Text) in web-perf output, FEL in Free Electron Laser
-# toolchains, and Hata propagation model references are common enough
-# that a bare word boundary would preserve unrelated lines and inflate
-# the compressed output.
-#
-# CJK-script entries stay as literal character sequences since those
-# characters do not collide with English tech tokens.
-_FOREIGN_ERROR_PATTERNS = [
-    re.compile(r"\bfout\s*[:：]", re.I),        # Dutch
-    re.compile(r"\bfel\s*[:：]", re.I),         # Swedish
-    re.compile(r"\bvirhe\s*[:：]", re.I),       # Finnish
-    re.compile(r"\bhiba\s*[:：]", re.I),        # Hungarian
-    re.compile(r"\bhata\s*[:：]", re.I),        # Turkish
-    re.compile(r"\berro\s*[:：]", re.I),        # Portuguese / Spanish
-    re.compile(r"\bblad\s*[:：]", re.I),        # Polish
-    re.compile(r"l\u1ed7i\s*[:：]", re.I),      # Vietnamese
-    re.compile(r"\u0e02\u0e49\u0e2d\u0e1c\u0e34\u0e14\u0e1e\u0e25\u0e32\u0e14"),  # Thai
-    re.compile(r"\u05e9\u05d2\u05d9\u05d0\u05d4"),                                # Hebrew
-    re.compile(r"\u062e\u0637\u0623"),                                            # Arabic
-    re.compile(r"\u062e\u0637\u0627"),                                            # Persian
-    re.compile(r"^\s*[X✗✖]\s+"),                                                  # CI failed job rows (e.g. gh run view)
-]
 
 def _call_extra(name, *args):
     try:
@@ -191,33 +176,30 @@ def _find_preserved_lines(text, *, is_search=False):
         from visibility_rule import is_search_match_line as _is_hit
     except Exception:
         _is_hit = None
+    low = text.lower()
+    try:
+        from credential_patterns import matching_patterns as _cred_matching
+        tok_cands = _cred_matching(text)
+    except ImportError:
+        tok_cands = _get_re("_TOKEN_PATTERNS")
+    err_cands = _matching_specs(_ERROR_STDERR_SPECS, "err", low)
+    for_cands = _matching_specs(_FOREIGN_ERROR_SPECS, "for", low)
+    if not (tok_cands or err_cands or for_cands):
+        return set()
+    _unsafe = ("^", "$", "\\A", "\\Z", "(?<!", "(?!")
+    def _active(pats):
+        return [p for p in pats if not isinstance(p, re.Pattern) or any(m in p.pattern for m in _unsafe) or p.search(text)]
+    tok_p, err_p, for_p = _active(tok_cands), _active(err_cands), _active(for_cands)
+    if not (tok_p or err_p or for_p):
+        return set()
     preserved = set()
     for i, line in enumerate(text.splitlines()):
-        for pat in _TOKEN_PATTERNS:
-            if pat.search(line):
+        if any(p.search(line) for p in tok_p):
+            preserved.add(i)
+        elif not (is_search and _is_hit is not None and _is_hit(line)):
+            if any(p.search(line) for p in err_p) or any(p.search(line) for p in for_p):
                 preserved.add(i)
-                break
-        else:
-            if is_search and _is_hit is not None and _is_hit(line):
-                continue
-            for pat in _ERROR_STDERR_PATTERNS:
-                if pat.search(line):
-                    preserved.add(i)
-                    break
-            else:
-                for pat in _FOREIGN_ERROR_PATTERNS:
-                    if pat.search(line):
-                        preserved.add(i)
-                        break
     return preserved
-
-
-# Identifier-shaped token: >=6 chars, contains a letter, not a bare
-# number/timestamp. Captures UUIDs, URLs, hashes, emails, dotted names, IDs --
-# the kinds of things a user greps a log FOR -- while ignoring counters,
-# timestamps, and short plain words.
-_DISTINCTIVE_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\-]{5,}")
-_BARE_NUMERIC_RE = re.compile(r"^[0-9][0-9:.\-T/]*$")
 
 
 def _find_distinctive_lines(text, rare_max=2, cap_frac=0.30, min_lines=8):
@@ -246,11 +228,13 @@ def _find_distinctive_lines(text, rare_max=2, cap_frac=0.30, min_lines=8):
         from collections import Counter
         toksets = []
         df = Counter()
+        tok_re = _get_re("_DISTINCTIVE_TOKEN_RE")
+        num_re = _get_re("_BARE_NUMERIC_RE")
         for ln in lines:
             toks = set()
-            for m in _DISTINCTIVE_TOKEN_RE.finditer(ln):
+            for m in tok_re.finditer(ln):
                 t = m.group(0)
-                if _BARE_NUMERIC_RE.match(t):
+                if num_re.match(t):
                     continue  # counter / timestamp, not a needle
                 if not any(c.isalpha() for c in t):
                     continue
@@ -356,16 +340,6 @@ def _compress_git_log_basic(output):
     return output
 
 
-_GIT_LOG_COMMIT_RE = re.compile(r"^commit ([0-9a-f]{40}|[0-9a-f]{64})(?: \((.*)\))?$")
-_GIT_LOG_HEADER_RE = re.compile(r"^(Author|Date|Merge|Commit|CommitDate|AuthorDate):\s*(.*)$")
-_GIT_LOG_TRAILER_RE = re.compile(
-    r"^(Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by|Reported-by|"
-    r"Suggested-by|Helped-by|Cc|Change-Id|Fixes|Closes|Refs?)\s*:", re.IGNORECASE)
-_GIT_LOG_ALL_HASHES_RE = re.compile(r"(?m)^commit ([0-9a-f]{40}|[0-9a-f]{64})\b")
-_GIT_LOG_OUT_HASH_RE = re.compile(r"(?m)^([0-9a-f]{10}) ")
-# Separators str.splitlines() honours beyond "\n" (and NUL): a message holding
-# one would be cut mid-line, so such output is delivered untouched.
-_AMBIGUOUS_SEPARATORS_RE = re.compile("[\x00\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _GIT_LOG_MIN_COMMITS = 5
 _GIT_LOG_MAX_COMMITS = 50000
 _GIT_LOG_SHORT = 10
@@ -398,9 +372,9 @@ def _compress_git_log(output):
     unchanged, as is any result whose hash recount disagrees with the input.
     A last commit cut off by ``| head`` is listed as truncated, never guessed.
     """
-    if _AMBIGUOUS_SEPARATORS_RE.search(output):
+    if _get_re("_AMBIGUOUS_SEPARATORS_RE").search(output):
         return output
-    input_hashes = _GIT_LOG_ALL_HASHES_RE.findall(output)
+    input_hashes = _get_re("_GIT_LOG_ALL_HASHES_RE").findall(output)
     if not _GIT_LOG_MIN_COMMITS <= len(input_hashes) <= _GIT_LOG_MAX_COMMITS:
         return output
     commits = []
@@ -409,7 +383,7 @@ def _compress_git_log(output):
     if stream and stream[-1] == "":
         stream.pop()  # the newline that ends the stream is not a blank line
     for line in stream:
-        m = _GIT_LOG_COMMIT_RE.match(line)
+        m = _get_re("_GIT_LOG_COMMIT_RE").match(line)
         if m:
             cur = {"hash": m.group(1), "deco": m.group(2), "hdr": {}, "msg": [], "in_msg": False}
             commits.append(cur)
@@ -419,7 +393,7 @@ def _compress_git_log(output):
                 return output  # preamble: not default format
             continue
         if not cur["in_msg"]:
-            hm = _GIT_LOG_HEADER_RE.match(line)
+            hm = _get_re("_GIT_LOG_HEADER_RE").match(line)
             if hm:
                 cur["hdr"][hm.group(1)] = hm.group(2)
                 continue
@@ -463,7 +437,7 @@ def _compress_git_log(output):
             subject_lines.append(msg.pop(0).strip())  # git's subject is the first paragraph
         subject = " ".join(subject_lines) or "(no message)"
         rest = [m for m in msg if m.strip()]
-        trailers = [m for m in rest if _GIT_LOG_TRAILER_RE.match(m.strip())]
+        trailers = [m for m in rest if _get_re("_GIT_LOG_TRAILER_RE").match(m.strip())]
         body = len(rest) - len(trailers)
         flags = []
         if "Merge" in hdr:
@@ -484,7 +458,7 @@ def _compress_git_log(output):
         out.append(line)
     body_text = "\n".join(out)
     # Recount from the text that will actually be delivered.
-    if _GIT_LOG_OUT_HASH_RE.findall(body_text) != [h[:_GIT_LOG_SHORT] for h in input_hashes]:
+    if _get_re("_GIT_LOG_OUT_HASH_RE").findall(body_text) != [h[:_GIT_LOG_SHORT] for h in input_hashes]:
         return output
     raw_lines = output.splitlines()
     omitted_cnt = sum(1 for ln in raw_lines if ln.strip() and ln.strip() not in body_text)
@@ -623,7 +597,7 @@ def _compress_find(output, command_str=None):
     when the command is a name/path search. The total path count is always
     stated. Anything that is not plainly a path list is returned unchanged.
     """
-    if _AMBIGUOUS_SEPARATORS_RE.search(output):
+    if _get_re("_AMBIGUOUS_SEPARATORS_RE").search(output):
         return output
     paths = [ln for ln in output.split("\n") if ln]
     if not _FIND_MIN_PATHS <= len(paths) <= _FIND_MAX_PATHS:
@@ -722,25 +696,8 @@ def _compress_find(output, command_str=None):
 
 
 def _compress_git_diff(output):
-    """Compress git diff: keep file names and stats, truncate large diffs."""
-    if (stat := _call_extra("compress_git_diff_stat", output)) is not None:
-        return stat
-    lines = output.strip().splitlines()
-    if len(lines) <= 50:
-        return output  # small diff, keep full
-    # Extract summary stats
-    additions = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
-    deletions = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
-    changed = [ln for ln in lines if ln.startswith("diff --git ")]
-    # Keep first 30 lines of actual diff content
-    result_lines = lines[:30]
-    if len(lines) > 30:
-        result_lines.append(f"\n... ({len(lines) - 30} more lines, lines 31-{len(lines)}, +{additions}/-{deletions} total)")
-        if changed:
-            # Keep every changed FILENAME so "did file X change?" is answerable.
-            names = [c.split(" b/")[-1] for c in changed]
-            result_lines.append(f"All {len(names)} changed files: " + ", ".join(names))
-    return "\n".join(result_lines)
+    """Review output is an exact-read request, including hunk context."""
+    return output
 
 
 _PYTEST_SUMMARY_TAIL_LINES = 40
@@ -896,22 +853,6 @@ def _compress_ls(output):
     return "\n".join(result)
 
 
-# Lint rule-code patterns. Ordered by specificity so the first match wins.
-# The CAPS+digits pattern catches ruff/flake8/pylint/shellcheck/pydocstyle.
-# The trailing kebab pattern catches eslint rule names. The CamelCase/slash
-# pattern catches rubocop cops. The parenthesised trailing word catches
-# golangci-lint linter tags like `(typecheck)` or `(govet)`.
-_LINT_CODE_PATTERNS = [
-    re.compile(r"\b([A-Z]{1,4}\d{2,5})\b"),            # F401, E501, SC2086, W0611
-    re.compile(r"\s([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s*$"),  # eslint trailing kebab
-    re.compile(r"\b([A-Z][A-Za-z]+/[A-Z][A-Za-z]+)\b"),     # rubocop Style/Foo
-    re.compile(r"\(([a-z][a-z0-9]+)\)\s*$"),                # golangci (typecheck)
-]
-
-# Prefixes that look like lint rule codes but are not. A line like
-# "vulnerable to CVE2024" or "HTTP404 on /api" would otherwise get grouped
-# as if CVE2024 / HTTP404 were linter rules. The handler discards matches
-# whose first two letters are any of these prefixes.
 _LINT_CODE_BLOCKLIST_PREFIXES = (
     "CVE", "RFC", "ISO", "HTTP", "ISBN", "USD", "EUR", "GBP",
     "JPY", "SHA", "MD5", "PGP", "TCP", "UDP", "DNS",
@@ -1249,7 +1190,7 @@ def _compress_lint(output):
         if not stripped:
             continue
         matched_code = None
-        for pat in _LINT_CODE_PATTERNS:
+        for pat in _get_re("_LINT_CODE_PATTERNS"):
             # Walk every match of this pattern on the line so a blocked
             # candidate (e.g. CVE2024) does not shadow a real lint code
             # (e.g. E501) that appears later in the same line.
@@ -1337,17 +1278,34 @@ _FIND_RAW_ARGS = frozenset({"-print0", "-printf", "-exec", "-execdir", "-ok", "-
 
 def _detect_pattern(command_str):
     """Detect which compression pattern to use based on command."""
-    # U9: user exclude runs BEFORE built-in detection so a user can remove a
-    # built-in command from compression (returns None = raw passthrough).
-    # User add runs AFTER built-in detection (at the bottom) so it only
-    # extends, never replaces a built-in handler.
-    try:
-        from command_filters import get_effective_filters
-        eff = get_effective_filters()
-        if eff.is_user_excluded(command_str):
-            return None
-    except Exception:
-        pass
+    # U9: skip importing 727-line command_filters when no user filter config/env exists.
+    _env = os.environ
+    _has_filters = bool(
+        _env.get("TOKEN_OPTIMIZER_COMPRESS_EXCLUDE", "").strip()
+        or _env.get("TOKEN_OPTIMIZER_COMPRESS_INCLUDE", "").strip()
+        or _env.get("TOKEN_OPTIMIZER_COMMAND_FILTERS", "").strip()
+    )
+    if not _has_filters:
+        try:
+            from hook_state_markers import fast_runtime_home
+            if (fast_runtime_home() / "token-optimizer" / "command-filters.json").is_file():
+                _has_filters = True
+        except Exception:
+            _has_filters = True
+    if not _has_filters:
+        proj = _env.get("CLAUDE_PROJECT_DIR", "").strip()
+        if proj and os.path.isfile(os.path.join(proj, ".claude", "token-optimizer.json")):
+            _has_filters = True
+        elif os.path.isfile(os.path.join(".claude", "token-optimizer.json")):
+            _has_filters = True
+    if _has_filters:
+        try:
+            from command_filters import get_effective_filters
+            eff = get_effective_filters()
+            if eff.is_user_excluded(command_str):
+                return None
+        except Exception:
+            pass
 
     try:
         tokens = shlex.split(command_str)
@@ -1763,18 +1721,8 @@ def _compress_csv(output):
         return output
 
 
-_STACK_TRACE_FRAME_RE = re.compile(r'^\s+(?:at\s+)?(.+?)\s+')
-_STACK_TRACE_FILE_RE = re.compile(r'\((.+?):(\d+)(?::(\d+))?\)')
 _STACK_TRACE_MIN_LINES = 15
 _STACK_TRACE_MAX_FRAMES = 20
-_STACK_TRACE_MARKERS = re.compile(
-    r'(?:Traceback \(most recent call last\)|'
-    r'^\s+at\s+[\w.$]+\(|'
-    r'Caused by:|'
-    r'Exception in thread|'
-    r'^\s+at\s+[\w.]+\([^)]+:\d+\))',
-    re.MULTILINE
-)
 
 
 def _looks_like_stack_trace(text: str) -> bool:
@@ -1782,7 +1730,7 @@ def _looks_like_stack_trace(text: str) -> bool:
     lines = text.splitlines()
     if len(lines) < _STACK_TRACE_MIN_LINES:
         return False
-    return bool(_STACK_TRACE_MARKERS.search(text))
+    return bool(_get_re("_STACK_TRACE_MARKERS").search(text))
 
 
 def _compress_stack_trace(output):
@@ -1802,12 +1750,13 @@ def _compress_stack_trace(output):
             continue
         # Lines after the traceback section that look like the final exception
         # (e.g. "ValueError: ...", "java.lang.NPE")
-        if in_traceback and not stripped.startswith("File ") and not stripped.startswith("at ") and not _STACK_TRACE_FRAME_RE.match(line):
+        st_frame_re = _get_re("_STACK_TRACE_FRAME_RE")
+        if in_traceback and not stripped.startswith("File ") and not stripped.startswith("at ") and not st_frame_re.match(line):
             # This is the exception message line (after all frames)
             if stripped and not stripped.startswith("..."):
                 exception_lines.append(line)
             continue
-        if in_traceback and (stripped.startswith("File ") or stripped.startswith("at ") or _STACK_TRACE_FRAME_RE.match(line)):
+        if in_traceback and (stripped.startswith("File ") or stripped.startswith("at ") or st_frame_re.match(line)):
             frames.append(line)
         elif not in_traceback:
             exception_lines.append(line)
@@ -1892,7 +1841,7 @@ def _compress_cloud_cli(output):
     head = collapsed[:_CLOUD_CLI_HEAD]
     tail = collapsed[len(collapsed) - _CLOUD_CLI_TAIL:]
     middle = collapsed[_CLOUD_CLI_HEAD:len(collapsed) - _CLOUD_CLI_TAIL]
-    important = [ln for ln in middle if _GENERIC_IMPORTANT.search(ln)][:_CLOUD_CLI_HEAD * 5]
+    important = [ln for ln in middle if _get_re("_GENERIC_IMPORTANT").search(ln)][:_CLOUD_CLI_HEAD * 5]
     omitted = len(middle) - len(important)
     out = list(head)
     if important:
@@ -1902,9 +1851,6 @@ def _compress_cloud_cli(output):
         out.append(f"... {omitted} lines omitted ...")
     out.extend(tail)
     return "\n".join(out)
-
-
-_SEARCH_FILE_LINE_RE = re.compile(r'^(.+?):(\d+)[:](.*)$')
 
 
 def _compress_search_results(output, command_str=""):
@@ -1932,8 +1878,9 @@ def _compress_search_results(output, command_str=""):
     # Group lines by file (non-greedy up to :digits: to handle colons in filenames)
     files: dict[str, list[str]] = {}
     no_file: list[str] = []
+    search_re = _get_re("_SEARCH_FILE_LINE_RE")
     for ln in lines:
-        m = _SEARCH_FILE_LINE_RE.match(ln)
+        m = search_re.match(ln)
         if m:
             fname = m.group(1)
             files.setdefault(fname, []).append(ln)
@@ -2012,11 +1959,6 @@ _COMPRESS_FEATURE_MAP = {
 _GENERIC_MIN_CHARS = 2000   # only compress reasonably large unmatched output
 _GENERIC_HEAD = 20          # lines kept from the top
 _GENERIC_TAIL = 20          # lines kept from the bottom
-_GENERIC_IMPORTANT = re.compile(
-    r"\b(error|errors|warn|warning|fail|failed|failure|exception|traceback|"
-    r"fatal|panic|denied|refused|timeout|timed out)\b",
-    re.IGNORECASE,
-)
 
 
 def _compress_generic(text):
@@ -2032,7 +1974,8 @@ def _compress_generic(text):
     head = lines[:_GENERIC_HEAD]
     tail = lines[len(lines) - _GENERIC_TAIL:]
     middle = lines[_GENERIC_HEAD:len(lines) - _GENERIC_TAIL]
-    important = [ln for ln in middle if _GENERIC_IMPORTANT.search(ln)]
+    gen_re = _get_re("_GENERIC_IMPORTANT")
+    important = [ln for ln in middle if gen_re.search(ln)]
     omitted = len(middle) - len(important)
     out = list(head)
     if omitted > 0:
@@ -2065,6 +2008,7 @@ def _unicode_safe_head(text, limit):
     cut = min(max(0, limit), len(text))
     if cut == len(text):
         return text
+    import unicodedata
     safe = 0
     for boundary in range(1, cut + 1):
         following = text[boundary]
@@ -2116,18 +2060,38 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
     if not raw_output or len(raw_output) < 100:
         return raw_output  # too small to bother
 
-    # Strip ANSI codes (always safe)
-    cleaned = _strip_ansi(raw_output)
-
-    # Preserve credentials, errors, and distinctive tokens before summarizing.
     pattern = _detect_pattern(command_str)
+    if pattern in ("git_log_basic", "git_diff", "find_raw"):
+        return raw_output
+    try:
+        from visibility_rule import protected, listing, group_listing
+        if protected(command_str, raw_output):
+            return raw_output
+        if pattern is None:
+            from command_filters import get_effective_filters
+            if get_effective_filters().is_user_excluded(command_str):
+                return raw_output
+        label = listing(command_str)
+        if label:
+            grouped = group_listing(raw_output, label)
+            return grouped if grouped and len(grouped) <= .90 * len(raw_output) else raw_output
+    except ImportError:
+        # The independent Devin capture adapter ships a smaller engine.
+        if pattern == "git_ls" or (pattern is None and command_str != "captured-output"):
+            return raw_output
+    except Exception:
+        return raw_output
+
+    cleaned = _strip_ansi(raw_output)
     _summarizer_pattern = pattern in ("git_log", "find")
     _is_search = pattern == "search_results"
     preserved_lines = _find_preserved_lines(cleaned, is_search=_is_search)
     if not _summarizer_pattern:
         preserved_lines = preserved_lines | _find_distinctive_lines(cleaned)
     from preserved_reinject import find_priority_lines, reinject
-    priority_lines = find_priority_lines(cleaned, _ERROR_STDERR_PATTERNS + _FOREIGN_ERROR_PATTERNS, is_search=_is_search)
+    low_cleaned = cleaned.lower()
+    active_err_pats = _matching_specs(_ERROR_STDERR_SPECS, "err", low_cleaned) + _matching_specs(_FOREIGN_ERROR_SPECS, "for", low_cleaned)
+    priority_lines = find_priority_lines(cleaned, active_err_pats, is_search=_is_search)  # also finds warnings
     preserved_lines = preserved_lines | priority_lines
     if pattern is None:
         # Output-based detection: stack traces can appear from any command.
@@ -2135,15 +2099,14 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
         if _looks_like_stack_trace(cleaned):
             pattern = "stack_trace"
     if pattern is None:
-        # U4: generic structural/log compression for unmatched large output.
-        # Small outputs pass through; large ones get deduped + head/tail with
-        # all error/warning lines kept. The shared 10% gate below still applies.
+        # Unknown commands may produce unique prose. The capture adapter
+        # already has verified, complete storage before calling this engine.
         if len(cleaned) < _GENERIC_MIN_CHARS:
-            return cleaned
-        try:
-            compressed = _compress_generic(cleaned)
-        except Exception:
-            return cleaned  # fail open
+            return raw_output
+        if command_str != "captured-output":
+            from visibility_rule import fold_runs
+            return fold_runs(raw_output) or raw_output
+        compressed = _compress_generic(cleaned)
     else:
         handler = _PATTERN_HANDLERS.get(pattern)
         try:
@@ -2173,10 +2136,15 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
     if original_tokens > 0 and (1.0 - compressed_tokens / original_tokens) < 0.10:
         return cleaned  # not worth the risk
 
+    _EXTRA_FEAT_CMDS = ("git", "gh", "terraform", "tofu", "mypy", "pnpm", "yarn", "pip", "uv", "brew", "kubectl", "npm")
     _gate_feat = (
         "bash_search_noise_fold"
         if (_is_search and "[Folded noisy matches:" in compressed)
-        else (_call_extra("feature_for_command", command_str, cleaned) or "bash_compress_pipeline")
+        else (
+            (_call_extra("feature_for_command", command_str, cleaned) or "bash_compress_pipeline")
+            if any(k in command_str for k in _EXTRA_FEAT_CMDS)
+            else "bash_compress_pipeline"
+        )
     )
     try:
         from visibility_rule import enforce_visibility_and_exact_hidden as _vis_guard
@@ -2206,32 +2174,95 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
     return compressed
 
 
+def _shell_status(code):
+    # subprocess reports a signal as -N. Shells expose it as 128 + N.
+    return 128 - code if code < 0 else code
+
+
+def __getattr__(name: str):
+    if name == "subprocess":
+        import subprocess as _sp
+        globals()["subprocess"] = _sp
+        return _sp
+    if name in (
+        "_TOKEN_PATTERNS", "_ERROR_STDERR_PATTERNS", "_FOREIGN_ERROR_PATTERNS",
+        "_ANSI_CSI_RE", "_ANSI_OSC8_RE", "_DISTINCTIVE_TOKEN_RE", "_BARE_NUMERIC_RE",
+        "_GIT_LOG_COMMIT_RE", "_GIT_LOG_HEADER_RE", "_GIT_LOG_TRAILER_RE",
+        "_GIT_LOG_ALL_HASHES_RE", "_GIT_LOG_OUT_HASH_RE", "_AMBIGUOUS_SEPARATORS_RE",
+        "_LINT_CODE_PATTERNS", "_STACK_TRACE_FRAME_RE", "_STACK_TRACE_FILE_RE",
+        "_STACK_TRACE_MARKERS", "_SEARCH_FILE_LINE_RE", "_GENERIC_IMPORTANT",
+    ):
+        return _get_re(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _run_original(command_args):
-    """Execute the command uncompressed and relay its output and exit code."""
+    """Inherit the caller's streams, byte encoding and deadline.
+
+    Both are named, because Windows hands over no unnamed stream with _NO_WINDOW.
+    One without a file number is captured and printed, never dropped.
+    """
+    import subprocess
+
+    def named(stream):
+        try:
+            stream.flush()
+            return stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            return subprocess.PIPE
+
     try:
-        result = subprocess.run(
-            command_args,
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            creationflags=_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired:
-        sys.exit(124)
+        result = subprocess.run(command_args, shell=False, stdout=named(sys.stdout),
+                                stderr=named(sys.stderr), creationflags=_NO_WINDOW)
     except OSError as exc:
         print(f"bash_compress.py: {exc}", file=sys.stderr)
         sys.exit(127)
-    sys.stdout.write(result.stdout or "")
-    sys.stdout.flush()
-    sys.stderr.write(result.stderr or "")
-    sys.stderr.flush()
-    sys.exit(result.returncode)
+    for stream, data in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):
+        if data and stream is not None:
+            if hasattr(stream, "buffer"):
+                stream.buffer.write(data)
+            else:
+                stream.write(data.decode("utf-8", "replace"))
+            stream.flush()
+    sys.exit(_shell_status(result.returncode))
 
 
-def main():
+def _book_saving(command_str, raw_output, compressed):
+    """Record savings to trends.db if compression was meaningful."""
+    orig_bytes = len(raw_output.encode("utf-8", errors="replace"))
+    comp_bytes = len(compressed.encode("utf-8", errors="replace"))
+    if comp_bytes < orig_bytes * 0.9:
+        _pattern = _detect_pattern(command_str)
+        _feature = _call_extra("feature_for_command", command_str, raw_output) or (
+            "bash_search_noise_fold" if (_pattern == "search_results" and "[Folded noisy matches:" in compressed)
+            else _COMPRESS_FEATURE_MAP.get(_pattern or "")
+        )
+        if _feature is None and _pattern is None:
+            _feature = "bash_generic"  # U4: unmatched-output coverage
+        if _feature:
+            from measure import _log_compression_event
+            # C-2: redact BEFORE truncating, so an inline secret (Bearer
+            # token, mysql -pPASSWORD) never reaches trends.db. No redactor,
+            # no row: storing the raw command would break the user's rules.
+            try:
+                from credential_patterns import redact_credentials as _redact
+                _safe_pattern = _redact(command_str)[:100]
+            except Exception:
+                _safe_pattern = None
+            if _safe_pattern is not None:
+                _log_compression_event(
+                    feature=_feature,
+                    original_text=raw_output[:_baseline_visible_chars(len(raw_output))],
+                    compressed_text=compressed,
+                    session_id=os.environ.get("CLAUDE_SESSION_ID", ""),
+                    command_pattern=_safe_pattern,
+                    quality_preserved=True,
+                    verified=True,
+                    tier="measured",
+                )
+
+
+def main(detach=False):
     """Run a command through compression wrapper."""
     if len(sys.argv) < 2:
         print("Usage: bash_compress.py <command...>", file=sys.stderr)
@@ -2240,18 +2271,8 @@ def main():
     command_args = sys.argv[1:]
     command_str = shlex.join(command_args)
 
-    # R13a: independently re-validate the argv before running anything, so a
-    # cached "always allow" on this wrapper's command prefix can never turn
-    # bash_compress.py into an unguarded command runner. Exact same whitelist +
-    # dangerous-character gate the Antigravity / Copilot / Claude bridges apply
-    # before rewriting. A direct `bash_compress.py <anything-not-whitelisted>`
-    # (or a hostile `rm -rf /`, `curl | sh`, etc.) is refused and spawns
-    # nothing.
-    #
-    # The gate module is dependency-free, but if it cannot be imported (stale
-    # or partial payload copy) the wrapper must fail OPEN: the command runs
-    # uncompressed exactly as the user typed it. Refusing here would silently
-    # drop whitelisted commands on every platform that shares this wrapper.
+    # R13a: re-validate argv before running so a cached allow can never bypass
+    # the whitelist/dangerous-char gate; partial payloads still run raw.
     try:
         import bash_whitelist as _self_check
     except Exception:
@@ -2264,140 +2285,53 @@ def main():
         sys.exit(1)
 
     try:
-        result = subprocess.run(
-            command_args,
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            creationflags=_NO_WINDOW,
-        )
-        stdout = result.stdout or ""
-        stderr = result.stderr or ""
-        raw_output = stdout + stderr
+        from visibility_rule import archived_preview, protected, streams_output
+    except ImportError:
+        _run_original(command_args)
+    if streams_output(command_args) or protected(command_str, ""):
+        _run_original(command_args)
 
-        # Memory safety: commands like `find /`, `tree /`, or `journalctl`
-        # under a large time window can emit hundreds of MB through
-        # capture_output. Compression would duplicate that payload multiple
-        # times across regex scans and rebuilt strings, so above 5MB we
-        # emit raw and skip the compression path entirely.
-        MAX_COMPRESS_BYTES = 5 * 1024 * 1024
-        if len(raw_output.encode("utf-8", errors="replace")) > MAX_COMPRESS_BYTES:
-            sys.stdout.write(raw_output)
-            sys.stdout.flush()
-            sys.exit(result.returncode)
+    try:
+        import subprocess
+        result = subprocess.run(command_args, shell=False, capture_output=True, creationflags=_NO_WINDOW)
+        stdout = result.stdout or b""
+        stderr = result.stderr or b""
+        if stderr:
+            if isinstance(stderr, bytes):
+                sys.stderr.buffer.write(stderr)
+            else:
+                sys.stderr.write(stderr)
+            sys.stderr.flush()
 
-        compressed = compress(
-            command_str,
-            raw_output,
-            returncode=result.returncode,
-            stderr=stderr,
-        )
-
-        # Progressive disclosure: archive the raw original BEFORE emitting a
-        # compressed preview so the model can retrieve it via `expand <key>`.
-        # Rule (d): if archive write fails or entry was pruned, return original.
-        _archive_key = None
-        if compressed != raw_output:
+        # Preserve bytes on failure, binary output and exact reads. Avoid
+        # universal newline conversion even for a successful UTF-8 command.
+        compressed = stdout
+        if not result.returncode and not stderr and 100 <= len(stdout) <= 5 * 1024 * 1024:
             try:
-                from archive_result import archive_entry_exists, archive_original, build_archive_pointer
-                _session_id = os.environ.get("CLAUDE_SESSION_ID", "")
-                _archive_key = hashlib.sha256(
-                    f"{_session_id}|{command_str}|{raw_output}".encode("utf-8", errors="replace")
-                ).hexdigest()[:16]
-                if archive_original(raw_output, _session_id, _archive_key, "Bash") is not None and archive_entry_exists(_session_id, _archive_key):
-                    compressed = build_archive_pointer(compressed, len(raw_output), _archive_key)
-                else:
-                    _archive_key = None
+                raw_output = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
+                preview = compress(command_str, raw_output, returncode=result.returncode)
+                if preview != raw_output:
+                    compressed = archived_preview(
+                        command_str, raw_output, preview,
+                        feature="bash_compress_pipeline", exit_code=result.returncode,
+                    ) or stdout
             except Exception:
-                _archive_key = None
-        if _archive_key is None and compressed != raw_output:
-            compressed = raw_output
-        if compressed != raw_output:
-            try:
-                from emit_safety_gate import gate_or_raw as _safety_gate
-            except ImportError:
-                _safety_gate = None
-            if _safety_gate is not None:
-                try:
-                    compressed = _safety_gate(
-                        raw_output, compressed, feature="bash_compress_pipeline",
-                        tool_name="Bash", command=command_str, exit_code=result.returncode,
-                        require_expand=True,
-                    )
-                except Exception:
-                    compressed = raw_output
-
-        # Record savings to trends.db if compression was meaningful
-        try:
-            orig_bytes = len(raw_output.encode("utf-8", errors="replace"))
-            comp_bytes = len(compressed.encode("utf-8", errors="replace"))
-            if comp_bytes < orig_bytes * 0.9:
-                _pattern = _detect_pattern(command_str)
-                _feature = _call_extra("feature_for_command", command_str, raw_output) or (
-                    "bash_search_noise_fold" if (_pattern == "search_results" and "[Folded noisy matches:" in compressed)
-                    else _COMPRESS_FEATURE_MAP.get(_pattern or "")
-                )
-                if _feature is None and _pattern is None:
-                    _feature = "bash_generic"  # U4: unmatched-output coverage
-                if _feature:
-                    from measure import _log_compression_event
-                    # C-2: command_pattern is persisted to trends.db's
-                    # compression_events table. Redact BEFORE truncating so an
-                    # inline secret (Bearer token, mysql -pPASSWORD,
-                    # PGPASSWORD=... psql) never reaches disk in cleartext.
-                    # Mirrors the fix in bash_compress_hook._log_event. When the
-                    # redactor is unavailable or refuses (a broken custom
-                    # pattern file fails closed), skip the event entirely —
-                    # persisting the raw command would store what the configured
-                    # rules exist to keep off disk.
-                    try:
-                        from credential_patterns import redact_credentials as _redact
-                        _safe_pattern = _redact(command_str)[:100]
-                    except Exception:
-                        _safe_pattern = None
-                    if _safe_pattern is not None:
-                        _log_compression_event(
-                            feature=_feature,
-                            original_text=raw_output,
-                            compressed_text=compressed,
-                            session_id=os.environ.get("CLAUDE_SESSION_ID", ""),
-                            command_pattern=_safe_pattern,
-                            quality_preserved=True,
-                            verified=True,
-                            tier="measured",
-                        )
-        except Exception:
-            pass
-
-        # UNIT C guard: the final gate on what the model sees. If our
-        # preview + archive pointer would exceed what Claude Code itself
-        # would show for this output (full raw below ~30KB, ~2.2KB stub
-        # above it), shrink it so Token Optimizer never loses to baseline.
-        # Fail-open: a guard failure must never break the pipeline.
-        try:
-            compressed = _enforce_baseline_invariant(compressed, raw_output, _archive_key)
-        except Exception:
-            pass
+                compressed = stdout
+        if isinstance(compressed, bytes):
+            sys.stdout.buffer.write(compressed)
+            sys.stdout.flush()
+            sys.exit(_shell_status(result.returncode))
+        raw_output = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
 
         # Buffer completely, then write
         sys.stdout.write(compressed)
         sys.stdout.flush()
-        sys.exit(result.returncode)
-
-    except subprocess.TimeoutExpired as e:
-        # NEVER compress partial output on timeout
-        partial = ""
-        if e.stdout:
-            partial += e.stdout if isinstance(e.stdout, str) else e.stdout.decode("utf-8", errors="replace")
-        if e.stderr:
-            partial += e.stderr if isinstance(e.stderr, str) else e.stderr.decode("utf-8", errors="replace")
-        sys.stdout.write(partial)
-        sys.stdout.write("\n[TIMEOUT after 60s - output may be incomplete]\n")
-        sys.stdout.flush()
-        sys.exit(124)
+        try:
+            from wrapper_booking import book
+            book(lambda: _book_saving(command_str, raw_output, compressed), detach=detach)
+        except Exception:
+            pass  # a lost row never costs the user the output
+        sys.exit(_shell_status(result.returncode))
 
     except Exception as e:
         # Fail open: emit the error so Claude sees it instead of empty output
@@ -2406,4 +2340,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(detach=True)

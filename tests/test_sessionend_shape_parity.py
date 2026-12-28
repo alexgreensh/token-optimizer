@@ -304,7 +304,8 @@ def _all_shipped_hook_jsons() -> list[Path]:
     out: list[Path] = []
     for pattern in _GLOB_HOOK_PATTERNS:
         for p in REPO.glob(pattern):
-            if ".git" in p.parts:
+            rel_parts = p.relative_to(REPO).parts
+            if ".git" in rel_parts or any(part.startswith(".scratch") for part in rel_parts):
                 continue
             if p in seen:
                 continue

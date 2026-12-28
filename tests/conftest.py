@@ -74,6 +74,10 @@ if os.environ.get("TO_TEST_KEEP_HOST_ENV", "") not in ("1", "true", "yes"):
 if os.environ.get("TO_TEST_RUNTIME"):
     os.environ["TOKEN_OPTIMIZER_RUNTIME"] = os.environ["TO_TEST_RUNTIME"]
 
+# Tests that fire the manifest take the ordinary path, so none leaves a warm
+# worker behind. TOKEN_OPTIMIZER_HOOK_WORKER=1 runs the suite through the worker.
+os.environ.setdefault("TOKEN_OPTIMIZER_HOOK_WORKER", "0")
+
 # Real-home protection (see tests/_home_guard.py). This MUST run at conftest
 # import, before any test module imports a product script that caches
 # HOME-derived paths at import time.
@@ -369,13 +373,22 @@ def _scrub_user_session_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture
+def unasked_hints(monkeypatch):
+    """Turn on the hints about earlier sessions that nobody asked for (off by default)."""
+    monkeypatch.setenv("TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS", "1")
+
+
 def _clear_runtime_cache():
     """detect_runtime() is cached for the life of the process. Restoring the env
     vars is not enough: a test that forced "codex" leaves the cached answer
-    behind, and every later test in that process runs as Codex."""
-    mod = sys.modules.get("runtime_env")
-    if mod is not None and hasattr(getattr(mod, "detect_runtime", None), "cache_clear"):
-        mod.detect_runtime.cache_clear()
+    behind, and every later test in that process runs as Codex. A test that
+    re-imports runtime_env leaves measure with the older copy and its own answer,
+    so both are cleared."""
+    for name in ("runtime_env", "measure"):
+        detect = getattr(sys.modules.get(name), "detect_runtime", None)
+        if hasattr(detect, "cache_clear"):
+            detect.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -423,6 +436,18 @@ def _cwd_outside_real_home(monkeypatch):
         workdir = sandbox / "cwd" / "project" / "work"
         workdir.mkdir(parents=True, exist_ok=True)
         monkeypatch.chdir(workdir)
+
+
+@pytest.fixture()
+def aged_by_mtime(monkeypatch):
+    """Let os.utime() age a synthetic file.
+
+    The product dates a file by its inode change time too, which no program can
+    set, so a file made by a test is always "new". Only tests about something
+    other than age use this; tests/test_instruction_reach.py uses real dates.
+    """
+    from _measure import instruction_reach
+    monkeypatch.setattr(instruction_reach, "changed_at", lambda st: st.st_mtime)
 
 
 @pytest.fixture(autouse=True)
@@ -594,6 +619,35 @@ def pinned_sys_executable(pinned_real_python, monkeypatch) -> Path:
     """sys.executable IS the pinned interpreter for this test (restored after)."""
     monkeypatch.setattr(sys, "executable", str(pinned_real_python))
     return pinned_real_python
+
+
+@pytest.fixture()
+def installer_python(request, monkeypatch):
+    """Installers that bake in a Python get one they accept.
+
+    Where the running Python is already accepted, nothing changes. GitHub's is
+    not (its folder is writable by everyone), so there they get the pinned one."""
+    scripts = str(REPO / "skills" / "token-optimizer" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from py_trust import py_path_is_trusted
+    if not py_path_is_trusted(sys.executable):
+        monkeypatch.setenv("TOKEN_OPTIMIZER_PYTHON", str(request.getfixturevalue("pinned_real_python")))
+
+
+@pytest.fixture()
+def direct_route_path() -> str:
+    """PATH as on a normal machine: its first python3 is one the hook commands
+    start directly. GitHub puts its own Python first, which they hand to
+    python-launcher.sh on purpose, so a test of the direct route names the folder."""
+    known = ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin")
+    path = os.environ["PATH"]
+    folders = [d for d in path.split(os.pathsep) if d in known] + list(known)
+    for folder in folders:
+        python = Path(folder) / "python3"
+        if python.is_file() and os.access(python, os.X_OK) and python.stat().st_size:
+            return f"{folder}{os.pathsep}{path}"
+    pytest.fail(f"no python3 in any of {known}")
 
 
 _DEVIN_TEST_FILES = {

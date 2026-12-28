@@ -42,7 +42,6 @@ import hashlib
 import json
 import os
 import stat
-import tempfile
 import time
 from pathlib import Path
 
@@ -271,6 +270,7 @@ def load_ledger(path):
 def _write_atomic(path, data):
     tmp = None
     try:
+        import tempfile
         fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".hook_provenance-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(data, handle, sort_keys=True, indent=1)
@@ -456,6 +456,7 @@ def _queue(path, section, key, entries):
         name = hashlib.sha256(json.dumps([section, key, sorted(entries)]).encode("utf-8")).hexdigest()
         qdir = _pending_dir(path)
         qdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        import tempfile
         fd, tmp = tempfile.mkstemp(dir=str(qdir.parent), prefix=".hook_provenance-q-", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump({"section": section, "key": key, "entries": entries}, handle)

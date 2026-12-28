@@ -69,11 +69,9 @@ adapters grow feature-by-feature on top of it.
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import os
 import re
-import shlex
 import sys
 import time
 from pathlib import Path
@@ -87,6 +85,7 @@ def shell_path(path) -> str:
     try:
         from refetch_fingerprint import shell_path as _shell_path
     except ImportError:  # sibling module missing: the POSIX rules are still right
+        import shlex
         return shlex.quote(str(path))
     return _shell_path(str(path))
 
@@ -173,19 +172,12 @@ _RUNTIME_CURSOR = "cursor"
 _RUNTIME_ANTIGRAVITY = "antigravity"
 _RUNTIME_GROK = "grok"
 _RUNTIME_DEVIN = "devin"
-_VALID_RUNTIMES = frozenset(
-    {
-        _RUNTIME_CLAUDE,
-        _RUNTIME_CODEX,
-        _RUNTIME_HERMES,
-        _RUNTIME_OPENCODE,
-        _RUNTIME_COPILOT,
-        _RUNTIME_CURSOR,
-        _RUNTIME_ANTIGRAVITY,
-        _RUNTIME_GROK,
-        _RUNTIME_DEVIN,
-    }
+# Unpinned expand and preview verification must search the same homes in order.
+ARCHIVE_FALLBACK_RUNTIMES = (
+    _RUNTIME_CLAUDE, _RUNTIME_CODEX, _RUNTIME_HERMES, _RUNTIME_COPILOT, _RUNTIME_CURSOR,
+    _RUNTIME_OPENCODE, _RUNTIME_ANTIGRAVITY, _RUNTIME_GROK, _RUNTIME_DEVIN,
 )
+_VALID_RUNTIMES = frozenset(ARCHIVE_FALLBACK_RUNTIMES)
 # Unrecognised TOKEN_OPTIMIZER_RUNTIME values already reported by this process.
 _WARNED_BAD_OVERRIDES: set = set()
 
@@ -803,10 +795,7 @@ _PROC_SCAN_SNAPSHOT: dict | None = None
 def _load_proc_snapshot() -> dict:
     """One process-table snapshot per process, shared by all ancestor scanners.
 
-    Returns a dict with keys: disabled (bool), parents {pid: ppid},
-    comms {pid: comm}, cmdlines {pid: args}. On any ps failure the tables are
-    empty, which makes every scanner walk find nothing — the same result the
-    previous per-scanner error handling produced.
+    A hook only needs its ancestors. Other callers use the full process table.
     """
     global _PROC_SCAN_SNAPSHOT
     if _PROC_SCAN_SNAPSHOT is not None:
@@ -820,6 +809,13 @@ def _load_proc_snapshot() -> dict:
         "comms": {},
         "cmdlines": {},
     }
+    if not disabled and os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+        try:
+            from process_identity import ancestor_snapshot
+            _PROC_SCAN_SNAPSHOT = ancestor_snapshot(os.getpid())
+            return _PROC_SCAN_SNAPSHOT
+        except (ImportError, OSError, ValueError, IndexError):
+            pass
     if not disabled:
         try:
             import subprocess
@@ -903,6 +899,7 @@ def _ancestor_cache_key() -> str:
     raw = "\n".join(
         f"{name}={os.environ.get(name, '')}" for name in _ANCESTOR_CACHE_ENV_VARS
     )
+    import hashlib
     start = _parent_starttime()
     return f"{os.getppid()}:{start}:{hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()}"
 
@@ -937,30 +934,30 @@ def _ancestor_negative_cached() -> bool:
     return _ancestor_cache_key() in _load_ancestor_entries()
 
 
-def _store_ancestor_negative() -> None:
-    """Persist a negative opencode-ancestor scan result. Best-effort, atomic.
+_ANCESTOR_WRITE_LOCK = None
 
-    Keeps every other session's fresh entry, so parallel host sessions (one
-    parent pid each) no longer evict each other and re-pay the ps scan. A
-    concurrent writer can drop an entry (last replace wins); that only costs
-    one extra scan, never a wrong answer.
-    """
+
+def _store_ancestor_negative() -> None:
+    """Persist a negative opencode-ancestor scan result. Thread-safe, atomic."""
+    global _ANCESTOR_WRITE_LOCK
+    if _ANCESTOR_WRITE_LOCK is None:
+        import threading
+        _ANCESTOR_WRITE_LOCK = threading.Lock()
     tmp = None
     try:
         path = _ancestor_cache_path()
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        entries = _load_ancestor_entries()
-        entries[_ancestor_cache_key()] = time.time()
-        newest = sorted(entries.items(), key=lambda kv: kv[1])[-_ANCESTOR_CACHE_MAX_ENTRIES:]
-        payload = json.dumps({
-            "version": _ANCESTOR_CACHE_VERSION,
-            "entries": dict(newest),
-        })
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        with _ANCESTOR_WRITE_LOCK:
+            entries = _load_ancestor_entries()
+            entries[_ancestor_cache_key()] = time.time()
+            newest = sorted(entries.items(), key=lambda kv: kv[1])[-_ANCESTOR_CACHE_MAX_ENTRIES:]
+            payload = json.dumps({"version": _ANCESTOR_CACHE_VERSION, "entries": dict(newest)})
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(8).hex()}.tmp")
+            fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp, path)
+            tmp = None
     except (OSError, ValueError):
         if tmp is not None:
             try:
@@ -970,18 +967,7 @@ def _store_ancestor_negative() -> None:
 
 
 def _ancestor_in_process_tree(basenames: frozenset) -> bool:
-    """Best-effort: is one of ``basenames`` an ancestor of this process?
-
-    Used only as a fallback signal when a host CLI runs this skill without
-    exporting an identifying env var. Reads the shared one-shot process
-    snapshot (``_load_proc_snapshot``) instead of spawning its own ``ps``:
-    a process's ancestor chain is fixed for its lifetime, so one snapshot
-    per process is exact for every scanner, and the OpenCode and Copilot
-    scans no longer pay two separate spawns (hot-path latency).
-
-    Never raises and never blocks for long: disabled on Windows, behind a
-    short timeout, and skippable via TOKEN_OPTIMIZER_NO_PROC_SCAN.
-    """
+    """Check executable basenames in the shared ancestor snapshot."""
     snapshot = _load_proc_snapshot()
     if snapshot["disabled"]:
         return False
@@ -1107,24 +1093,8 @@ def _is_opencode_command(args: str) -> bool:
 
 
 def _opencode_in_process_tree() -> bool:
-    """Best-effort: is OpenCode an ancestor of this process?
-
-    Scans the parent chain using full command lines so that OpenCode launched
-    through ``node``/``bun`` is recognized, not only a bare ``opencode`` binary.
-    Reads the shared one-shot process snapshot (one ``ps`` per
-    process, shared with the Copilot scanner). A fresh NEGATIVE result is
-    persisted to a short-TTL disk cache keyed by parent pid + parent start
-    time (Linux /proc only) + signal-env signature, so subsequent hook
-    processes in the same session skip the scan entirely; only the negative
-    result is cached, so a stale entry can never flip a Claude/Codex session
-    into another runtime. On Linux the start-time binding also prevents PID
-    reuse from flipping an OpenCode session into claude: a reused PID has a
-    different incarnation and produces a different key. On non-Linux the
-    start time is unavailable cheaply; a stale entry can flip an OpenCode
-    session into claude for at most one TTL window (worst case: the pre-fix
-    claude-tier fallback). Same safety envelope as
-    ``_ancestor_in_process_tree``: disabled on Windows, behind a short timeout,
-    skippable via TOKEN_OPTIMIZER_NO_PROC_SCAN, and never raises.
+    """Inspect launcher arguments too. Only negative results enter the short
+    parent-identity cache, so no cached match can redirect a session.
     """
     if _ancestor_negative_cached():
         return False
@@ -1263,9 +1233,7 @@ def _antigravity_signal() -> bool:
 
 
 def _codex_plugin_env_signal() -> bool:
-    """True when CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA point inside Codex's
-    plugins dir (``<codex home>/plugins/``): a hook Codex loaded from the
-    plugin's hooks.json. Never raises."""
+    """Recognize plugin paths supplied by Codex even without CODEX_HOME."""
     try:
         base = (codex_home() / "plugins").resolve(strict=False)
         for var in _CLAUDE_PLUGIN_ENVS:
@@ -1322,19 +1290,7 @@ def detect_runtime() -> str:
            implies Antigravity (weak tier, below CLAUDECODE)
       12. Default to Claude Code for backward compatibility
 
-    Why step 2 is ahead of the Claude env check (KTD-3): on a host
-    with BOTH Claude Code and OpenCode installed, a stray CLAUDE_PLUGIN_* env var
-    would otherwise resolve a genuine OpenCode session to Claude and let the
-    skill scan/mutate ~/.claude. An opencode ancestor process is ground truth
-    for what's actually running, so it wins. It cannot steal a genuine Claude,
-    Codex, or Hermes session: those have no opencode ancestor, so the scan
-    returns False and resolution falls through unchanged. The OPENCODE_* env
-    signal (step 4) sits AFTER the Claude env check so an exported OPENCODE_*
-    var alone never overrides a real Claude session, but BEFORE Codex/Hermes
-    so a leftover CODEX_HOME/HERMES_HOME can't shadow a genuine OpenCode
-    session. The config-dir signal (step 7) is the weakest tier — it only
-    fires when no Claude/Codex/Hermes/Copilot env is set and no real Claude
-    Code home (settings.json or projects/) exists.
+    Process identity outranks inherited plugin hints on a multi-runtime host.
     """
     override = os.environ.get(_RUNTIME_OVERRIDE, "").strip().lower()
     if override in _VALID_RUNTIMES:
@@ -1925,3 +1881,7 @@ def runtime_name_for_humans() -> str:
         if host == REMOTE_HOST_CLOUD:
             return "Claude Code (cloud)"
     return "Claude Code"
+
+
+if __name__ == "__main__":
+    print(detect_runtime())

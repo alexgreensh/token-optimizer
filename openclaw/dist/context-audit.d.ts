@@ -53,6 +53,14 @@ export interface ContextAudit {
  * prefixed with "skill:" or "Skill:" depending on the OpenClaw version.
  * We normalize by stripping known prefixes and lowercasing before matching.
  */
+export interface SkillUsageCoverage {
+    usageMap: Map<string, number>;
+    hasSufficientHistory: boolean;
+    hasOpaqueGenericSkillTool: boolean;
+    observedSpanDays: number;
+}
+export declare function extractSkillTokensFromToolBlock(block: Record<string, unknown>): string[];
+export declare function getSkillUsageCoverage(sessions: AgentRun[], windowDays?: number): SkillUsageCoverage;
 export declare function getSkillUsageHistory(sessions: AgentRun[]): Map<string, number>;
 export declare function auditContext(openclawDir: string): ContextAudit;
 //# sourceMappingURL=context-audit.d.ts.map

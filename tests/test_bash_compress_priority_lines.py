@@ -72,7 +72,10 @@ CASES = [
 def test_lone_error_or_warning_line_survives(command, raw):
     target = next(ln for ln in raw.splitlines() if "warning" in ln.lower() or ln.startswith("error:"))
     out = bash_compress.compress(command, raw)
-    assert len(out) < len(raw) * 0.9, "the case must actually compress"
+    if command == "git diff":
+        assert out == raw, "review diffs must preserve every byte"
+    else:
+        assert len(out) < len(raw) * 0.9, "the case must actually compress"
     assert target in out.splitlines()
 
 

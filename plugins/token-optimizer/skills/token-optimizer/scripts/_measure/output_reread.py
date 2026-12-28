@@ -146,6 +146,8 @@ def walk_requests(path):
 
 def cached_walk(path, cache_dir):
     """Reuse a transcript walk only while its file identity is unchanged."""
+    from . import report_work
+    report_work.checkpoint()
     facade = _compat.facade()
     path, cache_dir = Path(path), Path(cache_dir)
     try:

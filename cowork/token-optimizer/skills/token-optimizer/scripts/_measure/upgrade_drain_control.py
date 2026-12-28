@@ -3,12 +3,15 @@ import os
 import itertools
 import re
 import sqlite3
-import tempfile
 import time
 from contextlib import contextmanager
 
-from hook_provenance import _exclusive
 from .lease_candidate_cleanup import owner_is_gone
+
+
+def _exclusive(path, timeout):
+    from hook_provenance import _exclusive as acquire
+    return acquire(path, timeout=timeout)
 
 
 def _marker(facade):
@@ -16,6 +19,7 @@ def _marker(facade):
 
 
 def _write_marker(marker, pid, exclusive=False):
+    import tempfile
     fd, name = tempfile.mkstemp(prefix="." + marker.name + "." + str(os.getpid()) + ".", dir=str(marker.parent))
     try:
         with os.fdopen(fd, "w") as handle:
@@ -191,12 +195,19 @@ class SessionLogConnection(sqlite3.Connection):
         return super().executemany(sql, parameters)
 
 
+class CollectionConnection(SessionLogConnection):
+    """Defer busy history writes to the next collection pass."""
+
+
 def session_write(conn, sql, parameters, budget_seconds=0.3, many=False):
     """Retry a session-row mutation briefly; None leaves it for the next pass."""
     raw = _RawConnection(conn) if isinstance(conn, SessionLogConnection) else conn
-    previous = raw.execute("PRAGMA busy_timeout").fetchone()[0]
-    deadline = time.monotonic() + budget_seconds
-    raw.execute("PRAGMA busy_timeout=50")
+    # Respect a collector's zero timeout through schema work and row writes.
+    nonblocking = isinstance(conn, CollectionConnection)
+    if not nonblocking:
+        previous = raw.execute("PRAGMA busy_timeout").fetchone()[0]
+        deadline = time.monotonic() + budget_seconds
+        raw.execute("PRAGMA busy_timeout=50")
     source = iter(parameters) if many else None
     try:
         for attempt in range(6):
@@ -218,13 +229,16 @@ def session_write(conn, sql, parameters, budget_seconds=0.3, many=False):
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
                     raise
+                if nonblocking:
+                    return None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
                 time.sleep(min(remaining, 0.01 * (2 ** attempt)))
         return None
     finally:
-        raw.execute("PRAGMA busy_timeout=" + str(int(previous)))
+        if not nonblocking:
+            raw.execute("PRAGMA busy_timeout=" + str(int(previous)))
 
 
 STAMP_ROWS_PER_PASS = 500
@@ -352,9 +366,9 @@ def counted_backfill_all(facade, conn, quiet):
                   "marker_rows_written": marker_total["rows_written"],
                   "marker_backfill_done": marker_total["done"],
                   "rows_removed_no_transcript": facade._purge_counted_without_transcripts(conn)})
-    from . import counted_foreign
+    from . import counted_foreign, counted_markers
     stored = facade._counted_stored_rows(conn)
-    foreign = counted_foreign.foreign_rows(facade, stored)
+    left_out = counted_foreign.foreign_rows(facade, stored) | counted_markers.unproven_rows(facade, stored)
     stats["pricing_coverage"] = facade._counted_rollup_rows(
-        [row for key, row in stored.items() if key not in foreign], conn)
+        [row for key, row in stored.items() if key not in left_out], conn)
     return stats

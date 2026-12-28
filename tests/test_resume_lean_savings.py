@@ -332,3 +332,14 @@ def test_resume_event_records_receiving_session(m, tmp_path, monkeypatch):
     m._log_resume_lean_savings(SID, 'context', receiver_session_id=receiver)
     row, = _rows(dbp)
     assert 'receiver=' + receiver in row[4]
+
+
+@pytest.mark.parametrize("age_minutes", [20, 180])
+def test_the_row_logged_today_is_understood_by_what_prices_it(m, tmp_path, monkeypatch, age_minutes):
+    dbp = _db(m, tmp_path, monkeypatch)
+    _transcript(m, tmp_path, monkeypatch, ctx=500_000, age_minutes=age_minutes)
+    m._log_resume_lean_savings(SID, "context")
+    detail = _rows(dbp)[0][4]
+    from _measure import counted_pricing_v5, lean_resume_receivers
+    assert counted_pricing_v5.resume_rate_key(detail) == ("cache_read" if age_minutes < 60 else "cache_write_1h")
+    assert not lean_resume_receivers.is_older(detail)

@@ -31,7 +31,8 @@ def ledger(tmp_path, monkeypatch):
 def add(conn, key, day, first, repeat=0, *, version=None, session=None):
     detail = dict.fromkeys(measure._COUNTED_COVERAGE_KEYS, 0)
     detail.update(version=version or measure._COUNTED_PRICING_VERSION,
-                  priced_oneshot_events=1, priced_reread_turns=int(bool(repeat)))
+                  priced_oneshot_events=1, priced_reread_turns=int(bool(repeat)),
+                  magnitude_basis="result_pointer")
     with conn:
         conn.execute(
             "INSERT INTO counted_reread(event_key, source, session_uuid, event_ts, event_month, "
@@ -83,7 +84,7 @@ def test_lower_day_is_held_then_recounted(ledger):
     h = headline.build(measure, ledger)
     assert h["usd"] == 109 and not h["rechecking"]
     assert h["last_correction"]["delta_usd"] == -31
-    assert h["display"]["short"] == "Saved $109 since Mar 2026 (corrected -$31)"
+    assert h["display"]["short"] == "Saved $109 since Mar 2026"  # the reason is in the long form and in the page's fold
     assert ledger.execute("SELECT reason_code, from_usd, to_usd FROM counted_corrections").fetchall() == [
         ("recount", 140, 109)]
 
@@ -259,6 +260,27 @@ def test_all_in_keeps_verified_lean_saving_after_transcript_cleanup(ledger, monk
     assert ledger.execute("SELECT reason_code FROM overall_corrections").fetchall() == [("net_debit",)]
 
 
+def test_the_first_full_cost_count_lowers_the_balance_once(ledger):
+    now = datetime.now(timezone.utc)
+    install = (now - timedelta(days=90)).date().isoformat()
+
+    def close(usd, days=0, **state):
+        closes.refresh(measure, ledger, now + timedelta(days=days), since_install={
+            "install_date": install, "all_in": dict(state, total_usd=usd)})
+        return closes.total_overall(ledger)
+    close(74.55)  # closed by 5.13.88, which never charged this cost
+    half = close(35.98, remeasuring=True, costs_pending=True)
+    assert (half["usd"], half["held_days"], half["last_correction"]) == (74.55, 1, None)
+    full = close(24.99, costs_counted=True)
+    assert (full["usd"], full["held_days"]) == (24.99, 0)
+    assert full["last_correction"]["reason"] == "Token Optimizer's own cost is now counted in every session."
+    # From here the normal rule: a later unexplained drop waits a week, also after a new half count.
+    assert close(24.0, 1, remeasuring=True, costs_pending=True)["usd"] == 24.99
+    later = close(20.0, 2, costs_counted=True)
+    assert (later["usd"], later["held_days"]) == (24.99, 1)
+    assert close(20.0, 8, costs_counted=True)["usd"] == 20.0
+
+
 def test_net_debit_does_not_release_an_unexplained_decrease(ledger):
     now = datetime.now(timezone.utc)
     install = (now - timedelta(days=90)).date().isoformat()
@@ -357,7 +379,7 @@ def test_counted_command_is_read_only_and_lists_recent_corrections(ledger, capsy
         "$34 counted since Mar 24, 2026. Verified the original request.",
         "Estimated on top (can move): $10.00",
         "Last 30 days (moves as days roll off): $26.00",
-        f"{datetime.now(timezone.utc).date()}  -$6.00  Verified the original request.",
+        f"{datetime.now(timezone.utc).date()}  $6.00 lower  Verified the original request.",
     ]
     assert headline.main(measure, ["--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -423,7 +445,7 @@ def test_failed_correction_rolls_back_the_whole_refresh(ledger):
     assert ledger.execute("SELECT COUNT(*) FROM counted_corrections").fetchone() == (0,)
 
 
-def test_stored_lifetime_total_leads_and_correction_is_visible():
+def test_stored_lifetime_total_leads_and_its_correction_is_in_the_fold():
     from test_savings_story_render import _visible, hero, render_savings, routed
 
     s = routed()
@@ -440,8 +462,9 @@ def test_stored_lifetime_total_leads_and_correction_is_visible():
     h = hero(html)
     vis = _visible(h)
     assert vis.index('$3,812') < vis.index('$145')
-    assert 'Last 30 days (moves as days roll off)' in vis
-    assert 'A recount adjusted the earlier savings total (Nov 19, -$22.00).' in vis
+    assert 'saved in the last 30 days' in vis and 'It moves as days roll off.' in html
+    note = 'A recount adjusted the earlier savings total (Nov 19, $22.00 lower).'
+    assert note not in vis and h.split('<details')[1].count(note) == 1
     assert '$3,834' not in html and 'Counted since' not in vis and '$310.00' not in vis
     assert 'Counted since Nov 1, 2025 $310.00' in h.split('<details')[1]
     assert 'Could save (not saved yet)' in html

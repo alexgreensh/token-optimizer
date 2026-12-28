@@ -189,7 +189,7 @@ def unmatched_markers(conn, session_uuid, scan, estimate_tokens, tokens_from_cha
     """Skip markers with a plausible native row, keeping ambiguous cases conservative."""
     ce = conn.execute("SELECT timestamp, original_tokens, command_pattern FROM compression_events WHERE "
                       "(session_uuid=? OR session_id=?) AND (origin IS NULL OR origin!=?) "
-                      "AND (feature LIKE 'bash_%' OR feature LIKE 'cmd_%' OR feature IN ('build_output_compress','crossturn_dedup','pipe_compress','large_output_policy'))", (session_uuid, session_uuid, ORIGIN)).fetchall()
+                      "AND (feature LIKE 'bash_%' OR feature LIKE 'cmd_%' OR feature IN ('build_output_compress','crossturn_dedup','pipe_compress','large_output_policy','carry_file_read_shrink','carry_search_shrink','carry_dup_block_shrink','carry_log_noise_shrink','carry_shell_noise_shrink'))", (session_uuid, session_uuid, ORIGIN)).fetchall()
     se = conn.execute("SELECT timestamp, tokens_saved, detail FROM savings_events WHERE "
                       "(session_uuid=? OR session_id=?) AND (origin IS NULL OR origin!=?) "
                       "AND event_type='tool_archive'", (session_uuid, session_uuid, ORIGIN)).fetchall()
@@ -301,7 +301,7 @@ def _cursor(conn):
     return value
 
 
-from . import fixture_context, transcript_stream
+from . import fixture_context, transcript_stream, report_work
 
 
 def candidate_sessions(conn, since_date, is_fixture):
@@ -328,7 +328,7 @@ def run(conn, m, since_date, max_files=None, deadline_seconds=None, report=None)
              "mixed_sessions": 0, "rows_written": 0, "sized_markers": 0, "unsized_markers": 0,
              "no_transcript": 0, "pending": 0}
     try:
-        from token_estimate import estimate_tokens, estimate_tokens_from_bytes
+        from token_estimate import estimate_host_billed_tokens as estimate_tokens, estimate_tokens_from_bytes
         ensure_schema(conn)
         tier = m.PRICING_TIERS.get(m._load_pricing_tier(), m.PRICING_TIERS["anthropic"])
 
@@ -341,6 +341,7 @@ def run(conn, m, since_date, max_files=None, deadline_seconds=None, report=None)
         local = local_event_sessions(conn)
         started = time.monotonic()
         for uuid, logged_path in candidate_sessions(conn, since_date, m._is_fixture_session_id).items():
+            report_work.checkpoint()
             stats["sessions_considered"] += 1
             path = Path(logged_path) if logged_path else None
             if path is None or not path.is_file():
@@ -376,7 +377,8 @@ def run(conn, m, since_date, max_files=None, deadline_seconds=None, report=None)
                 written = write_rows(conn, ce_rows, se_rows)
                 stats["rows_written"] += written
                 entry.update(rows=len(ce_rows) + len(se_rows), written=written, skipped=skipped)
-            if not transcript_stream.needs_resume(path):
+            after = path.stat()
+            if stamp == [after.st_size, after.st_mtime_ns] and not transcript_stream.needs_resume(path):
                 cursor[uuid] = stamp
                 from . import upgrade_drain_control
                 upgrade_drain_control.commit_transcript(conn, uuid, stamp)
@@ -405,6 +407,10 @@ def collect_pass(conn, m, drain, budgets, quiet=True):
     remaining = None if deadline is None else max(0.0, deadline - (time.monotonic() - started))
     try: stats["archive_void"] = archive_void_evidence.collect(conn, max_sessions=None if drain == "full" else 8, deadline_seconds=remaining)
     except Exception as exc: stats["archive_void_error"] = type(exc).__name__
+    if drain == "full":
+        from . import archive_proof
+        try: archive_proof.search(conn, everything=True)
+        except Exception as exc: stats["archive_proof_error"] = type(exc).__name__
     from . import compression_fixture_void
     remaining = None if deadline is None else max(0.0, deadline - (time.monotonic() - started))
     try: stats["fixture_void"] = {} if not compression_fixture_void.applies(m) else compression_fixture_void.collect(conn, m._counted_event_utc, m.CLAUDE_DIR / "projects", deadline_seconds=remaining)

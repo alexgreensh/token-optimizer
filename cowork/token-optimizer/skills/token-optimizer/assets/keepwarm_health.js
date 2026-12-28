@@ -2,11 +2,16 @@ function keepwarmAutoHealth(data) {
   return (((data || {}).cache_health || {}).keepwarm_auto || {});
 }
 
+// A saving never shows below zero; what the pings cost never is.
+function keepwarmFmt(v) {
+  var a = Math.max(0, Number(v) || 0);
+  return a > 0 && a < 0.005 ? a.toFixed(4) : a.toFixed(2);
+}
+
 function keepwarmNetHtml(data) {
   var auto = keepwarmAutoHealth(data);
   if (!Number(auto.pings_7d) || auto.net_usd_7d == null) return '';
-  var net = Number(auto.net_usd_7d), sign = net < 0 ? '&minus;' : '';
-  return '<p>Keep-warm net over 7 days: ' + sign + '$' + Math.abs(net).toFixed(2) +
+  return '<p>Keep-warm net over 7 days: $' + keepwarmFmt(auto.net_usd_7d) +
     ' estimated at API rates (' + Number(auto.pings_7d) + (auto.pings_7d == 1 ? ' ping, ' : ' pings, ') +
     Number(auto.proof_failed_7d || 0) + (auto.proof_failed_7d == 1 ? ' failed proof)' : ' failed proofs)') + '.</p>';
 }
@@ -16,8 +21,8 @@ function keepwarmStateHtml(data) {
   var lines = auto.state === 'on' ? '<p>Automatic keep-warm is on, inside open sessions only.</p>' : '';
   if (auto.headless_state === 'on') lines += '<p>Headless keep-warm is on for open terminal and desktop sessions.</p>';
   if (auto.daily_limit_usd > 0 && auto.spent_24h_usd != null && lines) {
-    lines += '<p>Daily limit: $' + Number(auto.daily_limit_usd).toFixed(2) + ', pings in 24 hours at API prices: $' +
-      Number(auto.spent_24h_usd).toFixed(2) + '. Turn it off with keepwarm-decide set off.</p>';
+    lines += '<p>Daily limit: $' + Number(auto.daily_limit_usd).toFixed(2) + ', ' +
+      Math.round(100 * Number(auto.spent_24h_usd) / Number(auto.daily_limit_usd)) + '% used in the last 24 hours. Turn it off with keepwarm-decide set off.</p>';
   }
   if (auto.headless_reason === 'notice-needed' && auto.state !== 'on') {
     lines += '<p>Automatic keep-warm starts after its notice has been shown at a session start. Nothing pings before that.</p>';
@@ -50,7 +55,7 @@ function keepwarmHealthHtml(data) {
       ' percentage points per ping (' + Number(sample.n || 0) + ' samples).</p>';
   }
   var paused = {
-    'negative-net': '30-day net value is negative.',
+    'negative-net': 'it did not pay for itself in the last 30 days.',
     'accounting-unavailable': 'cost accounting is unavailable.',
     'kill-switch': 'the environment switch is off.',
     'settings-disabled': 'keep-warm is off in settings.',
@@ -58,13 +63,18 @@ function keepwarmHealthHtml(data) {
     'tripwire-off': 'the safety tripwire stopped it.'
   };
   var auto = keepwarmStateHtml(data);
+  var net30Breakdown = (kw.realized_usd != null && kw.spend_usd != null &&
+      (Number(kw.pings_30d) > 0 || Number(kw.realized_usd) > 0 || Number(kw.spend_usd) > 0))
+    ? ' (after the cost of keeping it warm)'
+    : '';
+  var net30Line = '<p>Estimated net value: $' + keepwarmFmt(kw.net_usd) + ' at API rates' + net30Breakdown + '.</p>';
   return '<div class="card wide"><div class="card-header"><span>Keep-warm</span></div>' +
     (auto || '<p>Keep-warm: no automatic pings yet. State: keepwarm-decide status</p>' +
       (paused[kw.gate_reason] ? '<p>Also paused because ' + paused[kw.gate_reason] + '</p>' : '')) +
     (keepwarmNetHtml(data) || '<p>' + Number(kw.pings_7d || 0) + (Number(kw.pings_7d || 0) == 1 ? ' ping' : ' pings') + ' in the last 7 days.</p>') +
     '<p>' + Number(kw.pings_30d || 0) + (Number(kw.pings_30d || 0) == 1 ? ' ping' : ' pings') + ' in the last 30 days.</p>' +
     (Number(kw.manual_pings_30d || 0) ? '<p>' + Number(kw.manual_pings_30d) + (kw.manual_pings_30d == 1 ? ' manual warm-up' : ' manual warm-ups') + ' from the Claude Code mod.</p>' : '') +
-    '<p>Estimated net value: $' + Number(kw.net_usd || 0).toFixed(2) + ' at API rates.</p>' +
+    net30Line +
     meter(samples.five_hour, '5-hour limit') + meter(samples.seven_day, 'Weekly limit') +
     ((!samples.five_hour || samples.five_hour.median_pct == null) &&
       (!samples.seven_day || samples.seven_day.median_pct == null) ?

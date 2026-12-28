@@ -379,7 +379,8 @@ def _match_price_alias(value, table):
     """Longest priced id that `value` equals or that `value` is a snapshot of
     (the id plus a date or number suffix). A different variant (-mini, -lite,
     -image, a later generation) has its own price and never matches a shorter
-    card. Memoized per alias set so repeated model ids resolve with one lookup."""
+    card. Only an id without such a card is tried again without its effort ending
+    ("-high"). Memoized per alias set so repeated model ids resolve with one lookup."""
     _measure_facade = _compat.facade()
     aliases = _measure_facade._price_aliases(table)
     memo = _measure_facade._PRICE_MATCH_MEMO.get(id(table))
@@ -391,6 +392,9 @@ def _match_price_alias(value, table):
         hit = next((a for a in aliases
                     if value == a or (value.startswith(a)
                                       and _measure_facade._PRICE_SNAPSHOT_RE.fullmatch(value, len(a)))), None)
+        base = model_families.without_effort(value) if hit is None else None
+        if base:
+            hit = _measure_facade._match_price_alias(base, table)
         if len(memo[1]) < 4096:
             memo[1][value] = hit
     return hit
@@ -436,7 +440,7 @@ def _normalize_gemini_model_name(model):
         return hit
     # A preview build of a priced model ("-preview", "-preview-05-20",
     # "-preview-09-2025") is the same model; any other variant is not.
-    base = _measure_facade.re.sub(r"-preview(?:-\d{2}-\d{2,4})?$", "", value)
+    base = _measure_facade.re.sub(r"-preview(?:-\d{2}-\d{2,4})?$", "", model_families.without_effort(value) or value)
     return _measure_facade._match_price_alias(base, _measure_facade.GEMINI_MODEL_PRICING) if base != value else None
 
 
@@ -721,13 +725,7 @@ def _cmd_route(args):
 
 
 def generate_model_routing_block(trends=None):
-    """Generate the model + effort routing block for the CURRENT platform.
-
-    Renders the current platform's own model ladder and effort control, states
-    the easy-only rule for the cheapest models and lowest efforts, and points at
-    the live `route` command. Recent model-mix stats are added as evidence when
-    available. Returns markdown suitable for instruction-file injection.
-    """
+    """Stable guidance only. Model mix belongs in reports, never in the prefix."""
     _measure_facade = _compat.facade()
     try:
         import routing_advisor
@@ -735,44 +733,20 @@ def generate_model_routing_block(trends=None):
         return None
 
     runtime = _measure_facade.detect_runtime()
-    row = routing_advisor.platform_row(runtime)
     resolved = _measure_facade._resolve_platform_models(runtime)
-    models = resolved if isinstance(resolved, dict) else row["models"]
-
     easy_m, easy_e = routing_advisor.baseline("easy", runtime, models=resolved)
     std_m, std_e = routing_advisor.baseline("standard", runtime, models=resolved)
     hard_m, hard_e = routing_advisor.baseline("hard", runtime, models=resolved)
-    knob = row["effort_knob"]
-
-    lines = [
-        "## Model & Effort Routing (by Token Optimizer)",
-        f"For each task pick both a model and an effort level. Effort maps to this "
-        f"platform's {knob}.",
-        f"- Easy (typo, rename, format, grep, single-file): {easy_m} at {easy_e} effort.",
-        f"- Standard (a bounded feature or fix): {std_m} at {std_e} effort.",
-        f"- Hard (security, migrations, concurrency, architecture): {hard_m} at {hard_e} effort.",
-        f"- The cheapest models ({models.get('budget')}) and the lowest efforts are for "
-        f"easy work only. Never route a significant task there.",
-        "- For a specific task, run: `measure.py route --task \"...\"`.",
-    ]
-
-    if trends is None:
-        try:
-            trends = _measure_facade._collect_trends_data(days=30)
-        except Exception:
-            trends = None
-    try:
-        model_mix = (trends or {}).get("model_mix", {})
-        total = sum(model_mix.values()) if isinstance(model_mix, dict) else 0
-        if total:
-            top = ", ".join(f"{round(v / total * 100)}% {k}"
-                            for k, v in sorted(model_mix.items(), key=lambda kv: -kv[1])[:3])
-            lines.append(f"- Your last 30 days: {top}.")
-    except Exception:
-        # Malformed trends never break the routing policy block.
-        pass
-
-    return "\n".join(lines)
+    knob = routing_advisor.platform_row(runtime)["effort_knob"]
+    if runtime == "claude":
+        knob = "adaptive thinking"
+    return (
+        f"## Model & Effort Routing ({knob})\n"
+        f"Easy only {easy_m}/{easy_e}\n"
+        f"Standard feature/fix {std_m}/{std_e}\n"
+        f"Hard (security, concurrency, migrations, architecture) {hard_m}/{hard_e}\n"
+        'measure.py route --task "..."'
+    )
 
 
 def _dominant_turn_model(turns):

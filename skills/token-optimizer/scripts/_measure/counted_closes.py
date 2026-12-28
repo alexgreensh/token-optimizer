@@ -26,8 +26,9 @@ def selected_rows(facade, conn):
     candidates = run_memo.candidate_events(facade, conn)
     orphaned = facade._counted_pricing_v5.orphaned_keys(
         stored.values(), {event[0] for event in candidates}, conn)
-    from . import counted_foreign
+    from . import counted_foreign, counted_markers
     excluded.update(counted_foreign.foreign_rows(facade, stored))
+    excluded.update(counted_markers.unproven_rows(facade, stored))
     rows = [row for key, row in stored.items() if key not in excluded and key not in orphaned]
     return rows, stored, candidates, orphaned
 
@@ -110,6 +111,9 @@ def _held(conn):
     return _decode_held(row[0]) if row else {}
 
 
+_COST_SCAN = "costs"
+
+
 def _decrease(previous, current, old_version, version, pending, held_since, today, recount):
     """Return the hold date and any correction that releases the lower value."""
     if current >= previous - 0.005:
@@ -181,12 +185,16 @@ def _refresh_counted(facade, conn, today, stamp, version):
 def _recorded_costs(facade, conn, since, now):
     """Read the cost evidence eligible for the same since-install summary."""
     table = facade._counted_table(conn, "savings_events")
-    compaction = conn.execute(f"""SELECT COALESCE(-SUM(cost_saved_usd), 0)
+    # One session's rows can be above and below zero: only a loss of the whole line is a cost.
+    compaction = conn.execute(f"""SELECT MAX(0, COALESCE(-SUM(cost_saved_usd), 0))
         FROM {table} WHERE event_type = 'autocompact_window_estimated'
-        AND timestamp >= ? AND cost_saved_usd < 0""", (since,)).fetchone()[0]
+        AND timestamp >= ?""", (since,)).fetchone()[0]
     start = facade._keepwarm_iso_to_epoch(since)
     warm = facade.keepwarm_spend_summary(days=max(0, now - start) / 86400, now=now)["spend_usd"]
-    return {"keepwarm": warm, "autocompact": compaction}
+    recovery = conn.execute(f"""SELECT COALESCE(SUM(ABS(cost_saved_usd)),0) FROM {table}
+        WHERE event_type IN ('tool_archive_reexpand','expand_round_trip','refetch_denial','read_retry_cost')
+        AND timestamp >= ?""", (since,)).fetchone()[0]
+    return {"keepwarm": warm, "autocompact": compaction, "recovery": recovery}
 
 
 def _historical_sources(facade, conn, since, seen, *, recheck):
@@ -251,10 +259,21 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
     day, held_since = today.isoformat(), None
     estimate, rolling = monthly
     pending = pending or all_in.get("remeasuring") or all_in.get("routing_pending")
+    # A row closed after a full read of Token Optimizer's own cost carries the
+    # scan version. The first full read may lower the balance once.
+    old_scan, full_scan = "", _COST_SCAN if all_in.get("costs_counted") and not pending else ""
+    from . import structural_dedupe
+    corrected = structural_dedupe.correct_overall(
+        conn, sys.modules[__name__], prior[1] if prior else None, current,
+        min(since, prior[2]) if prior else since, max(day, prior[0]) if prior else day, stamp)
+    if prior:
+        prior = (prior[0], corrected, *prior[2:])
     debit, missing_sources = _overall_evidence(
         facade, conn, since, now.timestamp(), current, prior[1] if prior else current)
     if prior:
         old_day, previous, old_since, old_version, first, old_estimate, old_rolling = prior
+        if old_version and "/" in old_version:
+            old_version, old_scan = old_version.split("/", 1)
         estimate = old_estimate if estimate is None else estimate
         rolling = old_rolling if rolling is None else rolling
         # A wall-clock rollback must not make a later close unreachable.
@@ -265,14 +284,19 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
             _write_correction(conn, "overall", day, stamp, previous, after_debit,
                               ("net_debit", "New recorded costs reduced since-install savings."))
             previous = after_debit
-        if missing_sources or any(day >= since for day in missing):
+        if current < 0 and current < previous:
+            _write_correction(conn, "overall", day, stamp, previous, current,
+                              ("net_debit", "Recorded costs exceeded since-install savings."))
+        elif missing_sources or any(day >= since for day in missing):
             # Aging out of the source window is not evidence for a restatement.
             current = max(previous, current)
-            version = old_version
+            version, full_scan = old_version, ""
         else:
             held_since, correction = _decrease(
                 previous, current, old_version, version, pending, first, today,
                 "A recount could not reproduce the earlier since-install savings total.")
+            if held_since and full_scan and full_scan != old_scan:
+                held_since, correction = None, ("costs_counted", "Token Optimizer's own cost is now counted in every session.")
             if correction:
                 _write_correction(conn, "overall", day, stamp, previous, current, correction)
             else:
@@ -281,7 +305,8 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
                     version = old_version
     conn.execute("""INSERT OR REPLACE INTO overall_day_close
         (day, usd, since, pricing_version, held_since, estimated_usd, last_30d_usd)
-        VALUES (?, ?, ?, ?, ?, ?, ?)""", (day, current, since, version, held_since, estimate, rolling))
+        VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                 (day, current, since, "/".join(filter(None, (version, full_scan or old_scan))) or None, held_since, estimate, rolling))
 
 
 def refresh(facade, conn, now=None, *, since_install=None, monthly=(None, None)):
@@ -291,8 +316,10 @@ def refresh(facade, conn, now=None, *, since_install=None, monthly=(None, None))
         now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         version = str(facade._COUNTED_PRICING_VERSION)
         with _transaction(conn):
-            from . import counted_foreign
+            from . import counted_foreign, structural_dedupe
+            _create_counted(conn)
             restated = counted_foreign.correct_closes(facade, conn, sys.modules[__name__], now.isoformat())
+            restated += structural_dedupe.correct_closes(facade, conn, sys.modules[__name__], now.isoformat())
             written, pending, missing = _refresh_counted(facade, conn, now.date(), now.isoformat(), version)
             written += restated
             if since_install:
@@ -344,13 +371,16 @@ def total(conn):
 
 
 def total_overall(conn):
-    """Read the newest daily all-in balance, including its rolling context."""
+    """Read the newest daily all-in balance, including its rolling context.
+
+    Corrections made together are shown together: their sum and every reason."""
     try:
         row = conn.execute("""
             SELECT usd, since, held_since, estimated_usd, last_30d_usd, applied_at, from_usd, to_usd, reason_text
             FROM (SELECT * FROM overall_day_close ORDER BY day DESC LIMIT 1)
-            LEFT JOIN (SELECT applied_at, from_usd, to_usd, reason_text
-                       FROM overall_corrections ORDER BY applied_at DESC, id DESC LIMIT 1) ON 1 = 1""").fetchone()
+            LEFT JOIN (SELECT applied_at, SUM(from_usd) AS from_usd, SUM(to_usd) AS to_usd, GROUP_CONCAT(reason_text, ' ') AS reason_text
+                       FROM (SELECT * FROM overall_corrections
+                             WHERE applied_at = (SELECT MAX(applied_at) FROM overall_corrections) ORDER BY id)) ON 1 = 1""").fetchone()
     except (sqlite3.Error, AttributeError):
         return None
     if row is None:

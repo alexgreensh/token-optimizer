@@ -36,13 +36,15 @@ LINE_PAD = 64 * 1024
 
 @pytest.fixture(autouse=True)
 def _no_leftover_quality_cache():
-    """The quality cache lives in the shared test home, not tmp_path: clear it both ways."""
+    """The quality cache and its once-per-session marker live in the shared test home,
+    not tmp_path: clear them both ways."""
     import measure  # noqa: PLC0415
 
     def clear():
-        path = measure._quality_cache_path_for(f"/x/{SID}.jsonl")
-        if path is not None:
-            Path(path).unlink(missing_ok=True)
+        for path in (measure._quality_cache_path_for(f"/x/{SID}.jsonl"),
+                     measure._once_per_session_marker("quality-cache-force", SID)):
+            if path is not None:
+                Path(path).unlink(missing_ok=True)
     clear()
     yield
     clear()
@@ -148,17 +150,18 @@ def _assert_valid_payload(out):
 def test_slow_io_80mb_transcript_runner_returns_under_budget(monkeypatch, tmp_path, capsys):
     """Byte cap off, so only the in-scan deadline can stop the scan.
 
-    Unbounded, two full scans at 8 ms a line (~1,300 lines each) take ~21 s,
-    past the host's 20 s kill. Bounded, each scan stops at its fair share.
+    ~1,300 lines at 20 ms each take 26 s or more, past the host's 20 s kill and
+    twice what the bound allows, so no machine finishes the scan. (At 8 ms, one
+    with exact sleeps did, in ~10.5 s, and rightly left the marker.)
     """
     transcript = _big_transcript(tmp_path / f"{SID}.jsonl")
-    runner, counter, fired = _arm(monkeypatch, tmp_path, transcript, delay=0.008, scan_cap=0)
+    runner, counter, fired = _arm(monkeypatch, tmp_path, transcript, delay=0.02, scan_cap=0)
     rc, elapsed, out = _run(runner, capsys)
     assert rc == 0
     assert not fired.is_set(), "the watchdog had to fire: the scan was not bounded"
     assert elapsed < 18.0, f"runner took {elapsed:.1f}s"
     assert elapsed < runner._RUNNER_TOTAL_BUDGET
-    assert 0 < counter["lines"] < 2 * 1300, "both scans should start and both should stop early"
+    assert 0 < counter["lines"] < 1300, "the scan should start and stop early"
     _assert_valid_payload(out)
     # A stopped scan writes no score and leaves no once-per-session marker.
     marker = runner.measure._once_per_session_marker("quality-cache-force", SID)

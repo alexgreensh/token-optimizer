@@ -110,7 +110,7 @@ Reference file for Token Coach. Loaded for options a/b/d (config optimization).
 ### The Singleton Session
 **Problem**: One long session for everything. Never uses /clear or /compact.
 **Symptoms**: Quality degrades over time. Compaction happens unexpectedly. Hallucinations increase.
-**Fix**: Session hygiene. /compact at phase boundaries, not mid-task. /clear between unrelated topics. Fresh session for fresh work. On a 1M model, set `/autocompact` below the ~967K default if you want compaction to land inside the quality zone.
+**Fix**: Session hygiene. /compact at phase boundaries, not mid-task. /clear between unrelated topics. Fresh session for fresh work. On a 1M model, set `/autocompact` below the ~367K default if you want compaction to land inside the quality zone.
 **Savings**: Not token savings per se, but dramatically better output quality.
 
 ### The Unscoped Rules

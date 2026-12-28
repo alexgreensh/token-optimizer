@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 import json
 import os
 
+from .shared_prefix_savings import is_moved, shared_skills
+from . import setup_writes
 from .structural_value import _price
 
 _FIELDS = {"deferred_tools_delta": "addedLines", "mcp_instructions_delta": "addedBlocks"}
@@ -26,8 +28,8 @@ def _update(state, attachment, component):
         return False
     if component == "skill_listing":
         text = attachment.get("content")
-        if not isinstance(text, str):
-            return False
+        if not isinstance(text, str) or is_moved(attachment):
+            return False  # Sent in the system prompt, and that text is not on record: no observation.
         state["listing"] = text
         return True
     names = attachment.get("addedNames", [])
@@ -83,10 +85,12 @@ def measure(before_rows, after_rows, change_ts, component, estimate, card_fn, ta
     state, observed, seen_assistant, seen_component = dict(baseline), False, False, False
     seen = seen_requests if seen_requests is not None else set()
     state.pop("_removed", None)
+    at, fresh = None, False  # setup_writes.wrote: what the request that wrote this list had read, and its size
     for row in after_rows:
         ts = _epoch(row.get("timestamp"))
         if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
             observed = False
+            at = None
             seen_assistant, seen_component = False, False
             continue
         if ts is None or ts < change:
@@ -101,7 +105,7 @@ def measure(before_rows, after_rows, change_ts, component, estimate, card_fn, ta
             if isinstance(attachment, dict) and attachment.get("type") == component:
                 initial = confirmed_disconnect and component != "skill_listing" and not seen_assistant and not seen_component
                 seen_component = True
-                observed = _update(state, attachment, component)
+                observed = fresh = _update(state, attachment, component)
                 if observed and initial:
                     absent = targets.difference(attachment.get("addedNames") or ())
                     for name in absent:
@@ -144,7 +148,10 @@ def measure(before_rows, after_rows, change_ts, component, estimate, card_fn, ta
         if card is None:
             result["unpriced_calls"] += 1
             continue
-        read, write, ur, u1, u5 = _price(card, delta, cr, cc, one_hour, five_min)
+        if fresh:
+            size = sum(int(estimate(v)) for k, v in state.items() if k != "_removed")
+            at, fresh = (cr if cc >= max(size, delta) else 0, max(size, delta)), False
+        read, write, ur, u1, u5 = _price(card, delta, cr, cc, one_hour, five_min, wrote=setup_writes.wrote(at, cr, cc))
         if read or write:
             result["calls"] += 1
             result["read_tokens"] += read
@@ -175,6 +182,10 @@ def measure_sessions(before_rows, sessions, change_ts, component, estimate, card
 
 def read_transcript(path):
     """Yield parseable JSONL records without exposing transcript contents."""
+    yield from shared_skills(_records(path))
+
+
+def _records(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:

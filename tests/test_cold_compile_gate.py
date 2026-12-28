@@ -549,7 +549,7 @@ def _gated_waits():
 
 def _hook_args(command: str, target: str) -> list[str]:
     """The arguments a manifest command passes after <target>.py."""
-    m = re.search(r"(?:hooks|scripts)/" + re.escape(target) + r"\.py([^;\"]*)", command)
+    m = re.search(r"(?:hooks|scripts)/" + re.escape(target) + r"\.py[\"']?([^;\"']*)", command)
     return m.group(1).split() if m else []
 
 
@@ -599,7 +599,7 @@ def test_every_gated_wait_leaves_room_under_the_host_timeout(monkeypatch):
         if (origin, event) in _HOST_KILL_EXPECTED:
             continue
         targets = [t for t in re.findall(r"(?:hooks|scripts)/([A-Za-z0-9_]+)\.py", command)
-                   if t != "run"]
+                   if t not in ("run", "fast_dispatch")]
         if not targets or targets[0] not in waits:
             continue
         checked += 1

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from test_counted_cumulative import (m, _db, _transcript, _add_event, _local_iso,
-                                     _iso_z, _utc_now)
+                                     _iso_z, _utc_now, shortened_result)
 
 
 def _epoch(utc_naive):
@@ -90,11 +90,13 @@ def test_pre_digest_row_does_not_rescore_a_replaced_file_with_no_new_turns(m, tm
     conn.close()
 
 
+ONLY_BASIS = json.dumps({"magnitude_basis": "result_pointer"})
+
+
 def _marker_session(m, tmp_path, monkeypatch):
     db = _db(m, tmp_path, monkeypatch)
     path, start = _transcript(m, tmp_path, monkeypatch, n_turns=5, start=datetime(2026, 3, 10, 12))
-    marker = json.dumps({"type": "user", "timestamp": _iso_z(start + timedelta(seconds=80)),
-                         "message": {"content": "[Full result archived (40,000 chars) - saved]"}})
+    marker = shortened_result(start + timedelta(seconds=80))
     lines = path.read_text().splitlines()
     lines.insert(4, marker)
     path.write_text("\n".join(lines) + "\n")
@@ -107,7 +109,7 @@ def test_marker_row_without_mtime_is_accepted_when_identity_recomputes_exactly(m
     db, path, lines, marker = _marker_session(m, tmp_path, monkeypatch)
     with sqlite3.connect(db) as conn:
         assert m._counted_marker_backfill(conn)["rows_written"] == 1
-        conn.execute("UPDATE counted_reread SET pricing_detail=NULL,transcript_mtime=NULL")
+        conn.execute("UPDATE counted_reread SET pricing_detail=?,transcript_mtime=NULL", (ONLY_BASIS,))
         conn.commit()
         assert m._counted_cumulative_summary()["legacy_unverified_events"] == 1
         result = m._counted_marker_backfill(conn)
@@ -122,8 +124,8 @@ def test_marker_row_without_mtime_stays_quarantined_when_identity_differs(m, tmp
     db, path, lines, marker = _marker_session(m, tmp_path, monkeypatch)
     with sqlite3.connect(db) as conn:
         assert m._counted_marker_backfill(conn)["rows_written"] == 1
-        conn.execute("UPDATE counted_reread SET pricing_detail=NULL,transcript_mtime=NULL,"
-                     "reread_tokens=reread_tokens+1")
+        conn.execute("UPDATE counted_reread SET pricing_detail=?,transcript_mtime=NULL,"
+                     "reread_tokens=reread_tokens+1", (ONLY_BASIS,))
         conn.commit()
         assert m._counted_marker_backfill(conn)["rows_written"] == 0
         assert m._counted_cumulative_summary()["legacy_unverified_events"] == 1

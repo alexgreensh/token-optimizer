@@ -71,14 +71,15 @@ def test_session_start_says_once_what_it_marked_as_said(tmp_path, host):
     first = hook.run()
     hook.restore()
     again = hook.run(session_id=SID.replace("c0de", "beef"))
-    # Token Optimizer has just edited the user's instruction file and says so
-    # once; the edit is done either way, so this process is the only chance.
-    said = "Added model-routing guidance"
-    assert "hook budget exceeded" in first.stderr and said not in again.stdout
+    # SessionStart queues the protected write. Only the worker knows it succeeded.
+    said = "Queued model-routing guidance"
+    assert "hook budget exceeded" in first.stderr
+    assert "model-routing guidance" not in again.stdout
     assert any("Model & Effort Routing" in f.read_text(errors="replace")
                for f in hook.m.path(hook.h.state_root).glob("*.md"))
     doc = json.loads(first.stdout)
-    assert said in doc["systemMessage"]
+    assert doc["systemMessage"].count(said) == 1
+    assert "Added model-routing guidance" not in first.stdout
 
 
 def test_prompt_hook_keeps_the_nudge_it_used_up(tmp_path):
@@ -122,6 +123,18 @@ def test_late_envelope_collapses_like_the_one_on_time(tmp_path):
                           env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     late, on_time = proc.stdout.splitlines()
     assert late == on_time and json.loads(late)["systemMessage"] == "a"
+
+
+def test_a_remote_session_start_answers_under_its_own_event(tmp_path):
+    """#162: in a remote session the text went out as 'UserPromptSubmit' and the host refused it."""
+    code = ("import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]\n"
+            "import sessionstart_runner as r\n"
+            "r._emit_session_start_stdout(['plain'], {'hook_event_name': 'SessionStart', 'source': 'compact'})\n")
+    proc = subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(SCRIPTS.parents[2] / "hooks")],
+                          capture_output=True, text=True, timeout=60,
+                          env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "CLAUDE_CODE_REMOTE": "true"})
+    answer = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert answer["hookEventName"] == "SessionStart" and "plain" in answer["additionalContext"]
 
 
 # --- the pipe nobody reads, the race, and the second answer ----------------- #

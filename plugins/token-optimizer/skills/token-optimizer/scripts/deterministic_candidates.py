@@ -1384,10 +1384,8 @@ def cache_store(cache_dir: Path | None, key: str, result: dict, now: float | Non
         if len(entries) > _CACHE_MAX_ENTRIES:
             for old in sorted(entries, key=lambda k: float(entries[k].get("saved_at") or 0))[:len(entries) - _CACHE_MAX_ENTRIES]:
                 entries.pop(old, None)
-        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"entries": entries}), encoding="utf-8")
-        os.replace(tmp, path)
-        return True
+        from hook_context import atomic_write_json  # owner-only: the entries hold example commands
+        return atomic_write_json(path, {"entries": entries}, durable=False)
     except (OSError, TypeError, ValueError):
         return False
 

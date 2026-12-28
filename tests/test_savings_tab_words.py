@@ -33,7 +33,7 @@ def ones():
     s['mod_compaction_actions'] = {'events': 1, 'unpriced_events': 1}
     s['mod_fresh_estimated'] = {'events': 1, 'cost_saved_usd': 2.0}
     s['progressive_disclosure'] = {'full_bash_fetches': 1, 'full_bash_tokens': 1}
-    for key, count in (('behavioral_estimate', 'loop_events'), ('uncaptured_runtime', 'subagent_dispatches'),
+    for key, count in (('behavioral_estimate', 'loop_events'),
                        ('checkpoint_restore_estimated', 'events'), ('autocompact_window_estimated', 'events'),
                        ('cold_guard_estimated', 'events'), ('verbosity_steer', 'events'), ('hint_followed', 'events'),
                        ('verbosity_output_estimated', 'events'), ('handover_rerun', 'restored_sessions')):
@@ -78,15 +78,13 @@ def test_many_stays_plural():
 
 
 @pytest.mark.parametrize('story_on', [True, False])
-def test_negative_tokens_have_separators(story_on):
+def test_fetched_back_tokens_show_no_minus(story_on):
     s = ones()
     s['by_category'] = {'bash_archive_reexpand': {'events': 3, 'tokens_saved': -235734, 'cost_saved_usd': -1.0}}
     if not story_on:
         s.pop('session_effect')
     out = tr.render_savings(s)
-    assert '235734' not in out
-    if story_on:
-        assert '-235,734 tokens' in out
+    assert '235734' not in out and '-235,734' not in out
 
 
 def test_positive_token_rounding_is_unchanged():
@@ -165,7 +163,9 @@ def test_saved_payload_without_a_day_does_not_say_this_day():
     s['overall_headline'] = {'usd': 100, 'since': '2025-11-01', 'last_correction': change, 'display': {'long': 'x'}}
     s['counted_headline'] = {'usd': 90, 'since': '2025-11-01', 'last_correction': change}
     html = tr.story({'savings': s})
-    assert 'this day' not in html and 'Recorded costs exceeded the savings (Nov 19, -$4.00).' in html
+    # The day is named; the amount is our own cost, so it is never shown (5.13.90).
+    assert 'this day' not in html and 'Recorded costs exceeded the savings (Nov 19).' in html
+    assert '$4.00 lower' not in html
     assert 'Recorded costs exceeded the savings.</p>' in html
 
 
@@ -175,11 +175,9 @@ def test_cli_lines_have_singulars_and_separators(measure, monkeypatch, capsys):
     summary = {
         "period_days": 1, "total_cost_usd": 10.0, "total_events": 1, "by_category": {}, "daily_avg_usd": 0.33,
         "behavioral_estimate": {"cost_saved_usd": 2.0, "loop_events": 1, "prevented_iterations": 2},
-        "uncaptured_runtime": {"cost_saved_usd": 2.0, "subagent_dispatches": 1},
         "checkpoint_restore_estimated": {"cost_saved_usd": 2.0, "events": 1},
         "hint_followed": {"cost_saved_usd": 2.0, "events": 1},
         "stale_reads_reclaimable": {"cost_usd": 2.0, "tokens": 5000, "sessions": 1},
-        "output_waste": {"cost_saved_usd": 2.0, "avoidable_writes": 1, "writes": 1},
         "structural_potential": {"cost_saved_usd": 2.0, "unused_skills": 1, "recoverable_tokens": 5000},
         "progressive_disclosure": {"archived": 1234, "reexpanded": 1, "net_collapsed_tokens": 5000},
         "cache_drop": {"drop_sessions": 1, "est_drops": 1, "prefix_tokens": 9000, "cost_saved_usd": 2.0},
@@ -196,7 +194,7 @@ def test_cli_lines_have_singulars_and_separators(measure, monkeypatch, capsys):
     found = [m.group(0) for m in PLURAL.finditer(out)]
     assert not found, found
     assert '(1 loop caught' in out and '1,234 tool results archived' in out and '(1 fresh start, ' in out
-    assert 'across 1 session' in out and '1 of 1 full-file Write could be a targeted Edit.' in out
+    assert 'across 1 session' in out and 'full-file' not in out
 
 
 def test_runway_session_counts_are_singular():

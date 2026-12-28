@@ -134,7 +134,7 @@ _COLD_COMPILE_FAILED = ".token-optimizer-compile.failed"
 _COLD_COMPILE_TAG = "token-optimizer-bytecode-warmup"
 
 # This closed set matches _measure.RUNTIME_SOURCES. No recursive repo scan.
-_MEASURE_PACKAGE_SOURCES = ('__init__.py', '_compat.py', 'runtime.py', 'pricing.py', 'audit.py', 'dashboard.py', 'lifecycle.py', 'sessions.py', 'trends.py', 'cache_policy.py', 'daemon.py', 'quality_archive.py', 'continuity.py', 'savings.py', 'cli.py', 'dashboard_history.py', 'weekly_activity.py', 'headline.py', 'counted_position.py', 'counted_pricing_v5.py', 'transcript_backfill.py', 'counted_subagents.py', 'lean_resume_threshold.py', 'output_reread.py', 'session_effect.py', 'structural_ledger.py', 'structural_archives.py', 'structural_listing.py', 'structural_report.py', 'structural_seed.py', 'structural_value.py', 'rework_metrics.py', 'session_best.py', 'savings_story.py', 'savings_headline.py', 'counted_orphans.py', 'counted_cap.py', 'archive_void_evidence.py', 'cost_per_message_trend.py', 'lean_resume_receivers.py', 'routing_period.py', 'fixture_context.py', 'transcript_product.py', 'periphery_exposure.py', 'structure_funnel.py', 'setup_attachment_counter.py', 'first_read_outcomes.py', 'setup_budget_monitor.py', 'setup_connector_ledger.py', 'first_call_context.py', 'timestamp_cache.py', 'token_type_split.py', 'evidence_parallel.py', 'ttl_period.py', 'first_read_revive.py', 'mcp_archive_tripwire.py', 'compaction_survival.py', 'archive_void_codex.py', 'compression_fixture_void.py', 'feature_health.py', 'archive_health.py', 'coverage_report.py', 'file_refetch.py', 'holdout_report.py', 'structural_dedupe.py', 'setup_step.py', 'baseline_provenance.py', 'like_for_like.py', 'model_families.py', 'own_price_card.py', 'transcript_stream.py', 'checkpoint_direction.py', 'checkpoint_retention.py', 'keepwarm_safety.py', 'keepwarm_economics.py', 'keepwarm_budget.py', 'keepwarm_linux.py', 'mod_action_booking.py', 'mod_action_diagnostics.py', 'mod_action_selftest.py', 'install_baseline.py', 'routing_credit.py', 'mod_compaction_booking.py', 'mod_fresh_booking.py', 'quality_continuity.py', 'quality_checkpoint.py', 'codex_quality.py', 'lease_candidate_cleanup.py', 'session_store_spool.py', 'upgrade_drain_control.py', 'compression_scan_checkpoint.py', 'status_bar_lock.py', 'session_flush_lock.py', 'context_reset_marker.py', 'holdout_fallback.py', 'dashboard_heal_claim.py', 'selfheal_guard.py', 'config_cache.py', 'setup_observation_cache.py', 'status_bar_refresh.py', 'routing_default.py', 'pilot_report.py', 'nudge_followthrough.py', 'runway_all_in.py', 'session_activity.py', 'routing_savings.py', 'pt_resume_cues.py', 'subscription_audits.py', 'limit_units.py', 'local_adapt.py', 'prefix_cost.py', 'poc_commands.py', 'counted_closes.py', 'counted_headline.py', 'apply_safe.py', 'autocompact_advice.py', 'cold_guard.py', 'keepwarm_auto.py', 'keepwarm_rearm.py', 'next_actions.py', 'change_list.py', 'ttl_file_memo.py', 'project_md_walk.py', 'capacity_gain.py', 'install_spend.py', 'consent_inherited.py', 'run_memo.py', 'connector_cache.py', 'dated_cards.py', 'counted_foreign.py', 'refetch_credit.py', 'same_era.py')
+_MEASURE_PACKAGE_SOURCES = ('__init__.py', '_compat.py', 'runtime.py', 'pricing.py', 'audit.py', 'dashboard.py', 'lifecycle.py', 'sessions.py', 'trends.py', 'cache_policy.py', 'daemon.py', 'quality_archive.py', 'continuity.py', 'savings.py', 'cli.py', 'dashboard_history.py', 'page_at_once.py', 'weekly_activity.py', 'headline.py', 'counted_position.py', 'counted_pricing_v5.py', 'transcript_backfill.py', 'counted_subagents.py', 'lean_resume_threshold.py', 'output_reread.py', 'session_effect.py', 'structural_ledger.py', 'structural_archives.py', 'structural_listing.py', 'structural_report.py', 'structural_seed.py', 'structural_value.py', 'rework_metrics.py', 'session_best.py', 'savings_story.py', 'savings_headline.py', 'counted_orphans.py', 'counted_cap.py', 'archive_void_evidence.py', 'cost_per_message_trend.py', 'lean_resume_receivers.py', 'routing_period.py', 'fixture_context.py', 'transcript_product.py', 'periphery_exposure.py', 'structure_funnel.py', 'setup_attachment_counter.py', 'first_read_outcomes.py', 'setup_budget_monitor.py', 'setup_connector_ledger.py', 'first_call_context.py', 'timestamp_cache.py', 'token_type_split.py', 'evidence_parallel.py', 'ttl_period.py', 'first_read_revive.py', 'mcp_archive_tripwire.py', 'compaction_survival.py', 'archive_void_codex.py', 'compression_fixture_void.py', 'feature_health.py', 'archive_health.py', 'coverage_report.py', 'file_refetch.py', 'holdout_report.py', 'structural_dedupe.py', 'setup_step.py', 'baseline_provenance.py', 'like_for_like.py', 'model_families.py', 'own_price_card.py', 'transcript_stream.py', 'checkpoint_direction.py', 'checkpoint_retention.py', 'keepwarm_safety.py', 'keepwarm_economics.py', 'keepwarm_budget.py', 'keepwarm_linux.py', 'mod_action_booking.py', 'mod_action_diagnostics.py', 'mod_action_selftest.py', 'install_baseline.py', 'routing_credit.py', 'mod_compaction_booking.py', 'mod_fresh_booking.py', 'quality_continuity.py', 'quality_checkpoint.py', 'quality_resume.py', 'codex_quality.py', 'lease_candidate_cleanup.py', 'session_store_spool.py', 'upgrade_drain_control.py', 'compression_scan_checkpoint.py', 'status_bar_lock.py', 'session_flush_lock.py', 'context_reset_marker.py', 'holdout_fallback.py', 'dashboard_heal_claim.py', 'selfheal_guard.py', 'config_cache.py', 'setup_observation_cache.py', 'status_bar_refresh.py', 'routing_default.py', 'pilot_report.py', 'report_work.py', 'nudge_followthrough.py', 'runway_all_in.py', 'session_activity.py', 'routing_savings.py', 'pt_resume_cues.py', 'subscription_audits.py', 'limit_units.py', 'local_adapt.py', 'prefix_cost.py', 'poc_commands.py', 'counted_closes.py', 'counted_headline.py', 'apply_safe.py', 'autocompact_advice.py', 'earlier_compaction.py', 'cold_guard.py', 'keepwarm_auto.py', 'keepwarm_rearm.py', 'next_actions.py', 'change_list.py', 'ttl_file_memo.py', 'project_md_walk.py', 'capacity_gain.py', 'install_spend.py', 'consent_inherited.py', 'run_memo.py', 'connector_cache.py', 'dated_cards.py', 'counted_foreign.py', 'counted_markers.py', 'refetch_credit.py', 'same_era.py', 'history_migration.py', 'history_rebuild.py', 'cleanup_targets.py', 'schema_cost.py', 'session_cleanup.py', 'usage_coverage.py', 'usage_evidence.py', 'lever_savings.py', 'lever_materialize.py', 'shared_prefix_savings.py', 'suggestion_savings.py', 'skill_listing_savings.py', 'skill_bodies.py', 'dashboard_restart.py', 'booked_correction.py', 'tool_loading.py', 'listing_trim.py', 'instruction_reach.py', 'trim_truth.py', 'carry_netting.py', 'booked_rows.py', 'archive_proof.py', 'own_note_price.py', 'price_catchup.py', 'setup_writes.py', 'setup_subagents.py')
 
 
 def _runtime_sources(measure_src):
@@ -152,6 +152,39 @@ def _runtime_sources(measure_src):
     if required:
         sources += tuple(os.path.join(package, name) for name in _MEASURE_PACKAGE_SOURCES)
     return sources
+
+
+# Core subset of _MEASURE_PACKAGE_SOURCES that HOOK_IMPORT=True actually imports
+# eagerly. Compiling this small subset FIRST lets cold hook decisions proceed
+# immediately while optional report/audit/dashboard/CLI modules compile outside
+# the host deadline.
+_HOOK_EAGER_PACKAGE_SOURCES = (
+    '__init__.py', '_compat.py', 'runtime.py', 'pricing.py', 'lifecycle.py',
+    'trends.py', 'cache_policy.py', 'daemon.py', 'quality_archive.py',
+    'continuity.py', 'report_work.py', 'install_baseline.py',
+    'routing_credit.py', 'counted_cap.py',
+)
+
+
+def _hook_eager_sources(measure_src):
+    """The minimal source set a HOOK_IMPORT=True facade load compiles synchronously."""
+    all_sources = _runtime_sources(measure_src)
+    if len(all_sources) <= 1:
+        return all_sources
+    package = os.path.join(os.path.dirname(measure_src), '_measure')
+    eager_set = frozenset(_HOOK_EAGER_PACKAGE_SOURCES)
+    eager = (all_sources[0],) + tuple(
+        os.path.join(package, name) for name in _MEASURE_PACKAGE_SOURCES if name in eager_set
+    )
+    return eager
+
+
+def _ordered_compile_sources(measure_src):
+    """Order eager hook sources first, then optional report/CLI/dashboard modules."""
+    all_sources = _runtime_sources(measure_src)
+    eager = _hook_eager_sources(measure_src)
+    eager_set = set(eager)
+    return eager + tuple(s for s in all_sources if s not in eager_set)
 
 
 def _source_set_key(measure_src):
@@ -252,7 +285,7 @@ def _bytecode_fresh(source: str, cache: str) -> bool:
 
     try:
         st = os.stat(source)
-        with open(cache, "rb") as fh:
+        with open(cache, "rb", buffering=0) as fh:
             head = fh.read(16)
     except OSError:
         return False
@@ -277,7 +310,7 @@ def _take_compile_lock(lock: str):
     """True: this hook owns the compile. False: another hook's compile is
     running. None: no lock can be made here (read-only cache dir), so the
     caller compiles inline as before. A lock past its stale age is taken over
-    once."""
+    once via inode-verified hardlink-pin + rename (D9)."""
     import time
 
     for _attempt in range(2):
@@ -285,15 +318,59 @@ def _take_compile_lock(lock: str):
             fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             try:
-                age = time.time() - os.path.getmtime(lock)
-            except OSError:
+                st = os.stat(lock)
+            except FileNotFoundError:
                 continue  # released between the two calls: try again
-            if age < _COLD_COMPILE_LOCK_STALE_S:
-                return False
-            try:
-                os.unlink(lock)
             except OSError:
                 return False
+            if time.time() - st.st_mtime < _COLD_COMPILE_LOCK_STALE_S:
+                return False
+            claim = f"{lock}.reclaim-{st.st_dev}-{st.st_ino}-{st.st_mtime_ns}"
+            try:
+                os.link(lock, claim)
+            except FileExistsError:
+                return False  # another contender already claimed this stale inode
+            except OSError:
+                # Filesystems without hard links: best-effort stale unlink.
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    return False
+                continue
+            try:
+                claimed = os.stat(claim)
+                if not os.path.samestat(os.stat(lock), claimed):
+                    return False
+                if time.time() - claimed.st_mtime < _COLD_COMPILE_LOCK_STALE_S:
+                    return False
+                victim = f"{lock}.stale-{os.urandom(8).hex()}"
+                os.rename(lock, victim)
+                try:
+                    ours = os.path.samestat(os.stat(victim), claimed)
+                except OSError:
+                    ours = False
+                if not ours:
+                    # A racing winner replaced lock right before our rename: put it back.
+                    try:
+                        os.link(victim, lock)
+                    except OSError:
+                        pass
+                    try:
+                        os.unlink(victim)
+                    except OSError:
+                        pass
+                    return False
+                try:
+                    os.unlink(victim)
+                except OSError:
+                    pass
+            except OSError:
+                return False
+            finally:
+                try:
+                    os.unlink(claim)
+                except OSError:
+                    pass
             continue
         except OSError:
             return None
@@ -317,7 +394,7 @@ def _start_background_compile(lock, failed, measure_src, plugin_scripts):
     argv = [sys.executable, "-c", _COMPILER_SOURCE, _COLD_COMPILE_TAG, lock, failed,
             getattr(sys, "pycache_prefix", None) or "", str(sys.flags.optimize),
             measure_src, hooks_dir, plugin_scripts,
-            json.dumps(_runtime_sources(measure_src)), _source_set_key(measure_src)]
+            json.dumps(_ordered_compile_sources(measure_src)), _source_set_key(measure_src)]
     proc = None
     try:
         from spawn_utils import spawn_detached
@@ -351,9 +428,21 @@ def _measure_bytecode_ready(plugin_scripts: str, wait_s: float) -> bool:
         cache = _bytecode_path(measure_src)
     except Exception:
         return True
+    pending = None
+
     def ready():
-        return all(_bytecode_fresh(source, _bytecode_path(source))
-                   for source in _runtime_sources(measure_src))
+        nonlocal pending
+        sources = _hook_eager_sources(measure_src)
+        # Avoid re-reading the entire compiled prefix at each poll. Only
+        # return ready after validating the complete eager hook source set;
+        # optional report/CLI/dashboard modules keep compiling outside the wait.
+        if pending in sources and not _bytecode_fresh(pending, _bytecode_path(pending)):
+            return False
+        for source in sources:
+            if not _bytecode_fresh(source, _bytecode_path(source)):
+                pending = source
+                return False
+        return True
 
     if ready():
         return True
@@ -386,7 +475,7 @@ def _measure_bytecode_ready(plugin_scripts: str, wait_s: float) -> bool:
                     return True
         if time.monotonic() >= end:
             return False
-        time.sleep(0.05)
+        time.sleep(0.005)
 
 
 def _cold_compile_wait(module_name: str, script_args=()):
@@ -443,6 +532,16 @@ def main() -> int:
     if os.path.isdir(_plugin_scripts) and _plugin_scripts not in sys.path:
         sys.path.append(_plugin_scripts)
 
+    # The common Claude Code / Codex boundary, before SessionEnd, warmup,
+    # prompt injection, tool replacement and permission decisions.
+    try:
+        from hook_io import prepare_holdout
+        if prepare_holdout(module_name):
+            return 0
+    except Exception:
+        if os.environ.get("TOKEN_OPTIMIZER_HOLDOUT") or os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB"):
+            return 0
+
     # SessionEnd first: the host gives it about 1.5 s, less than a cold compile.
     if module_name == "stop_runner":
         try:
@@ -455,6 +554,35 @@ def main() -> int:
     # Before anything imports measure.py: never compile it on the hook's
     # deadline (#264). See _measure_bytecode_ready.
     _wait = _cold_compile_wait(module_name, script_args)
+    if os.path.abspath(scripts_dir) == _plugin_scripts:
+        if module_name == "codex_hook_bridge" and script_args in (["subagent-start"], ["subagent-stop"]):
+            _wait = None  # these commands never import measure
+        elif module_name in ("measure", "read_cache"):
+            try:
+                from hook_io import empty_compaction
+                if empty_compaction(module_name, script_args):
+                    return 0
+            except Exception:
+                pass
+            # Constant-time session read-cache clear (CwdChanged / --clear)
+            # without importing read_cache.py or opening SQLite.
+            if (module_name == "read_cache" and "--clear" in script_args
+                    and os.environ.get("TOKEN_OPTIMIZER_LEGACY_FAST_RESET", "") != "1"):
+                try:
+                    import hook_fast_reset
+                    if hook_fast_reset.handle_cli_clear(script_args):
+                        return 0
+                except Exception:
+                    pass
+            # Lean PreCompact guidance: handle populated stores directly without
+            # importing measure.py or waiting on the measurement compiler.
+            if (module_name == "measure" and script_args[:1] == ["dynamic-compact-instructions"]
+                    and os.environ.get("TOKEN_OPTIMIZER_LEGACY_DYNAMIC_COMPACT", "") != "1"):
+                try:
+                    import hook_dynamic_compact
+                    return hook_dynamic_compact.main(script_args[1:])
+                except Exception:
+                    pass
     if _wait is not None:
         try:
             if not _measure_bytecode_ready(_plugin_scripts, _wait):
@@ -502,9 +630,22 @@ def main() -> int:
     except Exception:
         deadline = None
     previous_measure = sys.modules.get('measure')
+    hook_package = None
     try:
+        if (module_name == "measure" and os.path.abspath(scripts_dir) == _plugin_scripts
+                and script_args[:1] in (["compact-capture"], ["checkpoint-trigger"], ["quality-cache"])):
+            # Use the same deferred imports as the consolidated runners.
+            try:
+                import _measure
+            except ImportError:
+                pass  # legacy unsplit script
+            else:
+                hook_package = _measure
+                _measure.HOOK_IMPORT = True
         runpy.run_module(module_name, run_name="__main__", alter_sys=True)
     finally:
+        if hook_package is not None:
+            hook_package.HOOK_IMPORT = False
         if previous_measure is None and module_name == 'measure':
             sys.modules.pop('measure', None)
         elif previous_measure is not None:

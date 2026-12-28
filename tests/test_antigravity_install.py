@@ -63,9 +63,9 @@ def test_hooks_config_uses_pre_tool_matcher_and_flat_lifecycle(ai, tmp_path):
     assert isinstance(h["PreInvocation"], list) and h["PreInvocation"][0]["type"] == "command"
     assert isinstance(h["Stop"], list) and h["Stop"][0]["type"] == "command"
     # The persisted command must bake an absolute trusted python and the
-    # -E -s isolation flags (PYTHONPATH / user-site hijack defense).
+    # -S -I -X utf8 isolation flags (PYTHONPATH / user-site hijack defense + skip site.py).
     cmd = h["PreInvocation"][0]["command"]
-    assert "-E -s" in cmd
+    assert "-S -I -X utf8" in cmd
     assert "pre-invocation" in cmd
 
 

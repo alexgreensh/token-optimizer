@@ -110,12 +110,14 @@ def _seed_redundant_entry(store, target):
     hatch threshold, so the next judged-redundant Read MUST route through
     _check_escape_hatch (the production caller wired in F3)."""
     st = target.stat()
+    from delta_diff import content_hash
     store.upsert_file_entry(
         str(target),
         {
             "mtime_ns": st.st_mtime_ns,
             "size_bytes": st.st_size,
             "ranges_seen": [[0, 0]],
+            "content_hash": content_hash(target.read_bytes()),
             "tokens_est": 4000,
             "read_count": 3,
             "last_access": 1.0,
@@ -137,10 +139,7 @@ def test_handle_read_escape_hatch_write_dropped_when_reset_lands_mid_judgment(rc
     _seed_redundant_entry(store, target)
     assert store.get_file_entry(str(target)) is not None
 
-    # consecutive_denials is an in-memory counter (no file_reads column), so an
-    # unpatched hook process always judges at 0 and the hatch needs 3 denials
-    # inside one call. Patching the THRESHOLD to 1 fires the hatch on this
-    # read through the exact production call chain
+    # Exercise the hatch on this read through the production call chain
     # (handle_read -> _check_escape_hatch -> guarded upsert); only the tuning
     # constant changes, not the wiring under test.
     monkeypatch.setattr(read_cache, "MAX_CONSECUTIVE_DENIALS", 1)

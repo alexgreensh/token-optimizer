@@ -17,4 +17,8 @@ MUTATIONS = [
      WF,
      [('          if npm view "@alexgreensh/token-optimizer@$ver" version >/dev/null 2>&1; then',
        '          if false; then')]),
+    ("npm package leaves out the modules the page is built from",
+     ["tests/test_cloud_kit.py::test_the_list_of_page_modules_comes_from_the_page"],
+     "packaging/npm/build.py",
+     [('return {"dashboard.html"} | set(', 'return {"dashboard.html", "savings_story.js"} or set(')]),
 ]

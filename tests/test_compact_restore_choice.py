@@ -27,7 +27,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _hook_harness import (  # noqa: E402
-    REPO, SESSION_ID, consented_home, hook_command, payload, run_hook, transcript)
+    REPO, SESSION_ID, consented_home, hook_command, hook_route, payload, run_hook, transcript)  # noqa: F401
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="drives the hooks.json command through /bin/sh, which native Windows lacks")
 
@@ -81,7 +81,9 @@ def _precompact(home, project, tpath, log) -> Path:
 def _restore(home, project, tpath, log) -> str:
     pl = payload("SessionStart", None, tpath, project)
     pl["source"] = "compact"
-    proc = run_hook(hook_command("SessionStart"), REPO, pl, home, log)
+    # The long note shows which save was chosen; the short one (test_postcompact_note.py) shows no task.
+    proc = run_hook(hook_command("SessionStart"), REPO, pl, home, log,
+                    extra_env={"TOKEN_OPTIMIZER_POSTCOMPACT_LEAN": "off"})
     assert proc.returncode == 0, proc.stderr[-2000:]
     return json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
 
@@ -94,6 +96,7 @@ def _active_task(ctx: str) -> str:
 
 
 @posix_only
+@pytest.mark.usefixtures("hook_route")
 def test_compact_restore_brings_back_the_task_from_before_the_compaction(tmp_path):
     home, project, tpath, log = _session(tmp_path)
     _precompact(home, project, tpath, log)
@@ -106,6 +109,7 @@ def test_compact_restore_brings_back_the_task_from_before_the_compaction(tmp_pat
 
 
 @posix_only
+@pytest.mark.usefixtures("hook_route")
 def test_the_latest_valid_checkpoint_wins_over_an_older_richer_one(tmp_path):
     """gap-checkpoint: restore prefers the NEWEST save that can actually
     restore state. The PreCompact `auto` capture postdates the mid-session
@@ -129,6 +133,7 @@ def test_the_latest_valid_checkpoint_wins_over_an_older_richer_one(tmp_path):
 
 
 @posix_only
+@pytest.mark.usefixtures("hook_route")
 def test_an_old_precompact_capture_does_not_hide_later_saves(tmp_path):
     """A PreCompact capture older than a compaction can take belongs to an earlier
     compaction (this one's capture failed, #253): it does not fence off the saves

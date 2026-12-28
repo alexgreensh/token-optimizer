@@ -68,6 +68,7 @@ def test_invalid_realized_routing_uses_the_dashboard_fallback():
 def test_explicit_nonpositive_routing_does_not_use_a_stale_fallback(routing):
     s = _summary(usd_action=55.0, routing=100.0)
     s["model_routing"]["realized_cost_usd"] = routing
+    # A dearer model is the person's choice, so a negative amount adds nothing.
     assert savings_headline.build(s)["usd_30d"] == 55.0
     assert savings_headline.build(s)["display"] is None
 
@@ -77,13 +78,15 @@ def test_routing_can_make_the_30d_display_visible():
     assert h["display"]["short"] == "Saved $62 in the last 30 days"
 
 
-@pytest.mark.parametrize(("action_net", "expected"), [(-30.0, 70.0), (-130.0, 0.0)])
-def test_routing_offsets_action_costs_before_the_headline_floor(action_net, expected):
+@pytest.mark.parametrize(("action_net", "expected"), [(-30.0, 70.0), (-130.0, -30.0)])
+def test_routing_offsets_action_costs_without_a_floor(action_net, expected):
     s = _summary(routing=100.0)
     s["action_savings"]["net_total_usd"] = action_net
     h = savings_headline.build(s)
     assert h["usd_30d"] == expected
-    assert (h["display"] is not None) == (expected >= 60)
+    assert h["display"] is not None
+    if expected < 0:
+        assert h["display"]["short"] == "Saved $0 in the last 30 days"
 
 
 def test_missing_inputs_read_as_zero_and_hide_display():
@@ -111,6 +114,27 @@ def test_display_30d_below_threshold_falls_to_tokens():
     assert d["kind"] == "tokens"
     assert d["short"] == "1.5M tokens kept out of context"
     assert d["long"] == d["short"]
+
+
+def _unpriced(usd, tokens, **action):
+    s = _summary(usd_action=usd, tokens=tokens)
+    s["action_savings"].update(pricing_complete=False, **action)
+    return savings_headline.build(s)
+
+
+def test_a_missing_price_shows_tokens_instead_of_no_line_at_all():
+    h = _unpriced(5000.0, 55_101_358)
+    assert h["display"]["short"] == "55.1M tokens kept out of context"
+    assert h["usd_30d"] == 5000.0  # the amount itself is unchanged, only not quoted
+
+
+def test_a_missing_price_never_turns_a_loss_into_a_token_win():
+    h = _unpriced(-30.0, 55_101_358)
+    assert h["display"]["short"] == "Saved $0 in the last 30 days" and h["usd_30d"] == -30.0
+
+
+def test_a_missing_price_shows_no_line_while_costs_are_still_counted():
+    assert _unpriced(5000.0, 55_101_358, costs_pending=True)["display"] is None
 
 
 def test_display_null_below_all_thresholds():

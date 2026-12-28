@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, connector_cache
+from . import _compat, dashboard_restart
 
 def _parse_elapsed_time(elapsed_str):
     """Parse ps elapsed time format (dd-HH:MM:SS or HH:MM:SS or MM:SS) to seconds."""
@@ -86,20 +86,20 @@ def _find_session_version_for_pid(pid):
     if not projects_base.exists():
         return None
 
-    # Get process start time for correlation
+    # Direct callers without an inventory still need a start time.
+    from . import report_work
+    started = report_work.inventory_start(pid)
     try:
-        result = _measure_facade.subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True, text=True, timeout=5,
-            # Force C locale so ps emits English lstart regardless of host
-            # locale (e.g. he_IL.UTF-8 emits Hebrew month names).
-            env={**_measure_facade.os.environ, "LC_ALL": "C", "LC_TIME": "C"}, creationflags=_measure_facade._NO_WINDOW,
-        )
-        if result.returncode != 0:
-            return None
-        lstart_str = result.stdout.strip()
-        # Parse "Fri Feb 27 10:18:43 2026"
-        proc_start = _measure_facade.datetime.strptime(lstart_str, "%a %b %d %H:%M:%S %Y")
+        if not started:
+            result = _measure_facade.subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(pid)],
+                capture_output=True, text=True, timeout=5,
+                env={**_measure_facade.os.environ, "LC_ALL": "C", "LC_TIME": "C"}, creationflags=_measure_facade._NO_WINDOW,
+            )
+            if result.returncode != 0:
+                return None
+            started = result.stdout.strip()
+        proc_start = _measure_facade.datetime.strptime(started, "%a %b %d %H:%M:%S %Y")
         proc_start_ts = proc_start.timestamp()
     except (_measure_facade.subprocess.SubprocessError, ValueError, OSError):
         return None
@@ -1421,15 +1421,12 @@ def _collect_health_data():
         if running_sessions is None:
             return None
 
-    # Version enrichment per session. _find_session_version_for_pid relies
-    # on POSIX /proc-style discovery, so on Windows we set version=None.
-    # Future: Windows version probe via Get-Process ProductVersion.
     if system == "Windows" or runtime == "codex":
         for session in running_sessions:
             session["version"] = None
     else:
-        for session in running_sessions:
-            session["version"] = _measure_facade._find_session_version_for_pid(session["pid"])
+        from . import report_work
+        report_work.session_versions(_measure_facade, running_sessions)
 
     # Zero-subprocess fallback: if `claude --version` could not run (locked-down
     # PATH, sandbox, transient spawn failure), the running session JSONLs still
@@ -1851,16 +1848,9 @@ def _revalidate_terminal_cli(session, identity=None):
 
 
 def _parse_kill_stale_args(args):
-    """(hours, dry_run, include_orphans) from the `kill-stale` argv tail."""
-    _measure_facade = _compat.facade()
-    hours = 12
-    for i, a in enumerate(args):
-        if a == "--hours" and i + 1 < len(args):
-            try:
-                hours = int(args[i + 1])
-            except ValueError:
-                pass
-    return hours, "--dry-run" in args, "--include-orphans" in args
+    from . import session_cleanup
+    options = session_cleanup.parse(args)
+    return options.hours, options.dry_run, options.include_orphans
 
 
 def _kill_stale_owns(session):
@@ -1872,7 +1862,7 @@ def _kill_stale_owns(session):
     return session.get("uid") == _measure_facade.os.geteuid()
 
 
-def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None):
+def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None, *, confirmation=None):
     """Kill Claude Code sessions that have been idle longer than threshold_hours.
 
     Selection uses the session record's idle time when Claude Code provides
@@ -1887,25 +1877,20 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
     _measure_facade = _compat.facade()
     import signal
 
-    if _measure_facade.detect_runtime() == "codex":
-        print("\n  Codex processes can host multiple active tasks. Process age cannot identify stale tasks; automatic termination is disabled.")
-        return
+    if _measure_facade.detect_runtime() != "claude":
+        print("\n  Outside Claude Code, automatic termination is disabled. Codex processes can host multiple active tasks.")
+        return False
     health = _measure_facade._collect_health_data()
     if health is None:
         print("\n  Session health check is not supported on this platform.")
         return
 
-    # Only ever act on this user's own processes. `ps -e` lists everyone's; as root on
-    # a shared box that would otherwise reach another user's conversation. A POSIX
-    # session whose owner is unknown is treated as not ours. The Windows collectors
-    # carry no owner (see the closing message below).
+    # POSIX ps includes other users. Require the current effective UID.
     running = [s for s in health["running_sessions"] if _measure_facade._kill_stale_owns(s)]
     threshold_seconds = threshold_hours * 3600
 
     def _age_seconds(s):
-        # Inactivity seconds for selection: the session record's idle time when
-        # Claude Code provides one (attached as s["activity"]), else the
-        # historical elapsed-since-start. None when neither signal exists.
+        # Use process age only for sessions with no record.
         act = s.get("activity") or {}
         if act.get("source") not in (None, "none"):
             return act.get("idle_seconds")
@@ -1930,7 +1915,8 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         if fresh.get("source") == "none":
             return not (fresh.get("reason") == "missing" and first.get("source") in (None, "none")
                         and first.get("reason", "missing") == "missing")
-        if not fresh.get("verified") or fresh.get("status") != "idle":
+        if (not fresh.get("verified") or fresh.get("status") != "idle"
+                or session_cleanup.evidence(first) != session_cleanup.evidence(fresh)):
             return True
         idle = fresh.get("idle_seconds")
         return idle is None or idle <= threshold_seconds
@@ -1986,6 +1972,9 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         print(f"    {_measure_facade._measure_cli('kill-stale', '--include-orphans', '--hours', str(threshold_hours))}   (add --dry-run to preview)")
 
     if not stale:
+        if confirmation is not None:
+            print('No approved targets remain. Nothing terminated.')
+            return False
         if protected or held_orphans:
             print(f"\n  No terminable stale sessions found (threshold: {threshold_hours}h).")
             return
@@ -2000,15 +1989,17 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         idle_col = f"  idle {idle}" if idle else ""
         print(f"    PID {s['pid']:<7d}  {s['elapsed_human']:>10s}{idle_col}  v{s.get('version') or '?':<10s}  {flags}")
 
+    from . import session_cleanup
     if dry_run:
         print(f"\n  Dry run. Would kill {len(stale)} process{'es' if len(stale) != 1 else ''}.")
-        print("  Run without --dry-run to terminate them.\n")
-        return
+    if not session_cleanup.approved(_measure_facade, stale, threshold_hours, include_orphans, dry_run, confirmation):
+        return False
+    if dry_run:
+        return True
 
     if ancestry_unknown:
-        print("\n  Could not read this process's ancestry, so a candidate cannot be ruled out as the")
-        print("  conversation this command is running inside of. Nothing was terminated.\n")
-        return
+        print("\n  Could not read this process's ancestry. Nothing was terminated.\n")
+        return False
 
     killed = 0
     for s in stale:
@@ -2045,6 +2036,7 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
             print("  other accounts' sessions.\n")
         else:
             print("  Your active terminal sessions are unaffected.\n")
+    return killed == len(stale)
 
 
 def _read_plugin_version(default=None):
@@ -2498,6 +2490,7 @@ The SessionEnd hook regenerates the HTML file; this daemon just serves what's on
 # NameError and the health route crashed on every call). Exposed as a cheap
 # constant the non-blocking health route can answer from without doing work.
 TOKEN_OPTIMIZER_DAEMON_VERSION = "{_measure_facade.TOKEN_OPTIMIZER_VERSION}"
+{dashboard_restart.quiet_lines(_measure_facade)}
 import hmac
 import http.server
 import json
@@ -3156,12 +3149,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._json_response(500, {{"ok": False, "msg": result.stderr.strip()}})
             return
         if clean in ("api/skill/archive", "api/skill/restore", "api/mcp/disable", "api/mcp/enable"):
-            # Skill/MCP management. The dashboard POSTs here; the daemon proxies
-            # to `measure.py api-manage <endpoint> <name>` (single runtime-aware
-            # source of truth) and forwards its JSON. Previously these paths fell
-            # through to the 403 below, which the page surfaced as a misleading
-            # "Authentication failed" -- breaking skill/MCP toggles for every
-            # daemon user even though auth was fine.
+            # The backend validates the displayed MCP snapshot under the config lease.
             length = int(self.headers.get("Content-Length", 0))
             if length > 4096:
                 self._json_response(413, {{"ok": False, "msg": "payload too large"}})
@@ -3180,9 +3168,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._json_response(400, {{"ok": False, "msg": "invalid name"}})
                 return
             endpoint = clean[len("api/"):]  # e.g. "skill/archive"
+            binding = body.get("binding")
+            approval = [binding] if isinstance(binding, str) and _re.fullmatch("[0-9a-f]{{64}}", binding) else []
             try:
                 result = subprocess.run(
-                    [sys.executable, _resolve_measure_py(), "api-manage", endpoint, name],
+                    [sys.executable, _resolve_measure_py(), "api-manage", endpoint, name, *approval],
                     capture_output=True, text=True, timeout=15,
                     creationflags=_NO_WINDOW
                 )
@@ -3741,6 +3731,7 @@ def _reclaim_posix_daemon_port(port=None, script_name=None):
                 _measure_facade.os.kill(pid, _measure_facade.signal.SIGTERM)
             except (ProcessLookupError, PermissionError, OSError):
                 continue
+            dashboard_restart.record(_measure_facade, "stop", "port holder asked to exit", stopped_pid=pid, port=port)
             # Give the old process a moment to release the port.
             _measure_facade.time.sleep(0.5)
 
@@ -3875,7 +3866,9 @@ def _install_launchd_daemon(dry_run=None, soft_fail=None, effective_host=None):
             _measure_facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
             _measure_facade.DAEMON_LOG_DIR.mkdir(parents=True, exist_ok=True)
             daemon_script = _measure_facade.SNAPSHOT_DIR / "dashboard-server.py"
-            script_changed = _measure_facade._write_file_if_changed(daemon_script, _measure_facade._generate_daemon_script(), 0o755)
+            script_changed = False
+            if not (soft_fail and dashboard_restart.outranked(_measure_facade)):
+                script_changed = _measure_facade._write_file_if_changed(daemon_script, _measure_facade._generate_daemon_script(), 0o755)
             _measure_facade.LAUNCH_AGENTS_DIR.mkdir(parents=True, exist_ok=True)
             plist_changed = _measure_facade._write_file_if_changed(_measure_facade.PLIST_PATH, _measure_facade._generate_plist())
         except OSError as e:
@@ -3894,6 +3887,10 @@ def _install_launchd_daemon(dry_run=None, soft_fail=None, effective_host=None):
             print(f"    http://localhost:{_measure_facade.DAEMON_PORT}/token-optimizer")
             return True
 
+        # The silent self-install restored the files; a live dashboard keeps running.
+        if soft_fail and dashboard_restart.leave_running(_measure_facade):
+            return True
+        dashboard_restart.record(_measure_facade, "replace", "install")
         # Stop existing daemon if running (bootout is idempotent -- non-zero
         # exit when nothing is loaded is expected and ignored).
         try:
@@ -5637,6 +5634,7 @@ def cleanup(dry_run=None, this_install_only=None):
                     pass
                 for _path in _gone:
                     print(f"  Deleted: {_path}")
+    from . import connector_cache
     connector_cache.remove(_measure_facade, this_install_only, dry_run)  # derived data
     print()
 
@@ -5662,13 +5660,8 @@ def cleanup(dry_run=None, this_install_only=None):
             if backed is None:
                 print(f"    WARNING: could not back up settings.json; entries left in place.")
             else:
-                # Re-read under the backup, re-remove, write atomically.
-                #
-                # A failed re-read yields {} ("unknown"), and
-                # writing that would erase every key the user owns. Refuse to
-                # write on a bad read and say so -- their entries stay in
-                # place, which is recoverable; an emptied settings.json is not.
-                fresh, _, read_ok = _measure_facade._read_settings_json_checked()
+                # Bind this write to the post-backup read, never a previous edit's snapshot.
+                fresh, read_ok = _measure_facade._read_settings_for_write()
                 if not read_ok:
                     print(
                         "    WARNING: settings.json became unreadable (malformed "
@@ -5730,6 +5723,40 @@ def cleanup(dry_run=None, this_install_only=None):
                 print(f"    Nothing to remove ({_sc_undo.get('state')})")
     except Exception as _sc_exc:
         print(f"    WARNING: subagent cache undo failed: {_sc_exc}")
+    print()
+
+    # 2c. Skill-listing overrides: remove ONLY TO-owned entries from settings.json,
+    # then remove the derived skill-listing-policy state directory.
+    print("  [2c/3] Skill-listing overrides (skillOverrides)")
+    try:
+        import skill_listing_policy as _slp
+        _sl_res = _slp.cleanup_preview_and_revert(
+            _measure_facade, dry_run=bool(dry_run), this_install_only=bool(this_install_only),
+        )
+        if dry_run:
+            _sl_owned = _sl_res.get("owned_keys") or []
+            if _sl_owned:
+                print(f"    Would remove: {len(_sl_owned)} TO-owned skillOverrides entry(s)")
+            else:
+                print("    Nothing to remove (no TO-owned skillOverrides entries)")
+            for _pdir in _sl_res.get("policy_dirs") or ():
+                print(f"    Would delete: {_pdir}")
+        elif _sl_res.get("changed"):
+            print(f"    Removed: {len(_sl_res.get('removed_keys') or ())} TO-owned skillOverrides entry(s)")
+            if _sl_res.get("backup_path"):
+                print(f"    Backup: {_sl_res['backup_path']}")
+            for _pdir in _sl_res.get("removed_policy_dirs") or ():
+                print(f"    Deleted: {_pdir}")
+        elif _sl_res.get("state") == "platform_gap":
+            print("    Skipped: not Claude Code")
+        else:
+            print(f"    Nothing to remove ({_sl_res.get('state')})")
+            for _pdir in _sl_res.get("removed_policy_dirs") or ():
+                print(f"    Deleted: {_pdir}")
+        for _err in _sl_res.get("errors") or ():
+            print(f"    WARNING: {_err}")
+    except Exception as _sl_exc:
+        print(f"    WARNING: skill-listing revert failed: {_sl_exc}")
     print()
 
     # 3. Manifests
@@ -5903,7 +5930,7 @@ def _ensure_dashboard_daemon(force=None):
     # quick attempt with NO inter-retry sleep is all we can afford.
     alive = _measure_facade._verify_daemon_port(timeout_seconds=1, retries=1, retry_sleep=0)
     if installed and alive:
-        return "noop-healthy"
+        return dashboard_restart.settle(_measure_facade, system)
 
     # A repair is due. Refuse it (before stamping the throttle) when the
     # account's job belongs to another install: writing ours would re-point it.
@@ -5928,6 +5955,9 @@ def _ensure_dashboard_daemon(force=None):
         except Exception:
             pass
 
+    # systemd's installer stops the unit first. Never do that to a live dashboard.
+    if not installed and system == "Linux" and dashboard_restart.leave_running(_measure_facade):
+        return "noop-healthy"
     if installed:
         # Installed but dead -> restart (lock-free, idempotent).
         # 'restart-failed' is NOT
@@ -6641,20 +6671,11 @@ def _restart_dashboard_daemon(system):
     'restart-stale' (service restart ran but the OLD version is still serving),
     or 'restart-failed'. Never raises.
 
-    WHY REAP FIRST: `launchctl kickstart -k` only restarts the launchd job's OWN
-    child. An orphaned dashboard-server.py -- from a prior label, a manual
-    launch, or ANOTHER runtime (Codex/OpenCode) on the same port -- survives the
-    restart and keeps binding DAEMON_PORT, serving the dashboard from its old
-    hardcoded measure.py path (the silent version-skew drift). Reaping the port
-    holder BEFORE restart frees the port so the service manager's fresh child
-    can bind. The reaper only SIGTERMs our own dashboard-server.py and never a
-    foreign process, so this is safe.
-
-    IDEMPOTENCY / RACE GUARD: if the port is ALREADY serving the current version
-    -- e.g. a sibling SessionStart just restarted it -- do nothing and report
-    success. Without this, two near-simultaneous sessions race: session B's reap
-    would SIGTERM session A's freshly-bound correct daemon, causing a restart
-    flap. Checking the served version first makes the whole restart idempotent.
+    WHETHER to restart is decided in dashboard_restart.decide(): an older install
+    never replaces a newer one, and a slow or starting dashboard is left alone
+    (returns 'noop-newer', 'noop-busy' or 'noop-starting'). A replacement stops
+    the port holder first, because an orphan from another label or runtime
+    survives the service manager's restart and keeps the port.
     """
     _measure_facade = _compat.facade()
     if _measure_facade._daemon_snapshot_sandboxed():
@@ -6663,32 +6684,29 @@ def _restart_dashboard_daemon(system):
         # Already current (a sibling session fixed it)? Do not reap/restart,
         # and do not pay for the job check below (`schtasks /Query` on
         # Windows): nothing is about to be written.
-        if _measure_facade._daemon_served_version() == _measure_facade.TOKEN_OPTIMIZER_VERSION:
+        served = _measure_facade._daemon_served_version()
+        if served == _measure_facade.TOKEN_OPTIMIZER_VERSION:
             return "restarted"
         # About to reap and restart: refuse when the job is another install's.
         if _measure_facade._scheduler_install_refused():
             return "noop-sandbox"
 
-        # Reap our own orphaned port-holder first (never a foreign process).
-        try:
-            _measure_facade._reclaim_posix_daemon_port()
-        except Exception:
-            pass
+        action, reason = dashboard_restart.decide(_measure_facade, served)
+        if action == "leave":
+            return reason
+        if system not in ("Darwin", "Linux", "Windows"):
+            return "restart-failed"
+        dashboard_restart.record(_measure_facade, action, reason)
+        if action == "replace":
+            # Our own port holder only, never a foreign process.
+            try:
+                _measure_facade._reclaim_posix_daemon_port()
+            except Exception:
+                pass
 
         _run_result = None  # Windows-only landing signal (schtasks /Run rc)
-        if system == "Darwin":
-            uid = _measure_facade.subprocess.run(
-                ["id", "-u"], capture_output=True, text=True, creationflags=_measure_facade._NO_WINDOW
-            ).stdout.strip()
-            _measure_facade.subprocess.run(
-                ["launchctl", "kickstart", "-k", f"gui/{uid}/{_measure_facade.DAEMON_LABEL}"],
-                capture_output=True, timeout=5, creationflags=_measure_facade._NO_WINDOW,
-            )
-        elif system == "Linux":
-            _measure_facade.subprocess.run(
-                ["systemctl", "--user", "restart", _measure_facade.SYSTEMD_UNIT_NAME],
-                capture_output=True, timeout=10, creationflags=_measure_facade._NO_WINDOW,
-            )
+        if system in ("Darwin", "Linux"):
+            dashboard_restart.run_posix(_measure_facade, system, action)
         elif system == "Windows":
             _measure_facade.subprocess.run(
                 ["schtasks", "/End", "/TN", _measure_facade.WINDOWS_TASK_NAME],
@@ -6706,8 +6724,6 @@ def _restart_dashboard_daemon(system):
                 ["schtasks", "/Run", "/TN", _measure_facade.WINDOWS_TASK_NAME],
                 capture_output=True, timeout=5, creationflags=_measure_facade._NO_WINDOW,
             )
-        else:
-            return "restart-failed"
 
         # Verify the restart LANDED: the process now serving DAEMON_PORT must
         # report the CURRENT version. None (unknown -- no HTTP, or a pre-fix
@@ -6715,6 +6731,7 @@ def _restart_dashboard_daemon(system):
         # never a false 'restart-stale'; the reap above already handles those.
         served = _measure_facade._daemon_served_version()
         if served is not None and served != _measure_facade.TOKEN_OPTIMIZER_VERSION:
+            dashboard_restart.note_unresolved(_measure_facade)
             return "restart-stale"
         # A nonzero `schtasks /Run` with nothing
         # serving the port is a DEMONSTRABLY failed restart (e.g. a disabled
@@ -6779,4 +6796,6 @@ def _apply_daemon_restart_outcome(restart_status):
         return ("stale",
                 f"daemon still serving a stale version after auto-update "
                 f"({escalated}); run: measure.py setup-daemon")
+    if str(restart_status).startswith("noop-"):
+        return ("ok", f"dashboard left running ({restart_status[5:]})")
     return ("failed", "daemon restart failed after auto-update")

@@ -3248,7 +3248,6 @@
         "_compute_baseline_state",
         "_estimate_before_after_savings",
         "_estimate_cache_drop_savings",
-        "_estimate_uncaptured_runtime",
         "_mix_from_session_rows",
         "_session_output_fraction",
         "_short_session_pool_savings"
@@ -4364,8 +4363,6 @@
         "_estimate_before_after_savings",
         "_estimate_behavioral_savings",
         "_estimate_handover_rerun_savings",
-        "_estimate_retrieval_serve_savings",
-        "_estimate_uncaptured_runtime",
         "_get_merged_savings",
         "_get_savings_summary",
         "_mix_from_session_rows",
@@ -8659,17 +8656,6 @@
           "sha256": "7a2aa4d231a9bc4eedabdf78c146ed918259b9eef96b5ab39c1885d21315f9c9"
         },
         {
-          "name": "_estimate_uncaptured_runtime",
-          "module": "savings",
-          "lane": 3,
-          "start": 54517,
-          "end": 54594,
-          "kind": "FunctionDef",
-          "signature": "def _estimate_uncaptured_runtime(days=30, compression=None, savings=None):",
-          "global_declarations": [],
-          "sha256": "4f3cb4a290a5d0f68f4d7232427234236bd56a7a454f13d68c2ef034214b6db6"
-        },
-        {
           "name": "_estimate_behavioral_savings",
           "module": "savings",
           "lane": 3,
@@ -8703,17 +8689,6 @@
           "sha256": "d79524c714c45547554195ac642fac4b421d3319820ec9cec3810efb67e69a19"
         },
         {
-          "name": "_estimate_retrieval_serve_savings",
-          "module": "savings",
-          "lane": 3,
-          "start": 54855,
-          "end": 54943,
-          "kind": "FunctionDef",
-          "signature": "def _estimate_retrieval_serve_savings(days=30):",
-          "global_declarations": [],
-          "sha256": "b4e298bcbf73a3d26ee4b3eb21855ab7fc1005138109f42cbde5480a816d97ec"
-        },
-        {
           "name": "_sum_tool_calls",
           "module": "savings",
           "lane": 3,
@@ -8723,17 +8698,6 @@
           "signature": "def _sum_tool_calls(days=30):",
           "global_declarations": [],
           "sha256": "978694e68a694279f1ba5a66b612cecbccc215758356613b4ad676bf2cdaf0e0"
-        },
-        {
-          "name": "_estimate_output_waste",
-          "module": "savings",
-          "lane": 3,
-          "start": 55865,
-          "end": 55905,
-          "kind": "FunctionDef",
-          "signature": "def _estimate_output_waste(days=30):",
-          "global_declarations": [],
-          "sha256": "c3de586af11f9f55c93a3062a784f9661d9040cd5f114476326a49e09124e9c6"
         },
         {
           "name": "_estimate_cache_drop_savings",

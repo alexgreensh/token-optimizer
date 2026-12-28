@@ -12,7 +12,9 @@ import os
 import re
 import sqlite3
 import threading
+import time
 
+LISTING_S = 60
 COMMANDS = ("savings", "pilot-report", "dashboard")
 _NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
@@ -67,6 +69,13 @@ def forget():
         _run.tables.clear()
 
 
+def drop(table):
+    """Drop one table of remembered values, when this run has just changed what it says."""
+    run = _active()
+    if run is not None:
+        run.tables.pop(table, None)
+
+
 def _active():
     run = _run
     if run is not None and run.owner == (os.getpid(), threading.get_ident()):
@@ -89,11 +98,39 @@ def memo(table, key, compute):
     return values[key]
 
 
+def for_a_minute(table, key, compute):
+    """compute(), then the same answer for LISTING_S. For facts about sessions that are
+    being written while the report runs: its parts agree, and a build that takes minutes
+    looks again. The caller must not change the answer."""
+    active = _active()
+    if active is None:
+        return compute()
+    values = active.tables.setdefault(table, {})
+    if key not in values or time.monotonic() - values[key][0] > LISTING_S:
+        values[key] = (time.monotonic(), compute())
+    return values[key][1]
+
+
+def one_listing(find):
+    """Wrap the transcript listing: the parts of one report walk the folders once."""
+    @functools.wraps(find)
+    def run(days=None):
+        from . import _compat
+        facade = _compat.facade()
+        if _active() is None:
+            return find(days=days)
+        key = (str(facade.CLAUDE_DIR), days, facade.detect_runtime(), bool(facade._use_codex_session_adapter()))
+        rows, facade._last_jsonl_scan_incomplete = for_a_minute("listing", key, lambda: (
+            tuple(find(days=days)), getattr(facade, "_last_jsonl_scan_incomplete", False)))
+        return list(rows)
+    return run
+
+
 def signature(path):
     """What a transcript's parsed content depends on, or None when unreadable."""
     try:
         stat = os.stat(path)
-        return (str(path), stat.st_mtime_ns, stat.st_size)
+        return (str(path), stat.st_mtime_ns, stat.st_size, stat.st_ino)
     except OSError:
         return None
 
@@ -110,6 +147,9 @@ def file_memo(table, path, key, compute):
         return values[sign, key]
     value = compute()
     if signature(path) == sign:
+        # Per-turn lists can dwarf the HTML. Older entries live in report-inputs.db.
+        if len(values) >= 32:
+            values.pop(next(iter(values)))
         values[sign, key] = value
     return value
 

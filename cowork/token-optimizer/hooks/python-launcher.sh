@@ -14,6 +14,16 @@
 # longer flash. See _maybe_swap_to_pythonw for the constraints.
 # Exits 127 with a diagnostic message if none found.
 
+# Bash runs a script while it reads it. If a plugin update is replacing this
+# file, a half-written one would end in a syntax error, exit 2, which a host
+# reads as "block". So: only a whole file runs, and only our own exec'd Python
+# may end with anything but 0 (a successful exec never runs this trap).
+trap 'exit 0' EXIT
+# $(<file) reads it at once; `read -d ''` goes byte by byte, 30 ms more per hook.
+{ _self=$(<"$0"); } 2>/dev/null || :
+case "$_self" in *"# end of python-launcher"*) ;; "#!/usr/bin/env bash"*) exit 0 ;; esac
+unset _self
+
 set -eu
 # A failed `exec` (bad shebang, file gone between discovery and exec, ENOEXEC)
 # must return to the caller instead of terminating the shell non-zero, so
@@ -22,23 +32,100 @@ set -eu
 # _try_exec below is the other half.
 shopt -s execfail
 
+# MCP PreToolUse fast path: emit the neutral response without starting Python
+# when host-disable, Cowork stand-down, consent, and holdout guards are provably
+# satisfied. Returns cleanly to fall through to Python on any uncertainty.
+if [ "$#" -eq 3 ] && [ "${2-}" = "skills/token-optimizer/scripts/refetch_guard.py" ] && [ "${3-}" = "--quiet" ]; then
+    _mcp_fast="${0%/*}/mcp-preflight.sh"
+    if [ -r "$_mcp_fast" ]; then
+        { _mcp_code=$(<"$_mcp_fast"); } 2>/dev/null || :
+        # Only a whole file: a half-written one is a syntax error under set -e.
+        case "$_mcp_code" in *"
+_mcp_preflight_try \"\$@\""*) eval "$_mcp_code" ;; esac
+        unset _mcp_code
+    fi
+fi
+
+# The same text as in hooks.json (tests/test_hook_start_guard.py compares them).
+_TO_START='import sys;exec("a=sys.argv[1:];c=None\nwhile a and a[0].endswith((\"/fast_dispatch.py\",\"/run.py\")):\n try:\n  with open(a[0],\"rb\") as f: s=f.read()\n  if not s: raise ValueError\n  c=compile(s,a[0],\"exec\");break\n except (OSError,SyntaxError,ValueError): a=a[1:]\nif c is None: sys.exit(0)\nsys.argv=a;__file__=a[0]\nif not sys.flags.isolated and not getattr(sys.flags,\"safe_path\",0): sys.path[0]=a[0].rpartition(\"/\")[0]\ntry: exec(c)\nexcept Exception:\n if s.rstrip().endswith(b\"main())\"): raise\n sys.exit(0)")'
+
 # _try_exec <interpreter> [args...] -- exec, returning 1 if the exec fails.
 # bash 3.2 (macOS /bin/bash) exits the shell on a failed `exec` whenever errexit
 # is on, even with execfail and even when the call sits in an `||` list. So
 # errexit is dropped for the exec itself and restored on the only path that
 # returns (a failed exec). A successful exec never returns.
 _try_exec() {
-    local script="${2-}"
-    [ "$script" != "-3" ] || script="${3-}"
+    local _arg script="" _skip_next=0
+    local _i=0
+    for _arg in "$@"; do
+        _i=$((_i + 1))
+        [ "$_i" -gt 1 ] || continue
+        if [ "$_skip_next" -eq 1 ]; then
+            _skip_next=0
+            continue
+        fi
+        case "$_arg" in
+            -X) _skip_next=1; continue ;;
+            -3|-S|-I|-E|-s) continue ;;
+            *) script="$_arg"; break ;;
+        esac
+    done
     # Python exits 2 on a missing script, and a host reads 2 as "block".
     case "$script" in
         hooks/run.py|*[/\\]hooks[/\\]run.py) [ -r "$script" ] || exit 0 ;;
+    esac
+    # The file can still go between that check and Python opening it. _TO_START
+    # opens it inside Python, where a missing or half-written one ends in 0.
+    case "${OSTYPE-}:$script" in
+        darwin*:*/hooks/run.py|linux*:*/hooks/run.py|darwin*:*/hooks/fast_dispatch.py|linux*:*/hooks/fast_dispatch.py)
+            set -- "${@:1:$((_i - 1))}" -c "$_TO_START" "${@:$_i}" ;;
     esac
     set +e
     exec "$@"
     set -e
     return 1
 }
+
+# Lean POSIX fast path: runs BEFORE parsing the 500+ lines of Windows/cache
+# discovery below and uses pure bash builtins (ZERO forks, ZERO subshells).
+# Only shortcuts when no explicit override is set and the FIRST python3 on PATH
+# is a trusted system binary; shims, overrides, Windows and CLI commands fall
+# through to the full ladder. Uses `-S -I -X utf8` when PYTHONPATH/PYTHONSTARTUP
+# are unset so hooks skip site.py/user-site and hostile env injection.
+if [ "$#" -ge 2 ] && [ -z "${TOKEN_OPTIMIZER_PYTHON:-}" ]; then
+    case "${1-}" in
+        */hooks/run.py)
+            [ -r "$1" ] || exit 0
+            case "${OSTYPE-}" in
+                darwin*|linux*)
+                    _fp_ifs=$IFS _fp_py=""
+                    IFS=:
+                    for _fp_d in ${PATH:-}; do
+                        [ -n "$_fp_d" ] || _fp_d="."
+                        if [ -x "$_fp_d/python3" ] && [ ! -d "$_fp_d/python3" ]; then
+                            _fp_py="$_fp_d/python3"
+                            break
+                        fi
+                    done
+                    IFS=$_fp_ifs
+                    case "$_fp_py" in
+                        /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3)
+                            if [ -f "$_fp_py" ] && [ -s "$_fp_py" ]; then
+                                export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+                                _fp_fast="${1%/*}/fast_dispatch.py"
+                                if [ -z "${PYTHONPATH:-}" ] && [ -z "${PYTHONSTARTUP:-}" ]; then
+                                    if [ -r "$_fp_fast" ]; then
+                                        _try_exec "$_fp_py" -S -I -X utf8 "$_fp_fast" "$@" || :
+                                    fi
+                                    _try_exec "$_fp_py" -S -I -X utf8 "$@" || :
+                                else
+                                    _try_exec "$_fp_py" -X utf8 "$@" || :
+                                fi
+                            fi ;;
+                    esac ;;
+            esac ;;
+    esac
+fi
 # Extglob enables +([0-9]) in the version-number case patterns below so
 # the glob is anchored to the path-component boundary. Without it, * in a
 # case pattern crosses / and Python[23]* matches Python3-evil/python.exe.
@@ -332,25 +419,21 @@ _cache_dir_ready() {
 # accumulated 174 files); keying on the candidate set dedupes every PATH that
 # yields the same discovery answer while still separating PATHs whose answers
 # can differ. No candidates still gets a stable key -- the direct-probe
-# fallback result is equally cacheable. Bash builtins only ([ -e ] on the
-# py* glob + [ -x -s ]): this runs on every cache HIT, so no utilities and
+# fallback result is equally cacheable. Bash builtins only (check exact
+# names with -x and -s): this runs on every cache HIT, so no utilities and
 # no subshells may be used here.
 _python_candidate_paths() {
-    local dir f base IFS=: win_exts=""
+    local dir f IFS=:
+    local -a names=(python3 python py python3.exe python.exe py.exe)
     _CAND_PATHS=""
-    if _is_msys_platform; then win_exts=1; fi
+    if _is_msys_platform; then
+        names+=(python3.bat python3.cmd python.bat python.cmd py.bat py.cmd)
+    fi
     for dir in ${PATH:-}; do
         [ -n "$dir" ] || dir="."
-        for f in "$dir"/py*; do
-            # Non-matching globs return the literal pattern; [ -e ] rejects it.
-            [ -e "$f" ] || continue
-            base=${f##*/}
-            case "$base" in
-                python3|python|py|python3.exe|python.exe|py.exe) ;;
-                python3.bat|python3.cmd|python.bat|python.cmd|py.bat|py.cmd)
-                    [ -n "$win_exts" ] || continue ;;
-                *) continue ;;
-            esac
+        # A glob scans every directory entry, even in huge bin directories.
+        for f in "${names[@]}"; do
+            f="$dir/$f"
             [ -x "$f" ] && [ -s "$f" ] || continue
             # Key on the dir once even when it holds several names: discovery's
             # answer is the dir ORDER, and which name wins inside a dir is
@@ -582,6 +665,17 @@ _exec_cached_interpreter() {
         _try_exec "$interp" -3 "$@"
         return 1
     fi
+    if ! _is_msys_platform && [ "${1-}" != "" ]; then
+        case "${1-}" in
+            */hooks/run.py)
+                if [ -z "${PYTHONPATH:-}" ] && [ -z "${PYTHONSTARTUP:-}" ]; then
+                    _try_exec "$interp" -S -I -X utf8 "$@"
+                    return 1
+                fi
+                _try_exec "$interp" -X utf8 "$@"
+                return 1 ;;
+        esac
+    fi
     _try_exec "$interp" "$@"
 }
 
@@ -623,32 +717,32 @@ _exec_discovered_interpreter() {
         _try_exec "$interp" -3 "$@"
         return 1
     fi
+    if ! _is_msys_platform && [ "${1-}" != "" ]; then
+        case "${1-}" in
+            */hooks/run.py)
+                if [ -z "${PYTHONPATH:-}" ] && [ -z "${PYTHONSTARTUP:-}" ]; then
+                    _try_exec "$interp" -S -I -X utf8 "$@"
+                    return 1
+                fi
+                _try_exec "$interp" -X utf8 "$@"
+                return 1 ;;
+        esac
+    fi
     _try_exec "$interp" "$@"
 }
 
-# Explicit user override. pyenv / asdf / conda / venv interpreters, and Codex
-# Desktop's bundled runtime, live outside the PATH-hijack safe-prefix allow-list
-# and are otherwise rejected. Naming one in TOKEN_OPTIMIZER_PYTHON is an explicit
-# trust decision by the user, so it bypasses the allow-list, but we still verify
-# it is genuinely a Python 3 before exec so a stale/broken/wrong override degrades
-# instead of wedging. The compound `if` keeps set -e from aborting when the probe
-# fails.
-#
-# The probe MUST be Python-specific. A bare `-c ''` is not: POSIX shells
-# (/bin/sh, bash, dash, ksh) also accept `-c ''` and exit 0, so a probe of `''`
-# would pass for a shell, then `exec /bin/sh run.py` parses run.py as shell and
-# exits non-zero (2) -- a BLOCKING hook, the exact wedge this file exists to
-# prevent. `import sys; ...` fails on any shell (`import: not found`) and only a
-# real Python 3 (version_info[0] >= 3) exits 0, so only Python is ever exec'd.
+# Explicit user override (see above for the common POSIX fast path).
+# pyenv / asdf / conda / venv interpreters, and Codex Desktop's bundled runtime,
+# live outside the PATH-hijack safe-prefix allow-list and are otherwise rejected.
+# Naming one in TOKEN_OPTIMIZER_PYTHON is an explicit trust decision by the user,
+# so it bypasses the allow-list, but we still verify it is genuinely a Python 3
+# before exec so a stale/broken/wrong override degrades instead of wedging.
 if [ -n "${TOKEN_OPTIMIZER_PYTHON:-}" ]; then
     _ov="$TOKEN_OPTIMIZER_PYTHON"
     if [ -x "$_ov" ] && [ -s "$_ov" ] && \
        "$_ov" -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
-        # `|| :`: a failed exec falls through to normal discovery.
         _try_exec "$_ov" "$@" || :
     fi
-    # `|| :` so a failed write (stderr closed) cannot abort under `set -e` before
-    # we fall through to normal discovery.
     echo "token-optimizer: TOKEN_OPTIMIZER_PYTHON=$_ov is not a working Python 3; ignoring it" >&2 || :
 fi
 
@@ -830,3 +924,4 @@ echo "       or install Python 3 from https://python.org/ , then restart your ag
 # the shell, so the guarantee has to live here. Degrade cleanly instead: skip the
 # optimization and let the tool proceed. Diagnostics above went to stderr.
 exit 0
+# end of python-launcher

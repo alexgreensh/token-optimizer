@@ -846,27 +846,18 @@ function detectBadDecomposition(
 // Tier 3: Context composition (never-used skill detection)
 // ---------------------------------------------------------------------------
 
-/**
- * Detect installed skills that have never been invoked across recorded sessions.
- *
- * Severity is ratio-based: if >80% of installed skills are unused, the finding
- * is "high". If >60% are unused, "low". Otherwise "info" (treated as "low" since
- * Severity does not include "info"; clamped to "low").
- *
- * Savings estimate: each unused active skill costs ~100 tokens per message in
- * description-loading overhead (startup cost). We report total token overhead
- * across the unused set and $0 USD (token count is the actionable signal here).
- *
- * @param installed  List of active skill names (from SkillDetail.name, non-archived)
- * @param usageMap   Map of normalized skill name -> invocation count (from getSkillUsageHistory)
- */
+/** Detect installed skills never invoked across complete observed sessions. */
 export function detectUnusedSkills(
   installed: string[],
-  usageMap: Map<string, number>
+  usageMap: Map<string, number>,
+  options?: { coverageComplete?: boolean; hasOpaqueGenericSkillTool?: boolean }
 ): WasteFinding[] {
-  if (installed.length === 0) return [];
+  if (installed.length === 0 || usageMap.size === 0) return [];
+  if (options?.coverageComplete === false || options?.hasOpaqueGenericSkillTool) return [];
+  const hasGeneric = usageMap.has("skill") || usageMap.has("use_skill") || usageMap.has("run_skill");
+  const hasResolved = installed.some((n) => (usageMap.get(n.toLowerCase().trim()) ?? 0) > 0);
+  if (hasGeneric && !hasResolved && options?.coverageComplete !== true) return [];
 
-  // Normalize installed names the same way getSkillUsageHistory normalizes tool names
   const unused = installed.filter((name) => {
     const key = name.toLowerCase().trim();
     return !usageMap.has(key) || (usageMap.get(key) ?? 0) === 0;

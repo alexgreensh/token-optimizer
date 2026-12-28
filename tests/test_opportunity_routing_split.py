@@ -121,7 +121,7 @@ def _cli_summary(routing=None, concrete=True):
     }
     if concrete:
         s["structural_potential"] = {"cost_saved_usd": 10.0, "unused_skills": 4, "recoverable_tokens": 8000}
-        s["output_waste"] = {"cost_saved_usd": 5.0, "avoidable_writes": 3, "writes": 10}
+        s["stale_reads_reclaimable"] = {"cost_usd": 5.0, "tokens": 1000, "sessions": 1}
     if routing is not None:
         s["model_routing"].update(routing)
     return s
@@ -170,7 +170,7 @@ def test_cli_routing_only_has_no_concrete_total(measure, monkeypatch, capsys):
 
 def test_cli_single_concrete_item_prints_no_total(measure, monkeypatch, capsys):
     summary = _cli_summary(_ROUTING)
-    del summary["output_waste"]
+    del summary["stale_reads_reclaimable"]
     out = _cli_out(measure, monkeypatch, capsys, summary)
     block = out[out.index("COULD SAVE"):]
     assert not any(l.strip().startswith("= ") for l in block.splitlines())
@@ -230,7 +230,6 @@ def _savings(**over):
         },
         "structural_potential": {"cost_saved_usd": 20.0, "unused_skills": 5},
         "stale_reads_reclaimable": {"cost_usd": 15.0, "tokens": 120_000, "sessions": 6},
-        "output_waste": {"cost_saved_usd": 8.0, "avoidable_writes": 9, "writes": 30},
     }
     s.update(over)
     return s
@@ -243,9 +242,9 @@ def _big_number(html):
 
 def test_big_number_is_concrete_items_only():
     html = _render(_savings())
-    # 20 + 15 + 8 = $43; the $4,071 routing guess must not be in it.
-    assert _big_number(html) == "$43.00"
-    assert "$4,114" not in html and "$4,071" not in _big_number(html)
+    # 20 + 15 = $35; the $4,071 routing guess must not be in it.
+    assert _big_number(html) == "$35.00"
+    assert "$4,106" not in html and "$4,071" not in _big_number(html)
     assert "still on the table" in html
 
 
@@ -258,7 +257,7 @@ def test_routing_line_states_assumption_and_api_rate_dollars():
 
 def test_routing_only_shows_card_without_big_number():
     html = _render(_savings(
-        structural_potential={}, stale_reads_reclaimable={}, output_waste={},
+        structural_potential={}, stale_reads_reclaimable={},
     ))
     assert "Money on the table" in html
     assert _big_number(html) is None
@@ -270,7 +269,7 @@ def test_no_routing_potential_means_no_routing_line():
     s = _savings()
     s["model_routing"] = {"realized_cost_usd": 0.0}
     html = _render(s)
-    assert _big_number(html) == "$43.00"
+    assert _big_number(html) == "$35.00"
     assert "remaining Opus work" not in html
 
 

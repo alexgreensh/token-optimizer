@@ -1,16 +1,14 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards
+from . import _compat
 
 
 def _input_and_cached_read_rates(model, as_of=None):
-    """Return (input_rate, cached_read_rate) per-MTok for OpenAI/Gemini/code review
-    automatic-discount models, or None if the model isn't a priced non-Claude one.
+    """Return input and cached read rates per MTok for automatic discounts.
 
-    Used by the automatic_discount detector to price a cached-share collapse:
-    the lost cached tokens get re-billed at the full input rate instead of the
-    discounted cached rate.
+    Lost hits cost the input rate. Unpriced models and Claude return None.
     """
+    from . import dated_cards
     _measure_facade = _compat.facade()
     key = _measure_facade._normalize_openai_model_name(model)
     if key:
@@ -43,7 +41,6 @@ def _claude_rates_for_model(model, tier_data):
     if normalized and normalized in claude_models:
         return claude_models[normalized]
     return None
-
 
 def _get_cache_ttl_waste(days=None, collect_sessions=None):
     """Detect prompt-cache waste caused by cache-expiry.
@@ -83,6 +80,8 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
       }
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("cache_policy", "_get_cache_ttl_waste", days, collect_sessions)
     runtime = _measure_facade.detect_runtime()
     tier = _measure_facade._load_pricing_tier()
     tier_data = _measure_facade.PRICING_TIERS.get(tier, _measure_facade.PRICING_TIERS["anthropic"])
@@ -138,11 +137,6 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
     }
     session_detail = [] if collect_sessions else None  # W8 drill-down rows
 
-    # Resolve the session source for the active runtime. Claude reads Claude
-    # JSONL; Codex reads Codex rollouts (real cached_input_tokens + timestamps —
-    # see codex_session.parse_session_turns). Other platforms have no per-turn
-    # cache+timestamp source the Python engine can read; they are documented
-    # coverage gaps rendered from `coverage_gaps`.
     parse_fn = None
     if runtime not in _measure_facade._CACHE_WIRED_RUNTIMES:
         files = []
@@ -156,7 +150,8 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
         try:
             import codex_session
             files = [fp for fp, _m, _p in codex_session.find_all_jsonl_files(days=days)]
-            parse_fn = codex_session.parse_session_turns
+            parse_fn = lambda path: _measure_facade._report_work.cached(
+                "codex-ttl", path, lambda: codex_session.parse_session_turns(path))
         except Exception:
             files = []
     else:
@@ -1039,7 +1034,24 @@ def _keepwarm_write_tick_stamp(payload, now=None):
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)
@@ -1746,14 +1758,13 @@ def _keepwarm_avoided_write_usd(prefix_tokens, ttl_kind, model, elapsed_seconds)
     = prefix_tokens * input_rate * write_premium(ttl) * P(resume | elapsed).
     This is the right-hand side of the per-pause break-even inequality. Pure.
     """
-    _measure_facade = _compat.facade()
-    key = _measure_facade._keepwarm_model_norm(model)
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
+    _measure_facade = _compat.facade(); from . import keepwarm_economics
     premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(ttl_kind, _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
     try:
         prefix = max(0, int(prefix_tokens))
     except (TypeError, ValueError):
         prefix = 0
+    input_rate, _read = keepwarm_economics.token_prices(_measure_facade, model, prefix)
     write_rate = input_rate * premium
     return prefix * write_rate * _measure_facade._keepwarm_p_resume(elapsed_seconds)
 
@@ -1765,16 +1776,13 @@ def _keepwarm_ping_cost_est(prefix_tokens, model):
     write refresh we approximate as a fraction of the read. Conservative (slightly
     high) so break-even errs toward stopping. Pure.
     """
-    _measure_facade = _compat.facade()
-    key = _measure_facade._keepwarm_model_norm(model)
-    read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN.get(
-        key, _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN["sonnet"])
+    _measure_facade = _compat.facade(); from . import keepwarm_economics
     try:
         prefix = max(0, int(prefix_tokens))
     except (TypeError, ValueError):
         prefix = 0
     # Reserve 1,000 fresh input tokens for the ping's uncached overhead.
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN[key]
+    input_rate, read_rate = keepwarm_economics.token_prices(_measure_facade, model, prefix + 1000)
     return prefix * read_rate * 1.05 + 1000 * input_rate
 
 
@@ -1830,9 +1838,7 @@ def keepwarm_policy_decision(record, now, tripwire_state=None, history_stats=Non
     if elapsed >= 3 * 3600 or ping_count >= 3:
         return {"action": "stop", "reason": "hard-cap", "phase": "probe"}
     phase = "probe"
-    key = _measure_facade._keepwarm_model_norm(model)
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN[key]
-    read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN[key]
+    input_rate, read_rate = keepwarm_economics.token_prices(_measure_facade, model, prefix)
     premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(ttl_kind, _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
     avoided_reload = prefix * max(0.0, input_rate * premium - read_rate)
     ping_cost = _measure_facade._keepwarm_ping_cost_est(prefix, model)
@@ -2549,14 +2555,10 @@ def _keepwarm_replay_pause(pause, predictor_mode, now, project_resume_index=None
             # Price it at the realized avoided write (full prefix at the write
             # premium), NOT the P(resume)-discounted expectation -- this pause DID
             # resume, so the whole write is genuinely spared.
-            key = _measure_facade._keepwarm_model_norm(pause["model"])
-            input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(
-                key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
+            prefix = max(0, int(pause["prefix_proxy"]))
+            input_rate, read_rate = keepwarm_economics.token_prices(_measure_facade, pause["model"], prefix)
             premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(
                 pause["ttl_kind"], _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
-            read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN.get(
-                key, _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN["sonnet"])
-            prefix = max(0, int(pause["prefix_proxy"]))
             paid_write = prefix * input_rate * premium
             avoided_read = prefix * read_rate
             saving = max(0.0, paid_write - avoided_read)
@@ -2654,7 +2656,6 @@ def _keepwarm_index_active(index, clock, window, exclude_ts=None):
             return True
     return False
 
-
 def keepwarm_backfill(days=None, now=None, files=None, parse_fn=None):
     """Replay the LIVE keep-warm policy over the last `days` of real history.
 
@@ -2672,6 +2673,8 @@ def keepwarm_backfill(days=None, now=None, files=None, parse_fn=None):
     cost. Returns a dict with per-mode {pings, ping_cost_usd, avoided_writes,
     saving_usd, net_usd} plus reconciliation diagnostics.
     """
+    if not _compat.facade()._report_work.active():
+        return _compat.facade()._report_work.invoke("cache_policy", "keepwarm_backfill", days, now, files, parse_fn)
     _measure_facade = _compat.facade(); from . import keepwarm_economics
     if now is None:
         now = _measure_facade.time.time()
@@ -2720,6 +2723,7 @@ def keepwarm_backfill(days=None, now=None, files=None, parse_fn=None):
            for m in modes}
 
     for project_key, recon in sessions:
+        _compat.facade()._report_work.checkpoint()
         own_resume_times = recon["resume_times"]
         proj_idx = project_index.get(project_key, [])
         for label, mode in modes.items():
@@ -2865,7 +2869,24 @@ def _keepwarm_write_promotion_sidecar(decision, now=None):
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)
@@ -2902,7 +2923,6 @@ def keepwarm_backfill_run(days=None, now=None, write_fence=None, files=None,
     return {"result": result, "reconcile": reconcile,
             "decision": decision, "wrote_fence": wrote}
 
-
 def keepwarm_forecast(days=None, now=None, files=None, parse_fn=None, *, automatic=False):
     """PERSONALIZED projected savings, computed from the user's OWN history.
 
@@ -2922,6 +2942,8 @@ def keepwarm_forecast(days=None, now=None, files=None, parse_fn=None, *, automat
     replay but NEVER writes the promotion sidecar. Never raises.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("cache_policy", "keepwarm_forecast", days, now, files, parse_fn, automatic=automatic)
     if now is None:
         now = _measure_facade.time.time()
     try:
@@ -2948,7 +2970,6 @@ def keepwarm_forecast(days=None, now=None, files=None, parse_fn=None, *, automat
     except Exception as exc:
         return {"available": False, "error": str(exc), "period_days": days}
 
-
 def _keepwarm_realized_write_usd(prefix_tokens, model):
     """USD value of ONE realized warm resume = the avoided 1h prefix re-write.
 
@@ -2958,14 +2979,12 @@ def _keepwarm_realized_write_usd(prefix_tokens, model):
     matching U6's honesty stance. Reuses the watchdog per-token pricing tables
     (_KEEPWARM_INPUT_USD_PER_TOKEN + _KEEPWARM_WRITE_PREMIUM['1h']). Pure.
     """
-    _measure_facade = _compat.facade()
-    key = _measure_facade._keepwarm_model_norm(model)
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(
-        key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
+    _measure_facade = _compat.facade(); from . import keepwarm_economics
     try:
         prefix = max(0, int(prefix_tokens))
     except (TypeError, ValueError):
         prefix = 0
+    input_rate, _read = keepwarm_economics.token_prices(_measure_facade, model, prefix)
     return prefix * input_rate * _measure_facade._KEEPWARM_WRITE_PREMIUM["1h"]
 
 
@@ -3196,7 +3215,7 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
     drops resumed records). Returns {realized, loss, skipped, booked_usd}.
     Never raises.
     """
-    _measure_facade = _compat.facade(); from . import keepwarm_economics
+    _measure_facade = _compat.facade(); from . import keepwarm_auto, keepwarm_economics
     if now is None:
         now = _measure_facade.time.time()
     if records is None:
@@ -3259,16 +3278,16 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
             model = rec.get("model")
             if warm:
                 from . import savings_story
+                opening = _measure_facade._keepwarm_first_usage_after(tp, 0, parse_fn=parse_fn) or {}
+                # Only a request from before the pause says what other sessions already kept warm.
+                before = (_measure_facade._keepwarm_iso_to_epoch(opening.get("timestamp")) or arm_ts) < arm_ts
+                rec = dict(rec, cache_read=turn.get("resume_cache_read", turn.get("cache_read", 0)),
+                           shared_prefix=opening.get("cache_read", 0) if before else 0)
                 net = savings_story.keepwarm_pause_net(_measure_facade, rec, now, _measure_facade._keepwarm_load_ledger_rows())
                 if net is None:
                     out["skipped"] += 1
                     continue
-                # Marker FIRST: a stranded ledger marker with no
-                # savings row only UNDER-counts = safe; the reverse (savings row,
-                # no marker) is what double-books. The DB INSERT OR IGNORE on
-                # pause_key is the real dedup authority, so even a duplicate
-                # marker+INSERT pair is a DB no-op. We credit in-memory counters
-                # ONLY when the INSERT actually wrote a new row.
+                # The pause_key insert, not the marker, authorizes credit.
                 _measure_facade._keepwarm_ledger_append({
                     "session_id": str(sid),
                     "ts": float(now),
@@ -3278,7 +3297,7 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
                     "prefix_proxy": int(prefix or 0),
                     "pings": n_pings,
                     "realized_usd": round(savings_story.keepwarm_reload_value(_measure_facade, rec), 6),
-                    "cache_read": int(turn.get("cache_read", 0) or 0),
+                    "cache_read": int(rec["cache_read"] or 0), "credit_capped": True,
                     "cache_creation": int(turn.get("cache_creation", 0) or 0),
                 })
                 inserted = _measure_facade._keepwarm_log_realized_savings(
@@ -3295,6 +3314,11 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
                     "status": _measure_facade._KEEPWARM_LEDGER_LOSS,
                     "pause_key": pause_key,
                     "model": _measure_facade._keepwarm_model_norm(model),
+                    # The gate stops this session, and the model when it repeats. After a model
+                    # switch the rewrite says nothing about the ping, so it stops nothing.
+                    "model_id": model,
+                    "missed": bool(rec.get("auto_warm")) and (
+                        not turn.get("model") or keepwarm_auto.same_model(turn["model"], model)),
                     "prefix_proxy": int(prefix or 0),
                     "pings": n_pings,
                     "cache_read": int(turn.get("cache_read", 0) or 0),
@@ -3405,6 +3429,8 @@ def keepwarm_spend_summary(days=None, now=None, rows=None):
             has_outcome = keepwarm_economics.claim_outcome(siblings, ts)
             if not has_outcome:
                 ec = float(r.get("est_cost_usd", 0.0) or 0.0)
+                if ec <= 0 and r.get("prefix_proxy"):
+                    ec = _measure_facade._keepwarm_ping_cost_est(r["prefix_proxy"], r.get("model"))
                 spend += ec
                 pings += 1
                 error_count += 1  # an unresolved ping is a failed outcome
@@ -3421,6 +3447,8 @@ def keepwarm_spend_summary(days=None, now=None, rows=None):
                     continue
                 seen_realized_keys.add(key)
             v = float(r.get("realized_usd", 0.0) or 0.0)
+            if not r.get("credit_capped") and r.get("prefix_proxy"):
+                v *= min(1.0, max(0, int(r.get("cache_read") or 0)) / int(r["prefix_proxy"]))
             realized += v
             realized_count += 1
             ps = per_session.setdefault(sid, {"realized_usd": 0.0, "spend_usd": 0.0, "pings": 0})
@@ -3820,7 +3848,24 @@ def _write_keepwarm_tripwire_sidecar(mode, strikes, ratio, health, now=None,
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)
@@ -4362,7 +4407,24 @@ def _subagent_cache_write_json_atomic(path, record, prefix):
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)
@@ -4952,6 +5014,7 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
         tier = _measure_facade._load_pricing_tier()
 
         def _price(model, tokens, when):
+            from . import dated_cards
             _measure_facade = _compat.facade()
             mdl = model if _measure_facade._is_priced_model(model, tier) else _measure_facade._default_model_for_runtime()
             day = dated_cards.pricing_day(_measure_facade, mdl, when)
@@ -5210,10 +5273,9 @@ def evaluate_subagent_cache_tripwire(now=None, payoff=None):
         "reverted": True,
         "net_usd_est": net,
         "notice": (
-            "Token Optimizer removed the subagent 1-hour cache setting: the "
-            f"estimated net over the last {int(elapsed_days)} days was "
-            f"-${abs(net):.2f} (the 1-hour write premium outweighed the "
-            "5-minute rewrites it avoided). Set again: "
+            "Token Optimizer removed the subagent 1-hour cache setting: it did "
+            f"not pay for itself over the last {int(elapsed_days)} days (the "
+            "1-hour write premium outweighed the 5-minute rewrites it avoided). Set again: "
             f"{enable_cmd}"
         ),
     }
@@ -5826,15 +5888,11 @@ def _recs_measure_improved(iid, recommended, before, after):
 
 
 def _recs_usd(value, plus=None):
-    """Dollars with the sign before the symbol: -$2.00, never $-2.00.
-    `plus` adds an explicit + to a positive amount; a value that rounds to
-    zero carries no sign."""
-    _measure_facade = _compat.facade()
-    v = round(float(value), 2)
-    if v == 0:
-        v = 0.0
-    sign = "-" if v < 0 else ("+" if plus and v > 0 else "")
-    return f"{sign}${abs(v):.2f}"
+    """A net saving in dollars, $0.00 when there is none (savings_headline.shown).
+    `plus` adds an explicit + to an amount above zero."""
+    from . import savings_headline
+    v = savings_headline.shown(round(float(value), 2))
+    return f"{'+' if plus and v > 0 else ''}${v:.2f}"
 
 
 def _recs_win_line(iid, recommended, before, after, improved, since_ts):
@@ -6382,8 +6440,7 @@ def _subagent_cache_payoff_lines(p, billing_mode):
               f"(within one agent {within:,}, across spawns {across:,}, "
               f"already realized {realized:,}) against the 1h write premium on "
               f"{premium_tok:,} written tokens")
-    sign = "-" if net < 0 else ""
-    money = f"net {sign}${abs(net):.2f} (saved ${saved:.2f} - premium ${extra:.2f})"
+    money = f"net ${max(0, net):.2f} (saved ${saved:.2f}, premium ${extra:.2f})"  # never below zero
     if billing_mode == "subscription":
         first = (f"  last {days}d: {tokens}; {money} API-equivalent, "
                  "your plan is not billed per token. ESTIMATE from your own transcripts.")

@@ -29,7 +29,7 @@ import re
 import sqlite3
 import sys
 import time
-import uuid
+from itertools import islice
 import path_privacy, session_store_guard
 from _measure import session_store_spool
 from pathlib import Path
@@ -70,7 +70,10 @@ CREATE TABLE IF NOT EXISTS file_reads (
     repeat_replacement_count INTEGER DEFAULT 0,
     last_structure_reason TEXT DEFAULT '',
     last_structure_confidence REAL DEFAULT 0.0,
-    last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0
+    last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0,
+    consecutive_denials INTEGER NOT NULL DEFAULT 0,
+    pending_read TEXT DEFAULT '', recovery TEXT DEFAULT '', recovery_id TEXT DEFAULT '',
+    revision TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_file_reads_last_access ON file_reads(last_access DESC);
 CREATE TABLE IF NOT EXISTS tool_outputs (
@@ -170,6 +173,7 @@ def _sanitize_session_id(sid: str) -> str:
     # A static fallback would cause all invalid/missing session IDs to share
     # one SQLite database, leaking data across unrelated sessions.
     if not sid or not re.match(r"^[a-zA-Z0-9_-]+$", sid):
+        import uuid
         return f"fallback-{uuid.uuid4().hex[:12]}"
     return sid
 
@@ -205,12 +209,7 @@ class SessionStore(ResetEpochMixin):
         busy_timeout_ms: Optional[int] = None,
     ):
         self.session_id = _sanitize_session_id(session_id)
-        # Per-instance busy_timeout. Defaults to the 50ms fail-fast policy
-        # documented above (shadow mode prefers dropped writes over stalling a
-        # hook process). The compaction clear (read_cache.handle_clear_compacted)
-        # opts into a higher value so it waits out a sibling write lock on the
-        # same per-session db instead of dying at 50ms and silently no-op'ing
-        # (contention-safe follow-up).
+        # MCP and Read hooks can opt out of waiting even during schema setup.
         self._busy_timeout_ms = (
             50 if busy_timeout_ms is None else max(0, int(busy_timeout_ms))
         )
@@ -223,12 +222,12 @@ class SessionStore(ResetEpochMixin):
         if self._conn is not None:
             return self._conn
         self._store_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        timeout_s = max(0.05, self._busy_timeout_ms / 1000.0)
+        timeout_s = self._busy_timeout_ms / 1000.0
         self._conn = session_store_guard.connect(self, timeout_s)
         try:
-            self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_ms)}")
             self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA journal_mode=WAL")
             # The DB and its sidecars contain private cached output.
             import os as _os
             for _p in (self.db_path, self.db_path.with_suffix(".db-wal"),
@@ -239,6 +238,7 @@ class SessionStore(ResetEpochMixin):
                     pass
             self._conn.row_factory = sqlite3.Row
             self._init_schema()
+            self.apply_deferred_resets()
         except BaseException:
             self.close()
             raise
@@ -258,7 +258,6 @@ class SessionStore(ResetEpochMixin):
         # Runs BEFORE the FTS setup so the external-content mirror + triggers
         # can reference the lineage columns (output_text in particular).
         self._ensure_tool_output_columns(conn)
-        # F1b: add last_tool_use_id to file_reads for double-fire idempotency.
         self._ensure_file_reads_columns(conn)
         # Burn nudge: add fail_streak / fail_nudged_streak to command_run_streaks.
         self._ensure_command_streaks_columns(conn)
@@ -290,14 +289,7 @@ class SessionStore(ResetEpochMixin):
             return None
 
     def _ensure_tool_output_columns(self, conn: sqlite3.Connection) -> None:
-        """Add source_file_path/language/archived_from/output_text to
-        tool_outputs if absent.
-
-        Mirrors the compression_log tier-migration pattern: PRAGMA table_info
-        to introspect, then ALTER TABLE ADD COLUMN for each missing one. Safe
-        to call on every connect; idempotent (SQLite ADD COLUMN is a no-op
-        once the column exists). Never raises on a corrupt/missing table.
-        """
+        """Add missing tool output lineage columns on legacy stores."""
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(tool_outputs)").fetchall()}
         except sqlite3.DatabaseError:
@@ -317,25 +309,23 @@ class SessionStore(ResetEpochMixin):
                     pass
 
     def _ensure_file_reads_columns(self, conn: sqlite3.Connection) -> None:
-        """Add last_tool_use_id to file_reads if absent (F1b idempotency guard).
-
-        Mirrors the tool_outputs migration pattern: PRAGMA-introspect then
-        ALTER TABLE ADD COLUMN. Idempotent and never raises on a corrupt table.
-        """
+        """Mark pre-confirmation ledger entries as untrusted."""
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(file_reads)").fetchall()}
         except sqlite3.DatabaseError:
             return
-        for col, decl in (("last_tool_use_id", "TEXT DEFAULT ''"), ("delta_debit_tokens", "INTEGER NOT NULL DEFAULT 0")):
+        columns = dict.fromkeys(("last_tool_use_id", "recovery", "recovery_id"), "TEXT DEFAULT ''")
+        # Pre-upgrade rows may describe failed attempts. Confirm once before reuse.
+        columns["pending_read"] = "TEXT DEFAULT 'legacy'"
+        columns["revision"] = "TEXT NOT NULL DEFAULT ''"
+        columns.update(dict.fromkeys(("delta_debit_tokens", "consecutive_denials"), "INTEGER NOT NULL DEFAULT 0"))
+        for col, decl in columns.items():
             if col not in cols:
                 try: conn.execute(f"ALTER TABLE file_reads ADD COLUMN {col} {decl}")
                 except sqlite3.OperationalError: pass
 
     def _ensure_command_outputs_columns(self, conn: sqlite3.Connection) -> None:
-        """Add last_tool_use_id to command_outputs if absent, so cross-turn
-        dedup can tell a second hook firing on the same call from a real re-run.
-        Same idempotent PRAGMA + ALTER TABLE pattern as the migrations beside it.
-        """
+        """Track tool IDs for double-fire deduplication."""
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(command_outputs)").fetchall()}
         except sqlite3.DatabaseError:
@@ -347,10 +337,7 @@ class SessionStore(ResetEpochMixin):
                 pass
 
     def _ensure_command_streaks_columns(self, conn: sqlite3.Connection) -> None:
-        """Add fail_streak and fail_nudged_streak to command_run_streaks if
-        absent (burn nudge). Idempotent ALTER TABLE, same pattern as the
-        tool_outputs and file_reads migrations. Never raises.
-        """
+        """Upgrade legacy command streaks for the burn nudge."""
         try:
             cols = {r[1] for r in conn.execute(
                 "PRAGMA table_info(command_run_streaks)"
@@ -525,18 +512,20 @@ class SessionStore(ResetEpochMixin):
     # ----- file_reads -----
 
     def get_file_entry(self, file_path: str) -> Optional[dict[str, Any]]:
+        if self._marker_reset_pending():
+            return None
         conn = self._connect()
-        row = conn.execute(
-            "SELECT * FROM file_reads WHERE file_path = ?", (file_path,)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM file_reads WHERE file_path = ?", (file_path,)).fetchone()
         if row is None:
             return None
         entry = dict(row)
-        if entry.get("ranges_seen"):
-            try:
-                entry["ranges_seen"] = json.loads(entry["ranges_seen"])
-            except (json.JSONDecodeError, TypeError):
-                entry["ranges_seen"] = []
+        if entry.get("pending_read") == "legacy":
+            entry.update(ranges_seen=[], content_hash=None, tokens_est=0)
+            return entry
+        try:
+            entry["ranges_seen"] = json.loads(entry["ranges_seen"])
+        except (json.JSONDecodeError, TypeError):
+            entry["ranges_seen"] = []
         return entry
 
     def delete_file_entry(self, file_path: str) -> None:
@@ -545,6 +534,8 @@ class SessionStore(ResetEpochMixin):
         conn.commit()
 
     def get_all_file_entries(self) -> dict[str, dict[str, Any]]:
+        if self._marker_reset_pending():
+            return {}
         conn = self._connect()
         rows = conn.execute("SELECT * FROM file_reads").fetchall()
         result: dict[str, dict[str, Any]] = {}
@@ -561,26 +552,15 @@ class SessionStore(ResetEpochMixin):
     def clear_file_entries(self) -> None:
         conn = self._connect()
         with conn:
+            self._sync_marker_reset(conn)
             conn.execute("DELETE FROM file_reads")
-            # U2: same epoch contract as reset_context_state for the
-            # subagent-ledger reset path.
             bump_reset_epoch(conn)
 
     def reset_context_state(self) -> None:
-        """Forget everything that records what the model currently holds.
-
-        A /clear or a compaction empties the model's context while the session
-        id (and so this store) lives on. Every record that later lets a hook say
-        "you already have this" must go with it: the read ledger, the delta-read
-        baselines, the cross-turn command outputs, the repeat-command streaks, the
-        served-hint ledger and the first-read skeleton markers. Nothing here is a
-        recovery source: the tool-output archive, activity log, compaction
-        cursor and decision notes stay, because they describe the session, not
-        the context window. One transaction, so a lock failure leaves the old
-        state intact rather than half-cleared.
-        """
+        """Forget everything recording what the model currently holds (U2)."""
         conn = self._connect()
         with conn:
+            self._sync_marker_reset(conn)
             conn.execute("DELETE FROM file_reads")
             conn.execute("DELETE FROM cached_content")
             conn.execute("DELETE FROM command_outputs")
@@ -605,7 +585,7 @@ class SessionStore(ResetEpochMixin):
         return dict(row) if row else None
 
     def upsert_cached_content(
-        self, file_path: str, content: str, content_hash: str,
+        self, file_path: str, content: str, content_hash: str, *, commit: bool = True,
     ) -> None:
         if self._is_over_size_cap():
             return
@@ -620,7 +600,8 @@ class SessionStore(ResetEpochMixin):
             """,
             (file_path, content, content_hash, time.time()),
         )
-        conn.commit()
+        if commit:
+            conn.commit()
 
     def delete_cached_content(self, file_path: str) -> None:
         conn = self._connect()
@@ -656,19 +637,29 @@ class SessionStore(ResetEpochMixin):
 
     # ----- tool_outputs search (U6: FTS5 with LIKE fallback) -----
 
-    def search_tool_outputs(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        """Full-text search over archived tool outputs Returns rows carrying
-        (tool_use_id, tool_name, command_or_path, source_file_path, language,
-        archived_from, output_hash, output_chars, timestamp, truncated,
-        index_truncated, snippet) ranked by relevance. Uses FTS5 ``bm25()`` when available; falls back to a
-        bounded ``LIKE '%term%'`` query over the lineage + output_text
-        columns when FTS5 is not compiled into SQLite. Never raises: an
-        empty/invalid query or a missing index returns an empty list.
+    def indexed_output_matches(self, key, text):
+        """Legacy prefix hashes need the complete indexed body as a witness."""
+        return self._connect().execute(
+            "SELECT 1 FROM tool_outputs WHERE tool_use_id=? AND output_text=? AND NOT COALESCE(index_truncated,0)",
+            (key, text)).fetchone() is not None
+
+    def search_tool_outputs(self, query: str, limit: int = 20, *, accept=None) -> list[dict[str, Any]]:
+        """Return accepted archive rows with lineage, hash and snippet.
+
+        Rank with FTS5 bm25, falling back to a literal LIKE search over
+        lineage and output text. Apply the limit after snapshot validation.
         """
         if not query or not query.strip():
             return []
         conn = self._connect()
         safe_limit = max(1, min(int(limit or 20), 200))
+        # A pruned hit must not consume a result slot. Stream ranked rows
+        # only until enough retrievable snapshots have been found.
+
+        def collect(rows):
+            return list(islice(filter(accept, map(dict, rows)), safe_limit))
+
+        sql_limit = safe_limit if accept is None else -1
         if SessionStore._fts5_available:
             try:
                 rows = conn.execute(
@@ -682,13 +673,13 @@ class SessionStore(ResetEpochMixin):
                        WHERE tool_outputs_fts MATCH ?
                        ORDER BY bm25(tool_outputs_fts)
                        LIMIT ?""",
-                    (query, safe_limit),
-                ).fetchall()
+                    (query, sql_limit),
+                )
                 # fix (LOW): the external-content mirror covers every base row,
                 # so a successful-but-EMPTY FTS result is authoritative -- there
                 # is no match. Return it directly; only fall through to LIKE on
                 # an actual OperationalError (e.g. an FTS MATCH syntax error).
-                return [dict(r) for r in rows]
+                return collect(rows)
             except sqlite3.OperationalError:
                 pass  # FTS query failed (e.g. MATCH syntax) -> try LIKE
         # LIKE fallback: bounded substring search over lineage + output_text.
@@ -712,9 +703,9 @@ class SessionStore(ResetEpochMixin):
                       OR compressed_preview LIKE ? ESCAPE '\'
                    ORDER BY timestamp DESC
                    LIMIT ?""",
-                (pattern, pattern, pattern, pattern, pattern, pattern, pattern, safe_limit),
-            ).fetchall()
-            return [dict(r) for r in rows]
+                (pattern, pattern, pattern, pattern, pattern, pattern, pattern, sql_limit),
+            )
+            return collect(rows)
         except sqlite3.OperationalError:
             return []
 
@@ -964,29 +955,22 @@ class SessionStore(ResetEpochMixin):
 
 
 def _context_reset_marker(session_id: str, snapshot_dir: Optional[Path] = None) -> Optional[Path]:
-    # An id the archive would not accept maps to no marker, so a malformed id
-    # can never fork a stray directory.
-    if not session_id or not re.match(r"^[a-zA-Z0-9_-]+\Z", session_id):
+    from refetch_fingerprint import archive_session
+    from runtime_env import detect_runtime
+    sid = archive_session(session_id, detect_runtime())
+    if not sid:
         return None
-    base = snapshot_dir or resolve_snapshot_dir()
-    return base / "tool-archive" / session_id / "context_reset_at"
+    return (snapshot_dir or resolve_snapshot_dir()) / "tool-archive" / sid / "context_reset_at"
 
 
-def mark_context_reset(session_id: str, snapshot_dir: Optional[Path] = None) -> None:
-    """Record that this session's context was emptied now (/clear or compaction).
-
-    The re-fetch guard reads this to stop treating archived MCP results from
-    before the reset as data the model still holds. A plain timestamp file, not a
-    database row, because the guard runs on every MCP call and stays free of
-    SQLite. Best-effort: a failed write only means the guard keeps its old
-    behaviour.
-    """
+def mark_context_reset(session_id: str, snapshot_dir: Optional[Path] = None, *, wait=True) -> None:
+    """Invalidate this session's earlier MCP results on /clear or compaction."""
     try:
         marker = _context_reset_marker(session_id, snapshot_dir)
         if marker is None:
             return
         from _measure import context_reset_marker
-        if not context_reset_marker.publish(marker, time.time()):
+        if not context_reset_marker.publish(marker, time.time(), wait=wait):
             print("[Session Store] Context reset marker not updated: lock busy", file=sys.stderr)
     except OSError as exc:
         print("[Session Store] Context reset marker not updated: " + str(exc), file=sys.stderr)
@@ -998,7 +982,8 @@ def context_reset_at(session_id: str, snapshot_dir: Optional[Path] = None) -> fl
         marker = _context_reset_marker(session_id, snapshot_dir)
         if marker is None:
             return 0.0
-        return float(marker.read_text(encoding="utf-8").strip())
+        from _measure.context_reset_marker import latest
+        return latest(marker)
     except (OSError, ValueError):
         return 0.0
 

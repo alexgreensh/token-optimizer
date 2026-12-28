@@ -60,12 +60,23 @@ def _ce(conn, feature, orig, comp, sid, pattern="cmd", ts=None, tier="measured",
         (ts or _ts(), sid, feature, pattern, orig, comp, tier, model))
 
 
+def _confirm_last_archive(conn, sid):
+    """A legacy size estimate alone is insufficient proof of host replacement."""
+    import archive_verify
+    event_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(archive_verify._SCHEMA)
+    conn.execute("INSERT INTO archive_verifications(tool_use_id, session_id, event_id, verdict) "
+                 "VALUES (?, ?, ?, 'pointer')", (str(event_id), sid, event_id))
+
+
 def _seed(m):
     conn = sqlite3.connect(str(m.TRENDS_DB))
     base = datetime.now() - timedelta(days=1)
     # Real savings from three harnesses.
     _se(conn, "tool_archive", 1000, REAL_UUID, "replaced mcp__github__search (9,000 chars -> 400 chars)")
+    _confirm_last_archive(conn, REAL_UUID)
     _se(conn, "tool_archive", 500, AGENT_ID, "replaced Read (4,000 chars -> 300 chars)")
+    _confirm_last_archive(conn, AGENT_ID)
     _ce(conn, "bash_compress_pipeline", 900, 100, CODEX_ID)
     # Screenshots: not savings.
     _se(conn, "tool_archive", 200000, REAL_UUID,
@@ -348,6 +359,7 @@ def test_proven_full_archive_is_excluded_without_deleting_source(m, tmp_path):
     conn = m._init_trends_db()
     conn.execute('INSERT INTO session_log (session_uuid,jsonl_path,date) VALUES (?,?,?)', (REAL_UUID, str(path), '2026-08-15'))
     _se(conn, 'tool_archive', 1000, REAL_UUID, 'replaced mcp__x__fetch (4,000 chars -> 300 chars)', stamp)
+    _confirm_last_archive(conn, REAL_UUID)
     conn.commit()
     assert av.collect(conn, max_sessions=None)['proven'] == 1
     assert conn.execute('SELECT count(*) FROM savings_events').fetchone()[0] == 1
@@ -377,6 +389,7 @@ def test_subagent_archive_proof_rejects_new_ambiguous_match(m, tmp_path):
     conn = m._init_trends_db()
     conn.execute('INSERT INTO session_log (session_uuid,jsonl_path,date) VALUES (?,?,?)', (REAL_UUID, str(parent), '2026-08-15'))
     _se(conn, 'tool_archive', 1000, REAL_UUID, 'replaced mcp__x__fetch (4,000 chars -> 300 chars)', stamp)
+    _confirm_last_archive(conn, REAL_UUID)
     conn.commit()
     assert av.collect(conn, max_sessions=None)['proven'] == 1
     conn.close()

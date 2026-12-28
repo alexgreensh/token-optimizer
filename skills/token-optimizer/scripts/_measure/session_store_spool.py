@@ -4,8 +4,113 @@ import os
 import sqlite3
 import sys
 import time
-import uuid
+from itertools import islice
 from .lease_candidate_cleanup import owner_is_gone
+
+
+class _Firing:
+    """Edit records of the PostToolUse firing in progress."""
+
+    def __init__(self):
+        self.events = []  # (store, pending path, record), not committed yet
+        self.stores = {}  # every store that received one
+
+    def add(self, store, path, data):
+        self.events.append((store, path, data))
+        key = (store.session_id, store._store_dir)
+        if key not in self.stores or self.stores[key]._conn is None:
+            self.stores[key] = store
+
+
+_FIRING = None
+
+
+def begin_firing():
+    """Collect this firing's edit records so they share one commit.
+
+    Each record is still published as a ``.pending`` file at once, so a hook
+    killed at any point leaves it for the next drain. Only the sync and the
+    drain wait: the commit makes the record durable, and ``finish_firing`` syncs
+    the file when there was no commit."""
+    global _FIRING
+    _FIRING = _FIRING or _Firing()
+
+
+def apply_firing(store, conn):
+    """Add this store's edit records to the caller's open transaction.
+
+    Returns what ``settle_firing`` must be given once that commit succeeded."""
+    events = [e for e in (_FIRING.events if _FIRING else ())
+              if (e[0].session_id, e[0]._store_dir) == (store.session_id, store._store_dir)]
+    if not events:
+        return events
+    conn.execute("SAVEPOINT edit_firing")
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS spool_receipts (id TEXT PRIMARY KEY)")
+        for _, path, data in events:
+            if path.is_file():  # otherwise another process has recorded it
+                (_record_activity if data["kind"] == "activity" else _record_file_edit)(conn, data)
+    except Exception:
+        conn.execute("ROLLBACK TO edit_firing")
+        events = []
+    conn.execute("RELEASE edit_firing")
+    return events
+
+
+def settle_firing(events):
+    for event in events:
+        if _FIRING and event in _FIRING.events:
+            _FIRING.events.remove(event)
+        try:
+            event[1].unlink()
+        except OSError:
+            pass  # gone, or the next drain finds the row and removes the file
+
+
+def finish_firing():
+    """Commit what the handlers left, then drain once, as any edit does."""
+    global _FIRING
+    if _FIRING is None:
+        return
+    try:
+        for store in list(_FIRING.stores.values()):
+            opened = store._conn is None
+            try:
+                conn = store._connect()
+                if conn.in_transaction:
+                    conn.rollback()  # a handler was interrupted inside it
+                conn.execute("PRAGMA busy_timeout=50")
+                if any(e[0].db_path == store.db_path for e in _FIRING.events):
+                    conn.execute("BEGIN IMMEDIATE")
+                    events = apply_firing(store, conn)
+                    conn.commit()
+                    settle_firing(events)
+                drain(store, conn, defer_activity=not _high_water(store))
+            except (OSError, sqlite3.Error):
+                store.close()
+            finally:
+                if opened:
+                    store.close()
+    finally:
+        left, _FIRING = _FIRING.events, None
+        for _, path, _ in left:
+            _sync(path)
+
+
+def _high_water(store):
+    with os.scandir(store._store_dir / (store.session_id + ".spool")) as entries:
+        return sum(1 for _ in islice(entries, 32)) >= 32
+
+
+def _sync(path):
+    try:
+        fd = os.open(str(path), os.O_RDWR)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 
 
 def hint_epoch(store):
@@ -13,7 +118,8 @@ def hint_epoch(store):
     if not store.db_path.exists():
         return 0
     try:
-        conn = sqlite3.connect(store.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.025)
+        from hook_state_markers import sqlite_file_uri
+        conn = sqlite3.connect(sqlite_file_uri(store.db_path, "ro"), uri=True, timeout=0.025)
         try:
             row = conn.execute("SELECT value FROM session_meta WHERE key='reset_epoch'").fetchone()
             return int(row[0]) if row else 0
@@ -40,20 +146,33 @@ def enqueue(store, data):
 
 
 def _enqueue(store, data):
+    # The archive is already published. Its secondary search index can
+    # survive a missed flush and must never hold up delivery of the pointer.
+    # Only edits are read immediately by the repeat-command guard. Other
+    # activity is consumed after drain_for_read by checkpoint/compaction,
+    # or by the existing background collection worker.
+    hook = bool(os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"))
+    activity = data.get("kind") == "activity"
+    deferred = hook and activity and data.get("bucket") != "edit"
+    urgent_edit = hook and (data.get("kind") == "file_edit" or (activity and data.get("bucket") == "edit"))
+    batched = urgent_edit and _FIRING is not None
+    index_only = (data.get("kind") == "tool_output" and data["values"][2] == "mcp"
+                  and store._busy_timeout_ms == 0)
     directory = store._store_dir / (store.session_id + ".spool")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    event_id = uuid.uuid4().hex
+    event_id = os.urandom(16).hex()
     temporary = directory / (event_id + "." + str(os.getpid()) + ".writing")
     uncertain = data.get("kind") == "hint_serves" and data.get("reset_epoch") is None
     pending = directory / (event_id + (".deferred" if uncertain else ".pending"))
-    data = dict(data, id=event_id)
+    data = dict(data, id=event_id, **({"firing": 1} if batched else {}))
     payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
     fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
             handle.flush()
-            os.fsync(handle.fileno())
+            if not index_only and not deferred and not batched:
+                os.fsync(handle.fileno())
         os.replace(temporary, pending)
     except BaseException:
         try:
@@ -61,13 +180,63 @@ def _enqueue(store, data):
         except OSError:
             pass
         raise
+    if urgent_edit:
+        try:
+            import hook_state_markers
+            snap = store._store_dir.parent
+            hook_state_markers.publish_edit_marker(
+                snap, store.session_id,
+                str(data.get("file_path") or data.get("fingerprint") or ""),
+                fingerprint=data.get("fingerprint"),
+            )
+        except Exception:
+            pass
+    if batched:
+        _FIRING.add(store, pending, data)
+        return
+    if deferred or urgent_edit:
+        # At the high-water mark always drain everything, including any
+        # outstanding activity from an earlier busy database.
+        with os.scandir(directory) as entries:
+            count = sum(1 for _ in islice(entries, 32))
+            below_limit = count < 32
+        if deferred and below_limit:
+            if count >= 8:
+                try:
+                    import hook_bg_queue
+                    hook_bg_queue.ensure_worker(store._store_dir.parent)
+                except Exception:
+                    pass
+            return
+        urgent_edit = urgent_edit and below_limit
     try:
         conn = store._connect()
-        drain(store, conn)
+        drain(store, conn, limit=1 if index_only else 64, defer_activity=urgent_edit)
     except sqlite3.OperationalError as exc:
         store.close()
         if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
             raise
+
+
+def _record_activity(conn, data):
+    from activity_tracker import detect_mode, _WINDOW_SIZE, _PRUNE_THRESHOLD, _PRUNE_KEEP
+    row = (data["tool_name"], data["bucket"], data["has_error"], data["timestamp"])
+    # A firing's record is committed without a receipt, so a hook killed before
+    # it removed the file leaves both. Its microsecond timestamp identifies it.
+    if data.get("firing") and conn.execute(
+            "SELECT 1 FROM activity_log WHERE tool_name=? AND tool_bucket=? AND has_error=? AND timestamp=?", row).fetchone():
+        return
+    conn.execute("INSERT INTO activity_log (tool_name, tool_bucket, has_error, timestamp) VALUES (?, ?, ?, ?)", row)
+    rows = conn.execute("SELECT tool_bucket, has_error FROM activity_log ORDER BY timestamp DESC, id DESC LIMIT ?", (_WINDOW_SIZE,)).fetchall()
+    if conn.execute("SELECT COUNT(*) FROM activity_log").fetchone()[0] > _PRUNE_THRESHOLD:
+        conn.execute("DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY timestamp DESC, id DESC LIMIT ?)", (_PRUNE_KEEP,))
+    mode = detect_mode([r[0] for r in rows], any(r[1] for r in rows))
+    conn.execute("INSERT OR REPLACE INTO session_meta (key, value) VALUES ('current_mode', ?)", (mode,))
+
+
+def _record_file_edit(conn, data):
+    conn.execute("INSERT OR REPLACE INTO session_meta (key, value) VALUES (?, '1')",
+                 ("checkpoint_edit:" + data["fingerprint"],))
 
 
 def _sweep_stranded_receipts(conn, directory, already_unlinked=()):
@@ -92,7 +261,7 @@ def _sweep_stranded_receipts(conn, directory, already_unlinked=()):
         conn.rollback()
 
 
-def drain(store, conn, limit=64, deadline=None):
+def drain(store, conn, limit=64, deadline=None, *, defer_activity=False):
     if conn.in_transaction:
         return
     directory = store._store_dir / (store.session_id + ".spool")
@@ -126,6 +295,12 @@ def drain(store, conn, limit=64, deadline=None):
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if data["id"] != path.stem:
                     continue
+                # An edit must reach the repeat guard immediately. Don't pay
+                # for a transaction per queued read on its way there. The
+                # regular high-water, pre-capture and collector drains still
+                # publish everything. Mode detection orders by timestamp.
+                if defer_activity and data.get("kind") == "activity" and data.get("bucket") != "edit":
+                    continue
                 if data.get("kind") == "hint_serves" and data.get("reset_epoch") is None:
                     continue
                 conn.execute("BEGIN IMMEDIATE")
@@ -148,14 +323,7 @@ def drain(store, conn, limit=64, deadline=None):
                         "language, archived_from, output_text, truncated, index_truncated) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", data["values"])
                 elif receipt.rowcount and data.get("kind") == "activity":
-                    from activity_tracker import detect_mode, _WINDOW_SIZE, _PRUNE_THRESHOLD, _PRUNE_KEEP
-                    conn.execute("INSERT INTO activity_log (tool_name, tool_bucket, has_error, timestamp) VALUES (?, ?, ?, ?)",
-                                 (data["tool_name"], data["bucket"], data["has_error"], data["timestamp"]))
-                    rows = conn.execute("SELECT tool_bucket, has_error FROM activity_log ORDER BY timestamp DESC, id DESC LIMIT ?", (_WINDOW_SIZE,)).fetchall()
-                    if conn.execute("SELECT COUNT(*) FROM activity_log").fetchone()[0] > _PRUNE_THRESHOLD:
-                        conn.execute("DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY timestamp DESC, id DESC LIMIT ?)", (_PRUNE_KEEP,))
-                    mode = detect_mode([row[0] for row in rows], any(row[1] for row in rows))
-                    conn.execute("INSERT OR REPLACE INTO session_meta (key, value) VALUES ('current_mode', ?)", (mode,))
+                    _record_activity(conn, data)
                 elif receipt.rowcount and data.get("kind") == "hint_serves":
                     row = conn.execute("SELECT value FROM session_meta WHERE key='reset_epoch'").fetchone()
                     current = int(row[0]) if row else 0
@@ -166,8 +334,7 @@ def drain(store, conn, limit=64, deadline=None):
                             [(path, data["timestamp"]) for path in data["paths"]],
                         )
                 elif receipt.rowcount and data.get("kind") == "file_edit":
-                    conn.execute("INSERT OR REPLACE INTO session_meta (key, value) VALUES (?, '1')",
-                                 ("checkpoint_edit:" + data["fingerprint"],))
+                    _record_file_edit(conn, data)
                 elif receipt.rowcount and data.get("kind") == "decisions":
                     from context_intel import _MAX_DECISIONS
                     row = conn.execute("SELECT value FROM session_meta WHERE key='session_decisions'").fetchone()
@@ -206,7 +373,7 @@ def drain(store, conn, limit=64, deadline=None):
         _sweep_stranded_receipts(conn, directory, unlinked_ids)
 
 
-READ_DRAIN_SECONDS = 0.2
+READ_DRAIN_SECONDS = 0.04
 
 
 def _has_pending(directory):
@@ -275,6 +442,12 @@ def drain_collect(snapshot_dir, seconds=0.5, max_sessions=8):
                 count += 1
     except OSError:
         pass
+    if time.monotonic() < deadline:
+        try:
+            from . import lever_materialize
+            lever_materialize.drain_queue_from_snapshot(snapshot_dir, deadline=deadline)
+        except Exception:
+            pass
 
 
 def _cleanup_interrupted(entry):

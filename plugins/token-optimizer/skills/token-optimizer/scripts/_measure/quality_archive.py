@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup, connector_cache, codex_quality
+from . import _compat
 
 
 def _int_env(key: str, default: int) -> int:
@@ -146,36 +146,14 @@ def _extract_user_text(record):
 
 
 def _command_task_text(text):
-    """Unwrap a complete command once, with bounded, non-backtracking scans."""
+    """Unwrap a complete command once, sharing the recognizer with usage tracking."""
+    from . import usage_evidence
     _measure_facade = _compat.facade()
-    fields = {}
-    pos = 0
-    while pos < len(text):
-        if not text[pos:].strip():
-            break
-        tag = _measure_facade._COMMAND_TASK_TAG_RE.match(text, pos)
-        if tag is None or tag.group(1) in fields:
-            return ""
-        name = tag.group(1)
-        close = "</command-" + name + ">"
-        end = text.find(close, tag.end())
-        if end < 0:
-            return ""
-        fields[name] = text[tag.end():end]
-        pos = end + len(close)
-    command = _measure_facade._SLASH_COMMAND_RE.fullmatch(
-        "<command-name>" + fields.get("name", "") + "</command-name>")
-    if command is None:
-        return ""
-    name = command.group(1)
-    if name.lower() in ("compact", "clear"):
-        return ""
-    # Some versions omit an empty <command-args>: treat a missing tag as empty.
-    args = fields.get("args", "").strip()
-    if (not args and name.lower() in _measure_facade._LOCAL_SLASH_COMMANDS
-            and not _measure_facade._resolve_installed_skill(name)):
-        return ""
-    return "/" + name + (" " + args if args else "")
+    return usage_evidence.unwrap_command_task_text(
+        text,
+        _measure_facade._LOCAL_SLASH_COMMANDS,
+        _measure_facade._resolve_installed_skill,
+    )
 
 
 def _task_user_text(record):
@@ -465,12 +443,8 @@ def _rec_track_tool_result(rec, block, idx, ts):
 
 
 def _parse_jsonl_for_quality(filepath, checkpoint=None):
-    """Parse a JSONL session file and extract quality-relevant data.
-
-    Returns a dict with chronological lists of reads, writes, tool results,
-    system reminders, messages, and compaction markers. Returns None if
-    the file is empty or unparseable.
-    """
+    """Extract quality signals and compaction markers from a JSONL session."""
+    from . import quality_checkpoint, quality_resume, transcript_stream
     _measure_facade = _compat.facade()
     if _measure_facade._use_codex_session_adapter(filepath):
         try:
@@ -526,9 +500,37 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
     saved_checkpoint = None
     parsed_offset = 0
     window_offset = 0
+    slot = quality_resume.active()
+
+    def _store_scan(handle):
+        if slot is not None:
+            slot.save(handle, _rec, dict(
+                reads=reads, writes=writes, tool_results=tool_results, tool_result_meta=tool_result_meta,
+                tool_name_by_id=tool_name_by_id, system_reminders=system_reminders, messages=messages,
+                agent_dispatches=agent_dispatches, decisions=decisions, context_tokens=context_tokens,
+                safe_pause=safe_pause, window_offset=window_offset,
+            ), idx=idx, compactions=compactions, tool_calls=tool_calls, model=current_model,
+                first_ts=_rec_first_ts, last_ts=_rec_last_ts, cwd=_rec_cwd,
+                boundary=saved_checkpoint["offset"] if saved_checkpoint else None)
+
     try:
         with open(filepath, "rb") as f:
-            if checkpoint:
+            state = slot.restore(f) if slot is not None else None
+            if state is not None:
+                _rec, _window = state["rec"], state["window"]
+                reads, writes, tool_results, tool_result_meta, tool_name_by_id = (
+                    _window[k] for k in ("reads", "writes", "tool_results", "tool_result_meta", "tool_name_by_id"))
+                system_reminders, messages, agent_dispatches, decisions = (
+                    _window[k] for k in ("system_reminders", "messages", "agent_dispatches", "decisions"))
+                context_tokens, safe_pause, window_offset = (
+                    _window[k] for k in ("context_tokens", "safe_pause", "window_offset"))
+                idx, compactions, tool_calls, current_model = (
+                    state[k] for k in ("idx", "compactions", "tool_calls", "model"))
+                _rec_first_ts, _rec_last_ts, _rec_cwd, parsed_offset = (
+                    state[k] for k in ("first_ts", "last_ts", "cwd", "offset"))
+                if checkpoint and checkpoint.get("offset") == state["boundary"]:
+                    saved_checkpoint = checkpoint
+            elif checkpoint:
                 resumed = quality_checkpoint.restore(f, checkpoint)
                 if resumed is not None:
                     _rec = resumed
@@ -541,14 +543,8 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                     _rec_cwd = checkpoint["cwd"]
                     parsed_offset = checkpoint["offset"]
                     window_offset = parsed_offset
-            for line_offset, line in quality_checkpoint.lines(f, transcript_stream.LINE_BYTES):
-                try:
-                    record = _measure_facade.json.loads(line)
-                except _measure_facade.json.JSONDecodeError:
-                    continue
-
-                if not isinstance(record, dict):
-                    continue
+            for line_offset, line, record in quality_resume.keep_partial(
+                    quality_checkpoint.records(f, transcript_stream.LINE_BYTES), _store_scan, f):
                 rec_type = record.get("type")
                 ts = record.get("timestamp", "")
                 if rec_type == "tool_result" and not record.get("isSidechain"):
@@ -665,7 +661,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                 # User messages
                 if rec_type == "user":
                     text = _measure_facade._extract_user_text(record)
-                    is_substantive = len(text.split()) > 10
+                    is_substantive = len(text.split(None, 10)) > 10
                     if not _is_sidechain:
                         safe_pause = bool(text.strip()) and not record.get("isMeta")
                     messages.append((idx, "user", len(text), is_substantive))
@@ -702,7 +698,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                             if block.get("type") == "text":
                                 txt = block.get("text", "")
                                 text_length += len(txt)
-                                if len(txt.split()) > 20:
+                                if len(txt.split(None, 20)) > 20:
                                     is_substantive = True
                                 # Check for decisions
                                 if _measure_facade._DECISION_RE.search(txt):
@@ -766,6 +762,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                 idx += 1
             if f.tell() - window_offset > _measure_facade.codex_session.MAX_PARSE_FILE_BYTES:
                 return quality_checkpoint.ParseFailure("too_large")
+            _store_scan(f)
     except (PermissionError, OSError):
         return quality_checkpoint.ParseFailure("unreadable")
 
@@ -901,6 +898,8 @@ def _session_stale_waste_tokens(filepath):
     parse failure or oversized file yields 0 (conservative under-count).
     """
     _measure_facade = _compat.facade()
+    if _measure_facade._report_work.cacheable("_session_stale_waste_tokens"):
+        return _measure_facade._report_work.read("_session_stale_waste_tokens", filepath)
     try:
         qd = _measure_facade._parse_jsonl_for_quality(filepath)
         if not qd:
@@ -950,6 +949,11 @@ def detect_bloated_results(quality_data):
 
     bloated = []
     estimated_waste_tokens = 0
+    import bisect
+    # Start at the result's own place. Walking up to it from the first message
+    # every time took over a second on a long session.
+    positions = [message[0] for message in messages]
+    in_order = all(a <= b for a, b in zip(positions, positions[1:]))
 
     for ridx, tool_id, result_size, _ in tool_results:
         if result_size < BLOAT_THRESHOLD_CHARS:
@@ -959,7 +963,8 @@ def detect_bloated_results(quality_data):
         # (simplified heuristic: if the next few messages are substantive,
         # the result was probably used)
         was_referenced = False
-        for midx, role, text_len, is_substantive in messages:
+        for at in range(bisect.bisect_right(positions, ridx) if in_order else 0, len(messages)):
+            midx, role, _text_len, is_substantive = messages[at]
             if midx > ridx and role == "assistant" and is_substantive:
                 was_referenced = True
                 break
@@ -1150,11 +1155,11 @@ def compute_quality_score(quality_data, session_id=None):
     session_id, when provided, gates the global live-fill.json sidecar so a
     session is never scored against another concurrent session's context fill.
 
-    Each signal is scored 0-100, then weighted per _QUALITY_WEIGHTS.
-    Higher = better quality (less waste).
+    Higher scores mean less waste. Each signal uses its weight in _QUALITY_WEIGHTS.
     7 signals: context fill degradation, stale reads, bloated results,
     duplicates, compaction depth, decision density, agent efficiency.
     """
+    from . import quality_continuity
     _measure_facade = _compat.facade()
     total_messages = len(quality_data["messages"])
 
@@ -1836,6 +1841,7 @@ def _session_id_prefix_matches(prefix):
     if not prefix:
         return []
     if _measure_facade._use_codex_session_adapter():
+        from . import codex_quality
         return list(codex_quality.session_prefix_matches(prefix).values())
     if _measure_facade._use_hermes_session_adapter() or _measure_facade._use_antigravity_session_adapter():
         return []
@@ -2030,18 +2036,7 @@ def _collect_quality_for_dashboard():
         filepath = _measure_facade._find_current_session_jsonl()
         if not filepath:
             return None
-        quality_data = _measure_facade._parse_jsonl_for_quality(filepath)
-        if not quality_data:
-            return None
-        result = _measure_facade.compute_quality_score(quality_data)
-        result["total_messages"] = len(quality_data["messages"])
-        result["decisions_found"] = len(quality_data["decisions"])
-        result["runtime"] = _measure_facade.detect_runtime()
-        result["runtime_label"] = _measure_facade.runtime_name_for_humans()
-        result["session_file"] = _measure_facade.Path(filepath).name
-        if quality_data.get("estimated"):
-            result["estimated"] = True
-        return result
+        return _measure_facade._report_work.cached_quality(_measure_facade, filepath)
     except Exception:
         return None
 
@@ -2617,7 +2612,7 @@ def _sanitize_tool_use_id(tool_use_id):
     """
     _measure_facade = _compat.facade()
     raw = str(tool_use_id or "")
-    if not raw or raw == "unknown":
+    if not raw or raw == "unknown" or raw.startswith("-"):
         return _measure_facade.hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:16]
     from archive_result import _safe_archive_key
     return _safe_archive_key(raw)
@@ -2694,7 +2689,8 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
             _measure_facade._ensure_private_dir(archive_dir)
             entry_path = archive_dir / f"{tool_use_id}.json"
 
-            over_cap = len(output_text) > 5_242_880
+            original_chars = len(output_text)
+            over_cap = original_chars > 5_242_880
             source = path_privacy.source_of(item, tool_use_id)
             try:
                 # Redact BEFORE hashing/summarizing/persisting so the archive
@@ -2725,7 +2721,7 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                     continue
                 tool_use_id = f"{tool_use_id[:100]}-{output_hash[:12]}"
                 entry_path = archive_dir / f"{tool_use_id}.json"
-                if entry_path.exists() and _measure_facade._archived_response_hash(entry_path) == output_hash:
+                if entry_path.exists():
                     continue
             summary = _measure_facade._summarize_tool_output_for_recovery(output_text)
             entry_data = {
@@ -2735,11 +2731,14 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                 "tokens_est": token_est,
                 "timestamp": item.get("timestamp") or _measure_facade.datetime.now(_measure_facade.timezone.utc).isoformat(),
                 "archived_from": "codex-session-backfill",
+                "original_chars": original_chars,
+                "truncated": over_cap,
+                "response_sha256": output_hash,
                 "command_or_path": command_or_path,
                 "summary": summary,
                 "response": output_text,
             }
-            fd = _measure_facade.os.open(str(entry_path), _measure_facade.os.O_WRONLY | _measure_facade.os.O_CREAT | _measure_facade.os.O_TRUNC, 0o600)
+            fd = _measure_facade.os.open(str(entry_path), _measure_facade.os.O_WRONLY | _measure_facade.os.O_CREAT | _measure_facade.os.O_EXCL, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(entry_data, f)
 
@@ -2768,12 +2767,8 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                         char_count,
                         token_est,
                         compressed_preview=summary,
-                        # LOW fix: make the backfilled archive full-text
-                        # searchable and give it the same lineage tag the JSON
-                        # entry + manifest already carry. output_text=summary
-                        # (not the full response) keeps the session DB lean
-                        # while still discoverable via search.
-                        output_text=summary,
+                        # SessionStore bounds the text index to a head and tail.
+                        output_text=output_text,
                         archived_from="codex-session-backfill",
                         truncated=1 if over_cap else 0,
                     )
@@ -2851,152 +2846,28 @@ def _reexpand_detail_ranges(detail, total_chars):
 
 def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
                         content_ranges=None):
-    """Record a tool_archive re-expansion as a debit (B6 integrity).
-
-    An archived tool result that gets re-popped into context did not stay
-    collapsed, so its eager `tool_archive` credit must be reversed. We log the
-    re-popped token estimate under `tool_archive_reexpand`; `_get_savings_summary`
-    treats that category as a DEBIT against `tool_archive` (floored at 0), never
-    as its own positive savings line.
-
-    ``content_ranges`` carries the (start, end) char offsets of ``response_text``
-    that were actually returned — a bounded ``expand --lines/--chars/--match``
-    debits only those tokens, while a full expand (``None``) asks for the whole
-    response. A debit is logged only for characters no earlier expansion already
-    covered, so overlapping windows and full-then-bounded reads cannot reverse
-    more than the item once. Legacy rows without a `` chars `` spec count as full
-    coverage. The detail records the range set actually debited. Never raises.
-    """
-    _measure_facade = _compat.facade()
-    try:
-        total_chars = len(response_text or "")
-        if total_chars <= 0:
-            return
-        if content_ranges is None:
-            wanted = [(0, total_chars)]
-            requested_bounded = False
-        else:
-            wanted = []
-            for s, e in content_ranges:
-                s = max(0, min(int(s), total_chars))
-                e = max(0, min(int(e), total_chars))
-                if e > s:
-                    wanted.append((s, e))
-            requested_bounded = True
-        wanted = _measure_facade._merge_char_ranges(wanted)
-        if not wanted:
-            return
-        sid = _measure_facade.sanitize_session_id(session_id) if session_id else None
-        from . import mcp_archive_tripwire
-        if '__' in (tool_name or ''): mcp_archive_tripwire.record_expand(_measure_facade.TRENDS_DB, sid, tool_use_id)
-        covered = []
-        if _measure_facade.TRENDS_DB.exists():
-            conn = _measure_facade._init_trends_db()
-            try:
-                rows = conn.execute(
-                    "SELECT detail FROM savings_events WHERE event_type='tool_archive_reexpand' "
-                    "AND (session_id = ? OR (? IS NULL AND session_id IS NULL)) "
-                    "AND (detail = ? OR substr(detail, 1, ?) = ? OR substr(detail, 1, ?) = ?)",
-                    (sid, sid, tool_use_id, len(tool_use_id) + 2, tool_use_id + " (",
-                     len(tool_use_id) + 1, tool_use_id + " "),
-                ).fetchall()
-            finally:
-                conn.close()
-            for (prior_detail,) in rows:
-                prior = _measure_facade._reexpand_detail_ranges(prior_detail, total_chars)
-                # A legacy row covers everything; bounded rows cover their ranges.
-                if prior is None:
-                    covered = [(0, total_chars)]
-                    break
-                covered.extend(prior)
-            covered = _measure_facade._merge_char_ranges(covered)
-        debited = _measure_facade._subtract_char_ranges(wanted, covered)
-        if not debited:
-            return
-        fresh_text = "".join(
-            response_text[s:e] for s, e in debited)
-        tokens = _measure_facade._estimate_tokens(fresh_text)
-        if tokens <= 0:
-            return
-        # Record media-aware tool name and debit next-request expand_round_trip if on record.
-        name = _measure_facade.re.sub(r"[^A-Za-z0-9_.:-]", "", str(tool_name or ""))[:120]
-        detail = f"{tool_use_id} ({name})" if name else tool_use_id
-        if requested_bounded or debited != wanted:
-            detail += " chars " + ",".join(f"{s}-{e}" for s, e in debited)
-        _measure_facade._log_savings_event("tool_archive_reexpand", tokens, session_id=sid, detail=detail)
-        from . import limit_units as _lu; _lu.log_expand_round_trip(_measure_facade, sid, tool_use_id, feature=name or "tool_archive")
-    except Exception:
-        pass
+    """Reverse archive credit once and charge every delivery, including overlaps."""
+    from . import limit_units
+    limit_units.delivery(_compat.facade(), session_id, tool_use_id, response_text, tool_name, content_ranges)
 
 
 def _find_archive_entry(archive_roots, tool_use_id, session_id=None, strict=None):
-    """First ``<root>/<session>/<tool_use_id>.json`` that exists, or None.
-
-    *tool_use_id* must already have passed expand's ``[a-zA-Z0-9_-]+`` check, so
-    the filename can never leave its session dir. *strict* (the cross-runtime
-    fallback) additionally requires a regular, non-symlink file whose resolved
-    path stays inside its archive root.
-    """
-    _measure_facade = _compat.facade()
-    for archive_root in archive_roots:
-        if session_id:
-            sid = _measure_facade.sanitize_session_id(session_id)
-            if sid == "unknown":
-                continue
-            session_dirs = [archive_root / sid]
-        elif archive_root.is_dir() and not archive_root.is_symlink():
-            try:
-                session_dirs = [d for d in archive_root.iterdir()
-                                if d.is_dir() and not d.is_symlink()]
-            except OSError:
-                continue
-        else:
-            continue
-        for sd in session_dirs:
-            entry_path = sd / f"{tool_use_id}.json"
-            try:
-                if not entry_path.exists():
-                    continue
-                if strict:
-                    if (archive_root.is_symlink() or sd.is_symlink()
-                            or entry_path.is_symlink() or not entry_path.is_file()):
-                        continue
-                    entry_path.resolve(strict=True).relative_to(archive_root.resolve(strict=True))
-            except (OSError, ValueError):
-                continue
-            return entry_path
-    return None
+    """Resolve a unique entry. Local and cross-runtime paths use identical checks."""
+    from visibility_rule import find_entry
+    return find_entry(archive_roots, tool_use_id, session_id)
 
 
 def _expand_may_cross_runtimes():
     """True for a bare expand: no --runtime / TOKEN_OPTIMIZER_RUNTIME pin and
     no sandbox snapshot override."""
-    _measure_facade = _compat.facade()
-    return not (_measure_facade.os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip()
-                or _measure_facade.os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip())
+    from visibility_rule import may_cross_runtimes
+    return may_cross_runtimes()
 
 
 def _cross_runtime_archive_roots(exclude):
     """tool-archive dirs under every other runtime's home. Never raises."""
-    _measure_facade = _compat.facade()
-    roots = []
-    seen = set(exclude)
-    try:
-        from runtime_env import runtime_home_for
-        from plugin_env import snapshot_roots_for_home
-    except Exception:
-        return roots
-    for runtime in _measure_facade._EXPAND_FALLBACK_RUNTIMES:
-        try:
-            home = runtime_home_for(runtime)
-            for snapshot_root in snapshot_roots_for_home(home):
-                root = snapshot_root / "tool-archive"
-                if root not in seen:
-                    seen.add(root)
-                    roots.append(root)
-        except Exception:
-            continue
-    return roots
+    from visibility_rule import cross_runtime_archive_roots
+    return cross_runtime_archive_roots(exclude, _compat.facade()._EXPAND_FALLBACK_RUNTIMES)
 
 
 def _expand_window_command(tool_use_id, session_dir_name, args=None):
@@ -3011,8 +2882,9 @@ def _expand_window_command(tool_use_id, session_dir_name, args=None):
     """
     _measure_facade = _compat.facade()
     from refetch_fingerprint import expand_command, shell_path
-    cmd = (expand_command(tool_use_id)
-           + f" --session {shell_path(str(session_dir_name))}")
+    cmd = expand_command(tool_use_id)
+    if session_dir_name != "unknown":
+        cmd += f" --session {shell_path(str(session_dir_name))}"
     return cmd + (f" {args}" if args else "")
 
 
@@ -3165,6 +3037,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
     window_flags carries --lines/--start/--chars/--match, only the bounded
     window that was asked for.
     """
+    from . import archive_health
     _measure_facade = _compat.facade()
     archive_roots = []
     for snapshot_dir in _measure_facade.snapshot_dir_candidates():
@@ -3181,15 +3054,14 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
         for archive_root in archive_roots:
             if archive_root.is_dir() and not archive_root.is_symlink():
                 session_dirs.extend(sorted(archive_root.iterdir()))
-        if session_id:
-            sid = _measure_facade.sanitize_session_id(session_id)
-            session_dirs = [d for d in session_dirs if d.name == sid]
+        if session_id is not None:
+            session_dirs = [d for d in session_dirs if d.name == session_id]
 
         for sd in session_dirs:
             if sd.is_symlink() or not sd.is_dir():
                 continue
             manifest_path = sd / "manifest.jsonl"
-            if not manifest_path.exists():
+            if manifest_path.is_symlink() or not manifest_path.is_file():
                 continue
             manifest = []
             with open(manifest_path, encoding="utf-8") as mf:
@@ -3197,7 +3069,12 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                     mline = mline.strip()
                     if mline:
                         try:
-                            manifest.append(_measure_facade.json.loads(mline))
+                            row = _measure_facade.json.loads(mline)
+                            if isinstance(row, dict):
+                                key = row.get("tool_use_id", "")
+                                if (isinstance(key, str) and _measure_facade.re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", key)
+                                        and (sd / (key + ".json")).is_file() and not (sd / (key + ".json")).is_symlink()):
+                                    manifest.append(row)
                         except _measure_facade.json.JSONDecodeError:
                             continue
             if not manifest:
@@ -3216,7 +3093,6 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
         print()
         return
 
-    # Search for specific tool_use_id
     if not tool_use_id:
         print("[Error] No tool_use_id provided. Use: expand TOOL_USE_ID, expand --search QUERY, or expand --list", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)
@@ -3227,22 +3103,13 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
     if tool_use_id.endswith("]"):
         tool_use_id = tool_use_id[:-1]
 
-    # Sanitize tool_use_id (same pattern as session_id)
     if not _measure_facade.re.match(r'^[a-zA-Z0-9_-]+\Z', tool_use_id):
         print("[Error] Invalid tool_use_id format.", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)
 
+    if _measure_facade._expand_may_cross_runtimes():
+        archive_roots += _measure_facade._cross_runtime_archive_roots(archive_roots)
     entry_path = _measure_facade._find_archive_entry(archive_roots, tool_use_id, session_id)
-    if entry_path is None and _measure_facade._expand_may_cross_runtimes():
-        # Not in this runtime's archive. A pointer printed by Claude Code is
-        # never pinned, so a shell that detects another runtime (or a scan
-        # that failed open to Claude Code when the archive was written under
-        # another runtime) would otherwise miss an entry that exists. Only an
-        # unpinned expand falls back; an explicit --runtime stays strict.
-        fallback_roots = _measure_facade._cross_runtime_archive_roots(archive_roots)
-        entry_path = _measure_facade._find_archive_entry(fallback_roots, tool_use_id, session_id, strict=True)
-        if entry_path is None and not any(root.is_dir() for root in archive_roots):
-            archive_roots = archive_roots + [r for r in fallback_roots if r.is_dir()]
 
     if entry_path is None and not any(root.is_dir() for root in archive_roots):
         print("[Error] No archive directory found. No results have been archived yet.", file=_measure_facade.sys.stderr)
@@ -3251,9 +3118,11 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
     if entry_path is not None:
         sd = entry_path.parent
         try:
-            data = _measure_facade.json.loads(entry_path.read_text(encoding="utf-8"))
-            response = data.get("response", "")
+            from visibility_rule import read_entry
+            data = read_entry(entry_path)
+            response = data["response"]
             if response:
+                from . import mcp_archive_tripwire
                 spec = None
                 if window_flags:
                     from archive_window import SpecError, spec_from_flags
@@ -3263,33 +3132,49 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                         print(f"[Error] {exc}", file=_measure_facade.sys.stderr)
                         _measure_facade.sys.exit(1)
                 if spec is None:
+                    mcp_archive_tripwire.record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, response)
                     _measure_facade._log_reexpand_debit(sd.name, tool_use_id, response,
                                         data.get("tool_name") or "")
                     # No added newline: expand returns the stored text as stored.
                     _measure_facade.sys.stdout.write(response)
                     _measure_facade.sys.stdout.flush()
+                    archive_health.note_removed_secrets(_measure_facade, response)
                     if data.get("tool_name") == "Bash" and data.get("truncated") is False:
                         from . import savings_story
                         savings_story.record_full_bash_fetch(_measure_facade, sd.name, tool_use_id, response)
                     return
                 out, ranges = _measure_facade._expand_bounded(data, response, tool_use_id,
                                               sd.name, spec)
+                mcp_archive_tripwire.record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, out)
                 _measure_facade._log_reexpand_debit(sd.name, tool_use_id, response,
                                     data.get("tool_name") or "",
                                     content_ranges=ranges)
+                # Navigation and hit metadata are paid on every window,
+                # independently of the unique-content debit above.
+                try:
+                    payload = "".join(response[a:b] for a, b in ranges)
+                    overhead = _measure_facade._estimate_tokens(out) - _measure_facade._estimate_tokens(payload)
+                    feature = {"Grep": "builtin_grep", "Glob": "builtin_glob",
+                               "Bash": "bash_compress_pipeline"}.get(data.get("tool_name"), "tool_archive")
+                    if overhead > 0:
+                        _measure_facade._log_savings_event("expand_round_trip", overhead, session_id=sd.name,
+                                                           detail=f"{tool_use_id} ({feature}) navigation")
+                except Exception:
+                    pass
                 _measure_facade.sys.stdout.write(out)
                 _measure_facade.sys.stdout.flush()
+                archive_health.note_removed_secrets(_measure_facade, out)
                 return
             else:
                 print(f"[Error] Archived entry found but response is empty: {entry_path}", file=_measure_facade.sys.stderr)
                 _measure_facade.sys.exit(1)
-        except (_measure_facade.json.JSONDecodeError, OSError) as e:
+        except (ValueError, OSError) as e:
             print(f"[Error] Failed to read archived result: {e}", file=_measure_facade.sys.stderr)
             _measure_facade.sys.exit(1)
 
-    print(f"[Error] Tool result not found: {tool_use_id}", file=_measure_facade.sys.stderr)
+    print(f"[Error] Tool result not found: {tool_use_id}. If its saved copy was cleaned up, run the original call again.", file=_measure_facade.sys.stderr)
     if not session_id:
-        print("  Tip: Use 'expand --list' to see all archived results.", file=_measure_facade.sys.stderr)
+        print("  For ambiguous keys, specify --runtime and --session. Use 'expand --list' to see snapshots.", file=_measure_facade.sys.stderr)
     _measure_facade.sys.exit(1)
 
 
@@ -3308,13 +3193,20 @@ def expand_search(query, session_id=None, limit=None):
         _measure_facade.sys.exit(1)
     try:
         from session_store import SessionStore
-        # Search the current session when no --session is given; otherwise
-        # search the specified session. Falls back to "unknown" when neither
-        # CLAUDE_SESSION_ID nor an explicit sid is available.
-        sid = session_id or _measure_facade.os.environ.get("CLAUDE_SESSION_ID", "unknown")
+        sid = session_id if session_id is not None else _measure_facade.os.environ.get("CLAUDE_SESSION_ID")
+        from visibility_rule import index_matches, valid_session
+        if not valid_session(sid):
+            raise ValueError("specify an exact session with --session")
+        roots = [p / "tool-archive" for p in _measure_facade.snapshot_dir_candidates()]
+        if _measure_facade._expand_may_cross_runtimes():
+            roots += _measure_facade._cross_runtime_archive_roots(roots)
         store = SessionStore(sid)
-        results = store.search_tool_outputs(query, limit=limit)
-        store.close()
+        try:
+            def verified(row):
+                return index_matches(roots, sid, row, store=store)
+            results = store.search_tool_outputs(query, limit=limit, accept=verified)
+        finally:
+            store.close()
     except Exception as e:
         print(f"[Error] Search failed: {e}", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)
@@ -3356,16 +3248,15 @@ def expand_search(query, session_id=None, limit=None):
         if snippet:
             print(f"    snippet: {snippet}")
         print()
-    print("  Use 'expand <key>' for the full content, or a bounded window:")
-    print("    expand <key> --lines A:B   expand <key> --start N --chars M   "
-          "expand <key> --match TEXT [--context N]")
+    print(f"  Snapshot: expand <key> --session {sid}")
+    print("  Append --lines A:B, --start N --chars M or --match TEXT [--context N].")
 
 
 def archive_cleanup(session_id=None):
     """Clean up archived tool results.
 
     If session_id is given, removes that session's archive directory.
-    Otherwise, removes archives older than 24 hours.
+    Otherwise, removes archives older than 7 days.
     """
     _measure_facade = _compat.facade()
     import shutil
@@ -3456,14 +3347,14 @@ def archive_cleanup(session_id=None):
 def _purge_all_data(confirm=None, force=None):
     """Delete all Token Optimizer local data across all supported platforms.
 
-    Enterprise compliance helper: one command removes every file Token Optimizer
-    owns.  Transcripts, settings.json, and hook registrations are never touched.
+    Preserves transcripts, settings.json, and hook registrations.
 
     Dry-run by default; pass confirm=True to actually delete.
     Pass force=True to stop a running dashboard daemon automatically.
     """
     _measure_facade = _compat.facade()
     import shutil
+    from . import connector_cache
     from runtime_env import (
         claude_home as _ch,
         codex_home as _codex,
@@ -3936,6 +3827,7 @@ def maybe_sweep_stale_leases(directory=None):
     try:
         if not _measure_facade._qlease_sweep_due():
             return 0
+        from . import lease_candidate_cleanup
         target = _measure_facade.Path(directory) if directory is not None else _measure_facade.QUALITY_CACHE_DIR
         removed = _measure_facade._sweep_stale_leases(target) + lease_candidate_cleanup.sweep(_measure_facade.SNAPSHOT_DIR)
         # Stamp AFTER a successful run so a mid-sweep crash retries next session.
@@ -3981,8 +3873,25 @@ def _write_checkpoint_atomic(checkpoint_path, content):
         )
         with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
+            f.flush()
+            try:
+                _measure_facade.os.fsync(f.fileno())
+            except OSError:
+                pass
         _measure_facade.os.replace(tmp_path, str(checkpoint_path))
         tmp_path = None  # successfully replaced; do not unlink the destination
+        if _measure_facade.os.name == "posix":
+            try:
+                dfd = _measure_facade.os.open(
+                    str(_measure_facade.CHECKPOINT_DIR),
+                    _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                )
+                try:
+                    _measure_facade.os.fsync(dfd)
+                finally:
+                    _measure_facade.os.close(dfd)
+            except OSError:
+                pass
         ok = True
     except OSError:
         ok = False
@@ -5597,8 +5506,10 @@ def quality_cache(throttle_seconds=None, warn_threshold=None, quiet=None, sessio
         except Exception:
             prev_result = {}
         checkpoint = prev_result.get("_quality_checkpoint")
-        quality_data = (_measure_facade._parse_jsonl_for_quality(filepath, checkpoint)
-                        if checkpoint else _measure_facade._parse_jsonl_for_quality(filepath))
+        from . import quality_resume
+        with quality_resume.beside(cache_path):
+            quality_data = (_measure_facade._parse_jsonl_for_quality(filepath, checkpoint)
+                            if checkpoint else _measure_facade._parse_jsonl_for_quality(filepath))
         parsed_compactions = 0
         if not quality_data:
             try:
@@ -5671,7 +5582,7 @@ def quality_cache(throttle_seconds=None, warn_threshold=None, quiet=None, sessio
         if not _measure_facade._quality_scores_comparable(prev_result, result):
             result.pop("_nudge_previous_score", None)
 
-        # Reuse cumulative telemetry and scan only appended records.
+        from . import quality_checkpoint
         telemetry = quality_checkpoint.status_telemetry(filepath, prev_result.get("_status_telemetry"))
         result["_status_telemetry"] = telemetry
         result["session_start_ts"] = telemetry.get("started")
@@ -6174,6 +6085,8 @@ def compact_advice(days=None, max_sessions=None, deadline_seconds=None):
     the coach path; `truncated` says when a cap cut the scan short.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("quality_archive", "compact_advice", days, max_sessions, deadline_seconds)
     out = {
         "schema": 2,
         "days": days,
@@ -6211,7 +6124,7 @@ def compact_advice(days=None, max_sessions=None, deadline_seconds=None):
             out["truncated"] = True
             break
         try:
-            d = _measure_facade._advice_session_data(jf)
+            d = _measure_facade._report_work.cached_advice(_measure_facade, jf)
         except Exception:
             out["truncated"] = True
             continue
@@ -6428,7 +6341,7 @@ def _coach_compact_advice_block(days=None):
 
 def _advice_usd(v):
     _measure_facade = _compat.facade()
-    return f"{'-' if v < 0 else ''}${abs(v):,.2f}"
+    return "no gain" if v < 0 else f"${v:,.2f}"  # a setting that costs more is not neutral, so not $0
 
 
 def _compact_advice_cli(args):

@@ -2,7 +2,6 @@
 import json
 import os
 import sqlite3
-import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -25,6 +24,8 @@ def load(runtime_dir):
 
 
 def save(runtime_dir, value):
+    import tempfile
+
     if not valid(value):
         raise ValueError('invalid dashboard history window')
     path = Path(runtime_dir) / 'token-optimizer' / 'dashboard-history.json'

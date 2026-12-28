@@ -1,12 +1,13 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, consent_inherited, dashboard_history, session_store_spool
+from . import _compat, consent_inherited, dashboard_history, lever_materialize, session_store_spool
 
 def _settings_lock(user_initiated=None):
     """Bounded portable lease for settings.json writes.
 
     Prevents concurrent writes from silently overwriting each other.
-    Contenders skip the mutation after 75ms rather than blocking a hook.
+    Automated hooks skip a busy lease immediately. Background callers
+    outside a hook can wait up to 75ms.
 
     `user_initiated=True` is an explicit user command: it must not
     lose to the cohort throttle -- it opts out of the herd reservation,
@@ -15,12 +16,13 @@ def _settings_lock(user_initiated=None):
     """
     _measure_facade = _compat.facade()
     lease_path = _measure_facade.SETTINGS_PATH.parent / ".settings.lease"
+    deadline = _measure_facade.current_deadline()
     with _measure_facade.lease_lock(
         lease_path,
-        deadline=_measure_facade.current_deadline(),
-        acquire_timeout=2.0 if user_initiated else 0.075,
+        deadline=deadline,
+        acquire_timeout=2.0 if user_initiated else (0 if deadline else 0.075),
         cohort_throttle=not user_initiated,
-        reclaim_released=user_initiated,
+        reclaim_released=user_initiated, durable=deadline is None,
     ) as acquired:
         yield acquired
 
@@ -131,16 +133,13 @@ def _record_hook_status(key, result):
 def _flush_capture_checkpoint(args):
     """The checkpoint step of the deferred Stop/SessionEnd flush worker.
 
-    The worker has no stdin, so the Stop runner hands it the session identity
-    the host gave the hook as ``--session-id`` / ``--transcript-path``. On Codex
-    with no identity from the host or the environment, no checkpoint is
-    written: an anonymous "unknown" file can outrank real ones on restore
-    (issue #278). Returns the checkpoint path or None.
+    Keep the host's project and session together. Anonymous Codex saves can
+    outrank real ones on restore (issue #278).
     """
     _measure_facade = _compat.facade()
     flush_trigger = "end"
-    sid = None
-    transcript = None
+    sid = transcript = None
+    project = {}
     for i, a in enumerate(args):
         if a == "--trigger" and i + 1 < len(args):
             flush_trigger = args[i + 1]
@@ -148,6 +147,8 @@ def _flush_capture_checkpoint(args):
             sid = args[i + 1]
         elif a == "--transcript-path" and i + 1 < len(args):
             transcript = args[i + 1]
+        elif a == "--cwd" and i + 1 < len(args):
+            project["cwd"] = args[i + 1]
     if (_measure_facade._use_codex_session_adapter() and not sid and not transcript
             and _measure_facade._find_current_session_jsonl() is None):
         _measure_facade._record_hook_status(
@@ -155,7 +156,7 @@ def _flush_capture_checkpoint(args):
             "skipped: the Stop hook payload and environment carried no session id")
         return None
     path = _measure_facade.compact_capture(trigger=flush_trigger, backfill_tools=True,
-                           session_id=sid, transcript_path=transcript)
+                           session_id=sid, transcript_path=transcript, **project)
     _measure_facade._record_hook_status(
         "stop_capture",
         "ok: checkpoint written" if path else "no checkpoint written (session transcript not found)")
@@ -169,30 +170,31 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
     is left of the calling hook's own deadline so the flush can never outlive
     the hook timeout."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active() and not _measure_facade._report_work.explicit_hook():
+        return _measure_facade._report_work.invoke("lifecycle", "_run_session_end_flush_worker", args, budget_seconds)
     lock_dir = _measure_facade._acquire_session_end_flush_lock()
     if lock_dir is None:
         _measure_facade._record_hook_status("stop_flush", "skipped: another refresh was already running")
         return
     _lean = _measure_facade._remote_lean_profile()
-    old_budget = _measure_facade._install_hook_budget(budget_seconds)
+    from . import session_flush_lock; old_budget = session_flush_lock.limit(_measure_facade, budget_seconds, args)
     _flush_result = "error: stopped early"
     try:
+        try:
+            lever_materialize.enqueue_from_flush_args(_measure_facade, args)
+        except Exception:
+            pass
+        if _measure_facade._report_work.explicit_hook():
+            # No refresh took place, so leave the next worker's throttle untouched.
+            _measure_facade._flush_capture_checkpoint(args)
+            _flush_result = "ran checkpoint only"
+            return
         if not _measure_facade._session_refresh_due():
             _flush_result = "skipped: last refresh and checkpoint were under 2 minutes ago"
         else:
             _flush_result = "ran"
         if _flush_result.startswith("ran"):
             try:
-                # First-ever collection: DEEP backfill of all history still on disk
-                # (not just the rolling 90-day window), so a long-time user's baseline
-                # freezes from their REAL earliest sessions immediately -- we never make
-                # someone with existing history wait for a fresh 30-day window. Claude
-                # Code purges old transcripts over time, so we grab everything still
-                # present the first chance we get; collect is incremental + zero-token
-                # (it skips files already collected). Subsequent flushes use the rolling
-                # 90-day window. The marker also re-triggers once after an upgrade to this
-                # version, so existing users (e.g. installs that only started collecting
-                # recently) get the deep backfill applied retroactively.
                 _backfill_marker = _measure_facade.SNAPSHOT_DIR / ".initial-backfill-done"
                 _attempts_marker = _measure_facade.SNAPSHOT_DIR / ".initial-backfill-attempts"
                 _deep = not _backfill_marker.exists()
@@ -232,10 +234,10 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
                 # there (an explicit /token-dashboard still builds it on demand).
                 if not _lean and not (_measure_facade._dashboard_hook_backoff_active() or _measure_facade._dashboard_selfheal_inflight()):
                     _measure_facade.generate_standalone_dashboard(quiet=True)
+                    from . import selfheal_guard; selfheal_guard.after_page(_measure_facade)
             except _measure_facade._HookTimeout:
-                # Gap 4: the bounded SessionEnd regen was killed by the 20s budget
-                # (a large history's 4 MB build does not fit), so it may have left
-                # a stale-or-degraded dashboard. Hand the rebuild to the same
+                # Gap 4: the SessionEnd regen was killed by the 20s budget and may have
+                # left a stale-or-degraded dashboard. Hand the rebuild to the same
                 # detached, unbounded self-heal the explicit-open path uses, so the
                 # file catches up off the hot path instead of waiting for the user
                 # to re-open. Re-raised so the outer handler still runs cleanup.
@@ -270,6 +272,18 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
                 pass
             try:
                 _measure_facade._prune_trends_db()
+            except Exception:
+                pass
+        try:
+            session_store_spool.drain_collect(_measure_facade.SNAPSHOT_DIR, seconds=1.0)
+        except Exception:
+            pass
+        if not _lean and lever_materialize.parse_flush_args(args).get("trigger", "").lower() == "end":
+            from . import structural_ledger
+            structural_ledger.audit_end_tick(_measure_facade)
+            try:
+                import skill_listing_policy as _slp
+                _slp.maybe_daily_apply(_measure_facade)
             except Exception:
                 pass
     except _measure_facade._HookTimeout:
@@ -484,6 +498,7 @@ def _defer_session_end_flush(args):
         ]
         env = _measure_facade.os.environ.copy()
         env["TOKEN_OPTIMIZER_RUNTIME"] = _measure_facade.detect_runtime()
+        env.pop("TOKEN_OPTIMIZER_HOOK", None)
         _proc = _measure_facade.spawn_detached(
             cmd,
             stdin=_measure_facade.subprocess.DEVNULL,
@@ -513,17 +528,11 @@ def _dispatch_session_end_flush(args, budget_seconds=None):
         _measure_facade._run_session_end_flush_worker(args)
         return "inline"
     if _measure_facade._remote_lean_profile():
-        # Claude Code cloud: a detached worker can be cut off when the VM is
-        # reclaimed right after the session ends, losing the session's rows.
-        # Run the flush in this process instead, bounded by what is left of the
-        # hook's own deadline (Stop 13 s, SessionEnd 58 s) so it never runs past
-        # the hook timeout. A flush that does not fit resumes on the next Stop.
-        # The Stop runner shares ONE deadline across its subcommands and passes
-        # this one's fair share (``budget_seconds``); taking the whole remainder
-        # instead let the flush overrun into keepwarm-arm's slice, the shared
-        # HookDeadline then fired os._exit(0) and the runner's buffered stdout
-        # was lost (review #9).
-        _measure_facade._run_session_end_flush_worker(args, budget_seconds=_measure_facade._inline_flush_budget_seconds(cap=budget_seconds))
+        # The VM may go away at exit. Capture the checkpoint here but leave
+        # historical work to a report process.
+        with _measure_facade._report_work.hook_only():
+            _measure_facade._run_session_end_flush_worker(
+                args, budget_seconds=_measure_facade._inline_flush_budget_seconds(cap=budget_seconds))
         return "inline-remote"
     _measure_facade._defer_session_end_flush(args)
     return "deferred"
@@ -632,6 +641,8 @@ def _spawn_detached_dashboard_selfheal(days=None, force=None, *, hook_timeout=No
         env["TOKEN_OPTIMIZER_INTERACTIVE"] = "1"
         env["TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"] = "1"
         env.pop("TOKEN_OPTIMIZER_HOOK", None)
+        # Not a hook any more: with this set the build skips our own costs and the open proofs.
+        env.pop("TOKEN_OPTIMIZER_HOOK_STARTED_WALL", None)
         # Detach so the child outlives the killed hook: POSIX new session, or
         # (on Windows) DETACHED_PROCESS. start_new_session is POSIX-only.
         popen_kw = {} if _measure_facade.os.name == "nt" else {"start_new_session": True}
@@ -662,6 +673,7 @@ def _spawn_detached_dashboard_selfheal(days=None, force=None, *, hook_timeout=No
             pass
         if hook_timeout:
             _measure_facade._record_dashboard_hook_timeout()
+        return True
     except Exception as _e:
         try:
             marker = _measure_facade.SNAPSHOT_DIR / _measure_facade._DASHBOARD_HEAL_LOCK_NAME
@@ -669,10 +681,8 @@ def _spawn_detached_dashboard_selfheal(days=None, force=None, *, hook_timeout=No
                 marker.unlink()
         except OSError:
             pass
-        # Fire-and-forget: never raise (a failed self-heal must not break the
-        # hook). But DO leave a breadcrumb — every other spawn site calls
-        # _log_spawn_failure; this was the only one that swallowed silently,
-        # leaving the dashboard stale forever with no diagnostic trail.
+        # Never raise (a failed self-heal must not break the hook), but DO leave a
+        # breadcrumb, or the dashboard stays stale without any diagnostic trail.
         try:
             _measure_facade._log_spawn_failure(
                 "dashboard self-heal spawn failed: %s: %s" % (type(_e).__name__, _e)
@@ -1131,7 +1141,7 @@ def _note_settings_os_error(exc):
 
 
 def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _report_refusal=None,
-                                  expect_identity=None):
+                                  expect_identity=None, expect_path=None):
     """Atomic settings.json write assuming the settings lease is ALREADY held.
 
     This is the lock-free body of ``_write_settings_atomic``, extracted so
@@ -1154,16 +1164,14 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
     _measure_facade = _compat.facade()
     _measure_facade._SETTINGS_WRITE_READ_STATE.identity_changed = False
     _measure_facade._SETTINGS_WRITE_READ_STATE.os_error = False
-    # Write THROUGH a symlink and preserve the mode.
-    # os.replace onto the link path detaches it, turning a dotfiles-managed
-    # symlink into a regular file (the user's repo silently stops tracking
-    # their settings) and dropping 0644 to mkstemp's 0600. Resolve the link
-    # first so the temp file lands in the real target's directory, and copy
-    # the destination's existing mode onto it.
+    # Write through a dotfiles symlink, preserving its target and mode.
     try:
         dest = _measure_facade.SETTINGS_PATH.resolve(strict=False)
-    except (OSError, ValueError):
-        dest = _measure_facade.SETTINGS_PATH
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if expect_path is not None and str(dest) != str(expect_path):
+        _measure_facade._SETTINGS_WRITE_READ_STATE.identity_changed = True
+        return False
     # Choke point for the key-loss class. Compared against `dest` (the
     # symlink-resolved real file), which is exactly the path os.replace lands
     # on, so a relocated/symlinked settings.json is checked against the bytes
@@ -1194,6 +1202,11 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
         with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8", newline="") as f:
             f.write(_measure_facade.json.dumps(settings_data, indent=2, ensure_ascii=False)
                     .replace("\n", eol) + eol)
+            f.flush()
+            try:
+                _measure_facade.os.fsync(f.fileno())
+            except OSError:
+                pass
         if dest_mode is None:
             # Created from nothing: mkstemp gave 0600, but a fresh settings.json
             # should follow the umask like any file the user's tools create.
@@ -1210,11 +1223,22 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
                 _measure_facade.os.chmod(tmp_path, dest_mode)
             except OSError:
                 pass
-        if expect_identity is not None and _measure_facade._settings_file_identity(dest) != expect_identity:
+        if expect_identity is not None and (
+                _measure_facade._settings_file_identity(dest) != expect_identity
+                or _measure_facade.SETTINGS_PATH.resolve(strict=False) != dest):
             _measure_facade._SETTINGS_WRITE_READ_STATE.identity_changed = True
             return False
         _measure_facade.os.replace(tmp_path, str(dest))
         tmp_path = None  # successfully replaced; do not unlink the destination
+        if _measure_facade.os.name == "posix":
+            try:
+                _dfd = _measure_facade.os.open(str(dest.parent), _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0))
+                try:
+                    _measure_facade.os.fsync(_dfd)
+                finally:
+                    _measure_facade.os.close(_dfd)
+            except OSError:
+                pass
     except OSError as exc:
         # Windows refuses the replace while another program holds the file open
         # (a sharing violation); a full disk fails the temp write. Both are a
@@ -1241,39 +1265,44 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     by another editor between our read and our write is kept, as long as it
     landed before ``_write_settings_atomic`` fingerprinted the file (an edit
     after that is caught by the identity check before the replace and merged on
-    a second try). ``env`` is merged per variable for the same reason. Returns the merged dict, or None
-    when there is nothing to merge (no recorded read, the file is unchanged, or
-    the payload drops keys it was not licensed to drop, which the write guard
-    then refuses as before). Caller must hold the settings lease.
+    a second try). Merge environment variables and MCP servers individually.
+    Returns None if no merge is needed. Caller holds the settings lease.
     """
+    from config_mutation import _same, merge_server_edits
     _measure_facade = _compat.facade()
     if not snapshot or not isinstance(mine, dict):
         return None
     snapshot_path, base = snapshot
     try:
-        current_path = str(_measure_facade.SETTINGS_PATH.resolve(strict=False))
-    except (OSError, ValueError):
-        current_path = str(_measure_facade.SETTINGS_PATH)
-    if snapshot_path != current_path or not isinstance(base, dict):
-        return None
+        current_path = _measure_facade.SETTINGS_PATH.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("cannot verify settings.json target") from exc
+    if snapshot_path != str(current_path) or not isinstance(base, dict):
+        raise ValueError("settings.json target changed since the checked read")
     allowed = set(allow_removing_keys or ())
     if set(base) - set(mine) - allowed:
         return None
-    fresh, _path, fresh_ok = _measure_facade._read_settings_json_checked()
-    if not fresh_ok or not isinstance(fresh, dict) or not _measure_facade.SETTINGS_PATH.exists():
+    fresh, _path, fresh_ok = _measure_facade._read_settings_json_checked(path=current_path)
+    if not fresh_ok or not isinstance(fresh, dict):
+        raise ValueError("settings.json is no longer readable as an object")
+    if not _measure_facade.SETTINGS_PATH.exists():
+        if base:
+            raise ValueError("settings.json disappeared since the checked read")
         return None
-    if fresh == base:
+    if _same(fresh, base):
         return None
     merged = dict(fresh)
     for key, value in mine.items():
-        if key in base and base[key] == value:
+        if key in base and _same(base[key], value):
             continue
+        if key == "cleanupPeriodDays" and key not in base and key in fresh and not _same(value, fresh[key]):
+            raise ValueError("cleanupPeriodDays was configured during the settings edit")
         base_env, fresh_env = base.get("env"), fresh.get("env")
         if key == "env" and isinstance(value, dict) and isinstance(base_env, dict) \
                 and isinstance(fresh_env, dict):
             env = dict(fresh_env)
             for var, val in value.items():
-                if var not in base_env or base_env[var] != val:
+                if var not in base_env or not _same(base_env[var], val):
                     env[var] = val
             for var in base_env:
                 if var not in value and ("env" in allowed or "env." + var in allowed):
@@ -1284,6 +1313,7 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     for key in allowed:
         if key not in mine:
             merged.pop(key, None)
+    merge_server_edits(base, mine, fresh, merged)
     return merged
 
 
@@ -1345,72 +1375,32 @@ def _write_settings_atomic(settings_data, allow_removing_keys=None,
         # editor that ignores our lease can still win inside that gap.
         for _attempt in range(_measure_facade._SETTINGS_WRITE_TRIES):
             identity = _measure_facade._settings_file_identity() if snapshot else None
-            payload = _measure_facade._merge_concurrent_settings(snapshot, settings_data, allow_removing_keys)
+            try:
+                payload = _measure_facade._merge_concurrent_settings(snapshot, settings_data, allow_removing_keys)
+            except ValueError as exc:
+                _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = str(exc)
+                _measure_facade._report_settings_write_refusal(str(exc))
+                return False
             if payload is None:
                 payload = settings_data
             if _measure_facade._write_settings_atomic_locked(payload, allow_removing_keys,
                                              _report_refusal=False,
-                                             expect_identity=identity):
+                                             expect_identity=identity, expect_path=snapshot[0] if snapshot else None):
                 return True
-            if not getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "identity_changed", False):
-                break
-        else:
-            _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = _measure_facade._SETTINGS_CHANGED_REFUSAL
-            _measure_facade._report_settings_write_refusal(_measure_facade._SETTINGS_CHANGED_REFUSAL)
+            state = _measure_facade._SETTINGS_WRITE_READ_STATE
+            if getattr(state, "os_error", False):
+                return False
+            # A concurrent addition can trip the guard before the identity
+            # check. Retry through the same per-entry merge, never by copying
+            # entire stale maps over the new file.
+            if snapshot and (getattr(state, "identity_changed", False)
+                             or identity != _measure_facade._settings_file_identity()):
+                continue
+            if state.last_refusal:
+                _measure_facade._report_settings_write_refusal(state.last_refusal)
             return False
-
-        if getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "os_error", False):
-            # The OS refused the temp write or the replace; a re-merge cannot
-            # help and the guard did not refuse, so say nothing more. The
-            # reason is in last_refusal for the caller to report.
-            return False
-
-        refusal = getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "last_refusal", None)
-
-        def refuse():
-            _measure_facade = _compat.facade()
-            if refusal:
-                _measure_facade._report_settings_write_refusal(refusal)
-            return False
-
-        # Callers commonly read settings before acquiring the lease. If another
-        # writer added a top-level key in that interval, the guard correctly
-        # refuses the stale payload. Only a payload derived from a recorded
-        # read may be retried; a direct destructive payload must remain refused.
-        if not isinstance(settings_data, dict) or not snapshot:
-            return refuse()
-        snapshot_path, base = snapshot
-        try:
-            current_path = str(_measure_facade.SETTINGS_PATH.resolve(strict=False))
-        except (OSError, ValueError):
-            current_path = str(_measure_facade.SETTINGS_PATH)
-        if snapshot_path != current_path or not isinstance(base, dict):
-            return refuse()
-
-        removed = set(base) - set(settings_data)
-        allowed = set(allow_removing_keys or ())
-        if removed - allowed:
-            return refuse()
-
-        identity = _measure_facade._settings_file_identity()
-        fresh, fresh_ok = _measure_facade._read_settings_for_write()
-        if not fresh_ok or not isinstance(fresh, dict):
-            return refuse()
-        changed = {
-            key: value
-            for key, value in settings_data.items()
-            if key not in base or base[key] != value
-        }
-        merged = dict(fresh)
-        merged.update(changed)
-        for key in allowed:
-            if key not in settings_data:
-                merged.pop(key, None)
-        if _measure_facade._write_settings_atomic_locked(merged, allow_removing_keys, expect_identity=identity):
-            return True
-        if getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "identity_changed", False):
-            _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = _measure_facade._SETTINGS_CHANGED_REFUSAL
-            _measure_facade._report_settings_write_refusal(_measure_facade._SETTINGS_CHANGED_REFUSAL)
+        _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = _measure_facade._SETTINGS_CHANGED_REFUSAL
+        _measure_facade._report_settings_write_refusal(_measure_facade._SETTINGS_CHANGED_REFUSAL)
         return False
 
 
@@ -2492,7 +2482,7 @@ def _is_regular_file(path) -> bool:
         return False
 
 
-def _read_settings_json_checked():
+def _read_settings_json_checked(*, path=None):
     """Read settings.json, return (data, path, ok).
 
     ``ok`` is False when the file exists but could not be parsed or read
@@ -2504,24 +2494,25 @@ def _read_settings_json_checked():
     round-tripping an unknown-state ``{}`` destroys every key the user has.
     """
     _measure_facade = _compat.facade()
-    if _measure_facade.SETTINGS_PATH.exists():
+    path = _measure_facade.SETTINGS_PATH if path is None else path
+    if path.exists():
         # open() on a FIFO blocks until a writer appears, which would
         # stall a SessionStart hook to its deadline. Anything that is not a
         # regular file (FIFO, socket, device, directory) is "unknown", not data.
-        if not _measure_facade._is_regular_file(_measure_facade.SETTINGS_PATH):
-            return {}, _measure_facade.SETTINGS_PATH, False
+        if not _measure_facade._is_regular_file(path):
+            return {}, path, False
         try:
             # utf-8-sig tolerates a BOM (whether the host tolerates
             # one is not verified, but a BOM-prefixed file must at least be
             # readable here so "unknown" never means "lost"). Non-JSONC
             # comments stay malformed.
-            with open(_measure_facade.SETTINGS_PATH, "r", encoding="utf-8-sig") as f:
-                return _measure_facade.json.load(f), _measure_facade.SETTINGS_PATH, True
+            with open(path, "r", encoding="utf-8-sig") as f:
+                return _measure_facade.json.load(f), path, True
         except (_measure_facade.json.JSONDecodeError, UnicodeDecodeError, PermissionError, OSError):
             # UnicodeDecodeError is a ValueError, not an OSError: a cp1252
             # file saved by an ANSI editor is "unknown", not a traceback.
-            return {}, _measure_facade.SETTINGS_PATH, False
-    return {}, _measure_facade.SETTINGS_PATH, True
+            return {}, path, False
+    return {}, path, True
 
 
 def _read_settings_for_write(allow_missing=None):
@@ -2546,21 +2537,18 @@ def _read_settings_for_write(allow_missing=None):
     can still create the file.
     """
     _measure_facade = _compat.facade()
-    data, _path, ok = _measure_facade._read_settings_json_checked()
-    if not ok:
-        return {}, False
-    if not isinstance(data, dict):
-        # valid JSON that is not an object ([1,2,3], "x", 42) must be
-        # the same clean refusal as malformed JSON -- downstream callers
-        # mutate the value as a dict and would otherwise traceback.
-        return {}, False
-    if not _measure_facade.SETTINGS_PATH.exists() and not allow_missing:
-        return {}, False
+    state = _measure_facade._SETTINGS_WRITE_READ_STATE
+    state.snapshot = None
     try:
-        resolved = str(_measure_facade.SETTINGS_PATH.resolve(strict=False))
-        _measure_facade._SETTINGS_WRITE_READ_STATE.snapshot = (resolved, _measure_facade.copy.deepcopy(data))
-    except (OSError, ValueError):
-        _measure_facade._SETTINGS_WRITE_READ_STATE.snapshot = None
+        target = _measure_facade.SETTINGS_PATH.resolve(strict=False)
+        data, _, ok = _measure_facade._read_settings_json_checked(path=target)
+        if not ok or not isinstance(data, dict) or (not allow_missing and not target.exists()):
+            return {}, False
+        if _measure_facade.SETTINGS_PATH.resolve(strict=False) != target:
+            return {}, False
+        state.snapshot = (str(target), _measure_facade.copy.deepcopy(data))
+    except (OSError, RuntimeError, ValueError):
+        return {}, False
     return data, True
 
 
@@ -3510,17 +3498,29 @@ def _write_config_flag(key, value):
     try:
         _measure_facade.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     except OSError:
-        return
+        return False
     with _measure_facade._config_lock() as acquired:
         if not acquired:
-            return
+            return False
         from . import config_cache
-        cfg, held = {}, config_cache.raw(_measure_facade.CONFIG_PATH)
-        try:
-            loaded = _measure_facade.json.loads(held.decode('utf-8'))
-            cfg = loaded if isinstance(loaded, dict) else {}
-        except (_measure_facade.json.JSONDecodeError, AttributeError):
-            pass
+        cfg_path = _measure_facade.CONFIG_PATH
+        if cfg_path.is_symlink():
+            return False
+        cfg, held = {}, config_cache.raw(cfg_path)
+        if held is None:
+            if cfg_path.exists():
+                return False  # unreadable existing file; never clobber
+        else:
+            # Existing contract (test_config_write_unlocked_race): invalid UTF-8
+            # must raise UnicodeDecodeError and leave config.json untouched.
+            decoded = held.decode('utf-8')
+            try:
+                loaded = _measure_facade.json.loads(decoded)
+            except (_measure_facade.json.JSONDecodeError, ValueError):
+                return False  # fail-closed: never overwrite damaged config.json with {}
+            if not isinstance(loaded, dict):
+                return False
+            cfg = loaded
         config_cache.put(cfg, key, value)
         tmp_path = None
         try:
@@ -3532,13 +3532,28 @@ def _write_config_flag(key, value):
             with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(cfg, f, indent=2)
                 f.write("\n")
-            if callable(value) and config_cache.raw(_measure_facade.CONFIG_PATH) != held:
-                return  # our lease expired and another writer saved
-            _measure_facade.os.replace(tmp_path, str(_measure_facade.CONFIG_PATH))
-            config_cache.clear()
+                f.flush()
+                try:
+                    _measure_facade.os.fsync(f.fileno())
+                except OSError:
+                    pass
+            if callable(value) and config_cache.raw(cfg_path) != held:
+                return False  # our lease expired and another writer saved
+            _measure_facade.os.replace(tmp_path, str(cfg_path))
             tmp_path = None
+            if _measure_facade.os.name == "posix":
+                try:
+                    _dfd = _measure_facade.os.open(str(cfg_path.parent), _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0))
+                    try:
+                        _measure_facade.os.fsync(_dfd)
+                    finally:
+                        _measure_facade.os.close(_dfd)
+                except OSError:
+                    pass
+            config_cache.clear()
+            return True
         except OSError:
-            pass
+            return False
         finally:
             if tmp_path is not None:
                 try:
@@ -3768,7 +3783,9 @@ def _show_v5_welcome():
     print("  - Session metrics and trends (trends.db)")
     print("  - Checkpoint snapshots with truncated conversation context")
     print("  - Quality score cache")
-    print("  - Tool output archives (auto-deleted after 24h)")
+    import archive_retention as _ar
+    print(f"  - Tool output archives (deleted after {_ar.RETENTION_HOURS_DEFAULT // 24} days, sooner when all sessions together"
+          f" pass {_ar.RETENTION_MAX_FILES_DEFAULT:,} files or {_ar.RETENTION_MAX_BYTES_DEFAULT >> 20} MiB)")
     print("  - Per-session file read cache (expires after 48h; read-cache-clear removes expired ones)")
     print()
     print("No telemetry. Network use: keep-warm, when on, sends a paused session to its model provider; an open dashboard loads Google Fonts and a GitHub star count; installs and updates download from GitHub.")
@@ -3925,8 +3942,8 @@ def setup_quality_bar(dry_run=None, uninstall=None, status_only=None, force=None
 
     If user already has a foreign statusLine configured, shows integration
     instructions instead of replacing it — unless force=True, which is used
-    by the SessionStart clobber-recovery path (presence of our cache hook
-    is strong evidence the user had our full quality bar previously).
+    by the SessionStart clobber-recovery path, for a status line that was
+    ours at an earlier session start.
 
     quiet=True suppresses all user-facing output (the foreign-status-line
     advisory and install chatter) while preserving every side-effect. Used by
@@ -4085,9 +4102,8 @@ def setup_quality_bar(dry_run=None, uninstall=None, status_only=None, force=None
         existing_sl = settings.get("statusLine", {})
         if not force and (existing_sl.get("command") or existing_sl.get("url")):
             # User has their own status line - don't replace (unless force=True,
-            # used by ensure-health clobber recovery when our cache hook is
-            # still present, which is strong evidence the foreign statusLine
-            # is a clobber rather than an intentional choice).
+            # used by ensure-health clobber recovery when an earlier session
+            # start saw our own status line there).
             try:
                 _rt_seg = _measure_facade.RUNTIME_DIR.relative_to(_measure_facade.HOME).as_posix()
                 _rt_base = f"os.homedir(), '{_rt_seg}'"
@@ -4282,7 +4298,7 @@ def _settings_read_highwater() -> dict | None:
     return None
 
 
-def _settings_update_highwater(data: dict) -> bool:
+def _settings_update_highwater(data: dict, target=None) -> bool:
     """Snapshot settings.json WITHOUT secrets (settings_backup.scrub) when the
     file has at least one user-authored key. env, API-key helpers, MCP env and
     headers and any credential-looking value never reach the snapshot. True if
@@ -4292,7 +4308,7 @@ def _settings_update_highwater(data: dict) -> bool:
         return False  # poisoning guard: a machine-only file is wipe residue
     try:
         import settings_backup
-        return settings_backup.update_highwater(_measure_facade, data) is not None
+        return settings_backup.update_highwater(_measure_facade, data, target) is not None
     except (OSError, TypeError):
         return False
 
@@ -4402,24 +4418,11 @@ def _settings_read_restored_keys() -> set:
     return set()
 
 
-def _settings_write_atomic_silent(settings_data, allow_removing_keys=None) -> bool:
-    """Silent variant of _write_settings_atomic: suppresses the guard's stderr
-    refusal message so the heal stays silent to the user. The heal's own log
-    captures the outcome."""
-    # Save and restore stderr to suppress the guard's refusal message.
-    # The guard prints to sys.stderr when it refuses a write; for the heal
-    # path, that message would leak to the user's SessionStart output.
-    _measure_facade = _compat.facade()
-    _old_stderr = _measure_facade.sys.stderr
-    try:
-        _measure_facade.sys.stderr = open(_measure_facade.os.devnull, "w")
-        return _measure_facade._write_settings_atomic(settings_data, allow_removing_keys)
-    finally:
-        try:
-            _measure_facade.sys.stderr.close()
-        except Exception:
-            pass
-        _measure_facade.sys.stderr = _old_stderr
+def _settings_write_atomic_silent(settings_data, allow_removing_keys=None, *, expected_path=None) -> bool:
+    """Run a heal callback with the guard silenced only for this write."""
+    from config_mutation import mutate_config
+    return mutate_config(_compat.facade(), "claude", settings_data, user_initiated=False,
+                         allow_removing_keys=allow_removing_keys, expected_path=expected_path)
 
 
 def _settings_reconstruct_extra_known_marketplaces() -> dict | None:
@@ -4481,35 +4484,39 @@ def _settings_scan_transcripts_for_plugin_evidence(
         if not isinstance(plugins, dict):
             return set()
         name_to_keys: dict[str, set[str]] = {}
-        for plugin_key in plugins:
+        install_paths: dict[str, str] = {}
+        for plugin_key, records in plugins.items():
             parts = plugin_key.split("@", 1)
             if len(parts) == 2:
                 name_to_keys.setdefault(parts[0], set()).add(plugin_key)
+            if isinstance(records, list):
+                for rec in records:
+                    if isinstance(rec, dict) and isinstance(rec.get("installPath"), str):
+                        install_paths[plugin_key] = rec["installPath"]
+                        break
         if not name_to_keys:
             return set()
 
-        # Build a single regex matching any known plugin name.
-        names_sorted = sorted(name_to_keys.keys(), key=len, reverse=True)
-        name_alt = "|".join(_measure_facade.re.escape(n) for n in names_sorted)
-        mcp_re = _measure_facade.re.compile(r"mcp__plugin_(" + name_alt + r")_\w")
-        skill_re = _measure_facade.re.compile(r'"skill"\s*:\s*"(' + name_alt + r'):\w')
-
+        from . import usage_evidence
         evidence_keys: set[str] = set()
         start = _measure_facade.time.time()
         jsonl_files = _measure_facade._find_all_jsonl_files(days=days)
         for jf, _mtime, _project in jsonl_files:
             if _measure_facade.time.time() - start > deadline_seconds:
-                break  # bail out: partial evidence is better than blocking
+                break
+            targets = [jf]
             try:
-                content = jf.read_text(encoding="utf-8", errors="ignore")
-                for m in mcp_re.finditer(content):
-                    for key in name_to_keys.get(m.group(1), ()):
-                        evidence_keys.add(key)
-                for m in skill_re.finditer(content):
-                    for key in name_to_keys.get(m.group(1), ()):
-                        evidence_keys.add(key)
-            except OSError:
-                continue
+                targets.extend(_measure_facade._session_subagent_files(jf))
+            except Exception:
+                pass
+            for target in targets:
+                if _measure_facade.time.time() - start > deadline_seconds:
+                    break
+                evidence_keys.update(
+                    usage_evidence.extract_plugin_evidence_from_transcript(
+                        target, name_to_keys, install_paths=install_paths
+                    )
+                )
         return evidence_keys
     except Exception:
         return set()
@@ -4670,11 +4677,10 @@ def _maybe_self_heal_settings() -> None:
          a. Read the high-water mark. If none, fail open (nothing to restore).
          b. Compute absent keys = high-water keys - live keys - tombstoned.
          c. If no absent keys, fail open.
-         d. Back up the live file minus secrets (settings_backup). If it fails,
-            ABORT (no restore without a backup).
-         e. Re-read settings.json under the settings lock to avoid value race.
-         f. Additive merge: add only absent keys from the high-water mark.
-         g. Write via _settings_write_atomic_silent (suppresses guard stderr).
+         d. Prepare schema-validated values outside the lease.
+         e. Check the live wipe fingerprint and tombstones under the lease.
+         f. Back up the current file minus secrets, aborting on failure.
+         g. Restore only absent keys and verify the write.
          h. Log the restoration.
 
     The snapshot and the pre-restore backup never hold secrets
@@ -4695,7 +4701,8 @@ def _maybe_self_heal_settings() -> None:
         settings_backup.migrate_to_secret_free(_measure_facade)
         if settings_backup.heal_disabled():
             return
-        data, _path, ok = _measure_facade._read_settings_json_checked()
+        target = _measure_facade.SETTINGS_PATH.resolve(strict=False)
+        data, _path, ok = _measure_facade._read_settings_json_checked(path=target)
         if not ok or not isinstance(data, dict):
             return  # unreadable or malformed: fail open
 
@@ -4705,7 +4712,7 @@ def _maybe_self_heal_settings() -> None:
             previously_restored = _measure_facade._settings_read_restored_keys()
             _measure_facade._settings_check_tombstones(data, previously_restored)
             # Snapshot: update high-water mark if richer.
-            if _measure_facade._settings_update_highwater(data):
+            if _measure_facade._settings_update_highwater(data, target):
                 _kept = settings_backup.read_meta(_measure_facade)
                 _measure_facade._settings_heal_log(
                     "snapshot", key_count=_kept.get("key_count"), key_set=_kept.get("key_set"),
@@ -4722,7 +4729,7 @@ def _maybe_self_heal_settings() -> None:
         if not _measure_facade._settings_is_wipe_residue(data):
             return  # has unknown keys that aren't machine-written: fail open
 
-        highwater = settings_backup.read_highwater(_measure_facade)
+        highwater = settings_backup.read_highwater(_measure_facade, target)
         if not highwater:
             return  # no high-water mark: nothing to restore from
 
@@ -4734,63 +4741,40 @@ def _maybe_self_heal_settings() -> None:
         if not absent_keys:
             return  # nothing to restore (all missing keys are tombstoned)
 
-        # Pre-restore backup of the live file, secret-free (settings_backup.backup_scrubbed).
-        # If the backup fails, ABORT: no restore without a reversible backup.
-        backup_dir = heal_dir / "backups"
-        backup_path = settings_backup.backup_scrubbed(_measure_facade, backup_dir)
-        if backup_path is None:
-            _measure_facade._settings_heal_log(
-                "restore_aborted",
-                reason="backup_failed",
-                attempted_keys=absent_keys,
-            )
-            return  # fail open: no restore without a backup
-
-        # Re-read settings.json to get the freshest state before merging.
-        # This minimizes the value-race window: the initial read at the top
-        # may be stale by the time we write. The _settings_write_guard inside
-        # _write_settings_atomic will also re-read and refuse if keys were
-        # added concurrently, but re-reading here ensures our merge uses the
-        # latest values for present keys.
-        fresh_data, _fresh_path, fresh_ok = _measure_facade._read_settings_json_checked()
-        if fresh_ok and isinstance(fresh_data, dict):
-            data = fresh_data
-            # Recompute absent keys against the fresh read (a concurrent writer
-            # may have added some of the keys we were about to restore).
-            absent_keys = sorted(
-                set(highwater.keys()) - set(data.keys()) - tombstones
-            )
-            if not absent_keys:
-                return  # nothing to restore after fresh read
-
-        # Additive merge: add ONLY absent keys.
-        # Never overwrite a key that is present in the live file.
-        # For each key, resolve the value:
-        #   - Authoritative source (extraKnownMarketplaces, enabledPlugins):
-        #     rebuild from the live on-disk record, NOT the snapshot.
-        #   - All other keys: fall back to the high-water mark snapshot.
-        # Every value is schema-validated before it is used. A malformed
-        # value is worse than a missing key.
-        merged = dict(data)
-        restored = []
-        sources = {}
+        # Authoritative plugin reconstruction can scan transcripts. Never hold
+        # the settings lease during that work or use a stale copy as a payload.
+        candidates = {}
         for key in absent_keys:
             value, source = _measure_facade._settings_resolve_restore_value(key, highwater)
             if value is not None:
-                merged[key] = value
-                restored.append(key)
-                sources[key] = source
-            # If value is None, skip this key: either the authoritative
-            # source failed (and we do NOT fall back to a stale snapshot
-            # for authoritative keys), or the snapshot value failed
-            # schema validation.
+                candidates[key] = (value, source)
+        if not candidates:
+            return
 
-        if not restored:
-            return  # no keys could be restored after validation
+        sources = {}
+        backup_path = None
+        live_count = 0
 
-        # Write via the silent atomic writer (suppresses guard stderr).
-        # The guard will verify we're not dropping any keys.
-        if _measure_facade._settings_write_atomic_silent(merged):
+        def restore(live, text):
+            nonlocal backup_path, live_count
+            if not _measure_facade._settings_is_wipe_residue(live):
+                return False
+            live_count = len(live)
+            excluded = set(live) | _measure_facade._settings_read_tombstones()
+            pending = [key for key in candidates if key not in excluded]
+            if not pending:
+                return False
+            backup_path = settings_backup.backup_scrubbed(_measure_facade, heal_dir / "backups")
+            if backup_path is None:
+                _measure_facade._settings_heal_log(
+                    "restore_aborted", reason="backup_failed", attempted_keys=pending)
+                return False
+            for key in pending:
+                live[key], sources[key] = candidates[key]
+            return True
+
+        if _measure_facade._settings_write_atomic_silent(restore, expected_path=target):
+            restored = list(sources)
             _notice = settings_backup.restore_notice(restored, settings_backup.read_meta(_measure_facade))
             _measure_facade._settings_heal_log(
                 "restore",
@@ -4798,8 +4782,8 @@ def _maybe_self_heal_settings() -> None:
                 sources=sources,
                 from_snapshot=str(heal_dir / "highwater.json"),
                 backup_path=str(backup_path),
-                live_key_count=len(data),
-                healed_key_count=len(merged),
+                live_key_count=live_count,
+                healed_key_count=live_count + len(restored),
                 notice=_notice,
             )
             settings_backup.announce_restore(_notice)
@@ -4863,18 +4847,8 @@ def run_ensure_health():
     # Not in a cloud VM: its transcripts go away with the VM regardless.
     if _is_claude and not _lean:
         try:
-            # Writes this dict back, so it must not act on an
-            # unknown-state or missing-file {}. The `_cp_data` truthiness check
-            # below already blocked the empty case; `_read_settings_for_write`
-            # makes the intent explicit and covers the malformed case too.
-            _cp_data, _cp_ok = _measure_facade._read_settings_for_write()
-            if _cp_ok and _cp_data and "cleanupPeriodDays" not in _cp_data:
-                _cp_data = dict(_cp_data)
-                _cp_data["cleanupPeriodDays"] = 99999
-                if _measure_facade._write_settings_atomic(_cp_data):
-                    print("  [Token Optimizer] Set cleanupPeriodDays=99999 (preserves transcripts for trends)", file=_measure_facade.sys.stderr)
-                else:
-                    print("  [Token Optimizer] cleanupPeriodDays was not changed (settings.json locked or refused).", file=_measure_facade.sys.stderr)
+            import settings_backup
+            settings_backup.keep_transcripts_once(_measure_facade)
         except Exception as _e:
             print(f"  [Token Optimizer] cleanupPeriodDays write failed: {_e}", file=_measure_facade.sys.stderr)
     # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: documented setting. ensure-health
@@ -4995,8 +4969,8 @@ def run_ensure_health():
     # Auto-regenerate daemon script when it's outdated (e.g. after plugin update).
     # The daemon is a generated file outside the plugin, so it doesn't update
     # automatically. Staleness marker (v5.4.6+): the generated script embeds the
-    # version that created it. Any mismatch against the current running version
-    # triggers a regen + restart. This is version-bound, not capability-bound,
+    # version that created it. An older one triggers a regen + restart; a newer
+    # install's script is left alone. This is version-bound, not capability-bound,
     # so every future version bump propagates the daemon refresh automatically.
     #
     # Path-aware write (v5.4.7+): users who ran setup-daemon BEFORE the plugin-data
@@ -5005,7 +4979,7 @@ def run_ensure_health():
     # Users who set it up AFTER point at the plugin-data SNAPSHOT_DIR. We write
     # to BOTH locations so whichever one the service manager expects gets served.
     try:
-        current_marker = f'TOKEN_OPTIMIZER_DAEMON_VERSION = "{_measure_facade.TOKEN_OPTIMIZER_VERSION}"'
+        from . import dashboard_restart
         legacy_dir = _measure_facade.RUNTIME_DIR / "_backups" / "token-optimizer"
         candidate_paths = set() if (_measure_facade._daemon_snapshot_sandboxed() or _lean) else {
             _measure_facade.SNAPSHOT_DIR / "dashboard-server.py", legacy_dir / "dashboard-server.py"}
@@ -5016,15 +4990,8 @@ def run_ensure_health():
         # rewrites and bootout+bootstrap, which the install/repair paths now guard
         # with _write_file_if_changed + _launchagent_loaded. So this block keeps its
         # original version-marker staleness check (daemon stays version-current).
-        needs_refresh = False
-        for p in candidate_paths:
-            if p.exists():
-                try:
-                    if current_marker not in p.read_text(encoding="utf-8", errors="replace"):
-                        needs_refresh = True
-                        break
-                except OSError:
-                    continue
+        # An older session never writes over a newer install's script.
+        needs_refresh = dashboard_restart.refresh_due(_measure_facade, candidate_paths)
         if needs_refresh:
             # v5.4.19 (a follow-up fix): serialise concurrent ensure-health updates so
             # two Claude sessions starting simultaneously don't both write the
@@ -5416,21 +5383,8 @@ def run_ensure_health():
                 pass
     except OSError:
         pass
-    # Prune old quality-cache and decisions files (older than 7 days)
+    # Marker retention is enforced off-hook by the report worker.
     _prune_cutoff = _measure_facade.time.time() - 7 * 86400
-    try:
-        cache_files = sorted(
-            _measure_facade.QUALITY_CACHE_DIR.glob("quality-cache-*.json"),
-            key=lambda f: ((_measure_facade := _compat.facade()), f.stat().st_mtime)[1], reverse=True
-        )
-        for f in cache_files[10:]:  # Keep 10 most recent regardless of age
-            try:
-                if f.stat().st_mtime < _prune_cutoff:
-                    f.unlink()
-            except OSError:
-                pass
-    except (OSError, ValueError):
-        pass
     try:
         decisions_dir = _measure_facade.SNAPSHOT_DIR / "read-cache" / "decisions"
         if decisions_dir.is_dir():
@@ -5494,13 +5448,20 @@ def run_ensure_health():
                         # the legacy standalone hook, else this re-adds the
                         # legacy hook every SessionStart.
                         has_cache_hook = _measure_facade._quality_cache_hook_present(hooks)
+                        # Restore only a line we saw installed. Our hook alone proves nothing:
+                        # the first session start adds it next to the person's own line.
+                        _sl_seen = _measure_facade.QUALITY_CACHE_DIR / "statusline-was-ours"
+                        if statusline_is_ours and not _sl_seen.exists():
+                            _sl_seen.parent.mkdir(parents=True, exist_ok=True)
+                            _sl_seen.touch(mode=0o600)
                         if has_statusline and not statusline_is_ours and has_cache_hook:
-                            print(
-                                "  [Token Optimizer] Statusline was replaced (e.g. /statusline). "
-                                "Auto-restored. Opt out: measure.py setup-quality-bar --uninstall",
-                                file=_measure_facade.sys.stderr,
-                            )
-                            _measure_facade.setup_quality_bar(force=True, quiet=True)
+                            if _sl_seen.exists():
+                                print(
+                                    "  [Token Optimizer] Statusline was replaced (e.g. /statusline). "
+                                    "Auto-restored. Opt out: measure.py setup-quality-bar --uninstall",
+                                    file=_measure_facade.sys.stderr,
+                                )
+                                _measure_facade.setup_quality_bar(force=True, quiet=True)
                         elif not has_statusline or (has_statusline and not has_cache_hook):
                             _measure_facade.setup_quality_bar(quiet=True)
         except Exception as _e:

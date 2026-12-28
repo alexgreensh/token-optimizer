@@ -122,3 +122,10 @@ export function view(state: ClockState, now: number, planDefault: 3600 | 300): C
   else cache = 'warm'
   return { ...base, state: cache, secondsLeft: cache === 'cold' ? 0 : left }
 }
+
+/** The cache lifetime a session's plan implies while none has been measured. */
+export function planDefault(s: { fiveHour?: unknown; week?: unknown; sawLimits?: unknown } | null): 3600 | 300 {
+  // Rate limits mean a Claude plan: an hour of cache; the API keeps five minutes.
+  // A limit seen once this session keeps it a plan, even if usage briefly stops reporting one.
+  return s && (s.fiveHour || s.week || s.sawLimits) ? 3600 : 300
+}

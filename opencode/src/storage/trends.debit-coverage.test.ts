@@ -36,7 +36,7 @@ test("unknown credits and debits never cancel while known zero is priced", () =>
   expect(inverse.archivePricedNetUsd).toBe(-2);
   expect(inverse.unpricedTokens).toBe(1e6);
   const inversePage = scenario("unknown-future", "sonnet");
-  expect(generateDashboard({ dataDir: inversePage.dir })).toContain("Priced archive subtotal: -$2.00");
+  expect(generateDashboard({ dataDir: inversePage.dir })).toContain("Priced archive subtotal: $0.00");
   expect(scenario(null, "unknown-future").summary.unpricedEvents).toBe(1);
   const free = scenario("local", "local").summary;
   expect(free.unpricedTokens).toBe(0);

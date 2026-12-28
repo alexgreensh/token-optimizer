@@ -45,15 +45,9 @@ import time
 from pathlib import Path
 
 
-# Prefix Claude Code puts on a Bash tool_response delivered as a string when
-# the command exited non-zero. The remainder of the string is the output.
-_EXIT_CODE_RESPONSE_RE = re.compile(r"^Error: Exit code (\d+)\s*\n?")
-
-# Codex/Cowork deliver a failed Bash tool_response as a plain string starting
-# with "Exit code N\n..." (no "Error: " prefix). Anchored at the string START
-# so a successful command whose output merely contains "Exit code 1" on a later
-# line cannot misfire the failure parse.
-_EXIT_CODE_RESPONSE_RE_CODEX = re.compile(r"^Exit code (\d+)\s*\n?")
+# Read status without consuming any part of a string response. A leading
+# "Exit code 0" and all whitespace belong to the recoverable output too.
+_EXIT_CODE_RESPONSE_RE = re.compile(r"^(?:Error: )?Exit code (\d+)\b")
 
 # Claude Code omits agent_id for the main context. Keep that context on the
 # historical session-only store id while giving every explicit agent its own
@@ -78,6 +72,45 @@ def _pending_redaction_warning() -> str | None:
         return None
 
 
+_LAST_RUN_EMITTED = False
+
+
+def run_payload(payload: dict) -> bool:
+    """Process an already-parsed PostToolUse Bash payload with scoped env.
+
+    Returns True when compressed output was emitted (and already archived).
+    """
+    global _LAST_RUN_EMITTED
+    _LAST_RUN_EMITTED = False
+    if not payload:
+        return False
+    _sid = str(payload.get("session_id", "") or "")
+    _previous_sid = os.environ.get("CLAUDE_SESSION_ID")
+    _injected = bool(_sid) and _sid != _previous_sid
+    if _injected:
+        os.environ["CLAUDE_SESSION_ID"] = _sid
+    _raw_agent_id = str(payload.get("agent_id", "") or "")
+    _agent_context = _raw_agent_id if _raw_agent_id.strip() else _MAIN_AGENT_SENTINEL
+    _agent_was_present = _DEDUP_AGENT_ENV in os.environ
+    _previous_agent_context = os.environ.get(_DEDUP_AGENT_ENV)
+    os.environ[_DEDUP_AGENT_ENV] = _agent_context
+    _call["payload"] = payload
+    try:
+        _run(payload)
+        return bool(_LAST_RUN_EMITTED)
+    finally:
+        _call.clear()
+        if _agent_was_present:
+            os.environ[_DEDUP_AGENT_ENV] = _previous_agent_context
+        else:
+            os.environ.pop(_DEDUP_AGENT_ENV, None)
+        if _injected:
+            if _previous_sid is None:
+                os.environ.pop("CLAUDE_SESSION_ID", None)
+            else:
+                os.environ["CLAUDE_SESSION_ID"] = _previous_sid
+
+
 def main() -> None:
     """Read PostToolUse hook input, compress Bash stdout if eligible."""
     try:
@@ -87,47 +120,23 @@ def main() -> None:
             return
     except (json.JSONDecodeError, OSError, ImportError):
         return  # Bad input, exit silently
-
-    # CC delivers the session id in the PostToolUse payload, not the env. Thread
-    # it into CLAUDE_SESSION_ID so the archive key, cross-turn dedup, and the
-    # savings log (all of which read the env) attribute to the real session
-    # instead of "". Empty session_id priced every event oneshot-only, dropping
-    # its reread annuity (current-week-undercount). Scoped to this hook run:
-    # the finally below removes it again so in-process callers never observe a
-    # mutated parent environment.
-    _sid = str(payload.get("session_id", "") or "")
-    _injected = bool(_sid) and not os.environ.get("CLAUDE_SESSION_ID")
-    if _injected:
-        os.environ["CLAUDE_SESSION_ID"] = _sid
-    # Payload identity is authoritative for this invocation. A hook process may
-    # be reused or nested with a stale value in its environment, so always
-    # override it for the call, then restore the exact prior state. A supplied
-    # agent_id is an OPAQUE identity: strip is consulted ONLY to decide
-    # emptiness, never to normalize. A whitespace-only agent_id is not a real
-    # identity, so it falls back to the main-agent sentinel and a host that
-    # sends "  " cannot silently fork the main agent off its own dedup/streak
-    # history. A non-empty id is carried through UN-stripped, so " agent-A " and
-    # "agent-A" stay distinct stores (no accidental merge of two supplied ids).
-    _raw_agent_id = str(payload.get("agent_id", "") or "")
-    _agent_context = _raw_agent_id if _raw_agent_id.strip() else _MAIN_AGENT_SENTINEL
-    _agent_was_present = _DEDUP_AGENT_ENV in os.environ
-    _previous_agent_context = os.environ.get(_DEDUP_AGENT_ENV)
-    os.environ[_DEDUP_AGENT_ENV] = _agent_context
-    try:
-        _run(payload)
-    finally:
-        if _agent_was_present:
-            # os.environ values are always strings when the key is present, so
-            # the restore is unconditional (the prior value may be "" but never
-            # None here).
-            os.environ[_DEDUP_AGENT_ENV] = _previous_agent_context
-        else:
-            os.environ.pop(_DEDUP_AGENT_ENV, None)
-        if _injected:
-            del os.environ["CLAUDE_SESSION_ID"]
+    run_payload(payload)
 
 
 def _run(payload: dict) -> None:
+    """Run the pipeline, then deliver a startup-error cut no compressor carried."""
+    notices: list = []
+    try:
+        _pipeline(payload, notices)
+    finally:
+        for notice in notices:
+            if notice.changed and notice.response.delivered is None:
+                _emit_updated_tool_output(notice.stdout, notice.response)
+            _call["whole"] = notice.original, notice.response.delivered or ""
+            notice.finish(_log_event, payload)
+
+
+def _pipeline(payload: dict, notices: list) -> None:
     tool_name = payload.get("tool_name", "")
     if tool_name != "Bash":
         return
@@ -150,17 +159,10 @@ def _run(payload: dict) -> None:
     exit_code: int | None = None
     if isinstance(tool_response, str):
         m = _EXIT_CODE_RESPONSE_RE.match(tool_response)
-        if m is None:
-            m = _EXIT_CODE_RESPONSE_RE_CODEX.match(tool_response)
         if m is not None:
             exit_code = int(m.group(1))
-            stdout = tool_response[m.end():]
-            stderr = ""
-        else:
-            # No failure prefix: treat as a successful command's output so the
-            # thrash guard still records it. exit_code stays None (success).
-            stdout = tool_response
-            stderr = ""
+        stdout = tool_response
+        stderr = ""
     else:
         if not tool_response or not isinstance(tool_response, dict):
             return
@@ -173,9 +175,17 @@ def _run(payload: dict) -> None:
 
         stdout = tool_response.get("stdout", "") or ""
         stderr = tool_response.get("stderr", "") or ""
-        structured_exit = tool_response.get("exit_code")
-        if isinstance(structured_exit, int):
-            exit_code = structured_exit
+        if any(tool_response.get(k) for k in ("is_error", "isError", "error", "cursor", "structuredContent", "binary")):
+            return
+        for key in ("exit_code", "exitCode", "returncode"):
+            status = tool_response.get(key)
+            if status is not None:
+                try:
+                    exit_code = int(status)
+                except (TypeError, ValueError):
+                    return
+                if exit_code:
+                    break
 
     # Get the command that was run
     tool_input = payload.get("tool_input", {})
@@ -194,49 +204,94 @@ def _run(payload: dict) -> None:
     # the compression pipeline reaches, so compression/dedup still runs on
     # nudge-firing runs (a large thrashing output is deduped, not skipped).
     _nudge = None
+    _thrash_store_id = ""
     try:
-        from thrash_guard import check as _thrash_check
-        # Scope the thrash streak store by the SAME agent identity as the
-        # cross-turn dedup path (issue #189). Without this, the streak store
-        # keys on the bare session id, so a subagent gets a "ran N times this
-        # session" nudge for runs the MAIN agent made, and the subagent's runs
-        # bump the main agent's streak -- the exact cross-agent contamination
-        # the dedup path was scoped to prevent. Pass the already-computed scoped
-        # store id (a string, so no circular import back into this module). The
-        # main/no-agent case resolves to the bare session id, so behavior there
-        # is byte-identical to before.
-        _thrash_store_id = _dedup_store_id(
-            os.environ.get("CLAUDE_SESSION_ID", ""),
-            os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
-        )
-        _nudge = _thrash_check(command, stdout, stderr=stderr,
-                               exit_code=exit_code, store_id=_thrash_store_id)
+        # One store identity for thrash and dedup (issue #189): a subagent's runs
+        # never bump the main agent's streak, or the reverse.
+        _cur_sid = os.environ.get("CLAUDE_SESSION_ID", "")
+        _thrash_store_id = _store_id()
+        _fast_used = False
+        if _thrash_store_id and _thrash_store_id == _cur_sid and not stderr and "thrash_guard" not in sys.modules:
+            try:
+                import hook_posttool_fast as _hpf
+                _snap_dir = _hpf._snapshot_dir()
+                if _hpf._can_fast_thrash(_snap_dir, _cur_sid, command, exit_code):
+                    _nudge = _hpf._fast_thrash_check(_snap_dir, _cur_sid, command, stdout, exit_code)
+                    _fast_used = True
+            except Exception:
+                _fast_used = False
+        if not _fast_used:
+            from thrash_guard import check as _thrash_check
+            _nudge = _thrash_check(command, stdout, stderr=stderr,
+                                   exit_code=exit_code, store_id=_thrash_store_id)
     except Exception:
         pass  # Fail open: the raw output stands
+    _call["nudge"] = _nudge
 
     # Control group (TOKEN_OPTIMIZER_HOLDOUT, default 0 = off, see holdout.py): a
     # control session replaces nothing and gets no nudge. What this hook would
     # have done is logged at the opportunity tier. With the variable unset this
     # is one environment lookup and no import.
     if _holdout_control():
-        _shadow_bash(command, stdout, exit_code)
+        from holdout import shadow_bash
+        shadow_bash(command, stdout, exit_code)
+        if isinstance(stdout, str) and stdout[:1] == "/" and exit_code in (None, 0):
+            from shell_noise import shadow
+            shadow(command, tool_response, payload, _thrash_store_id)
         return
 
-    # Codex-via-install perf optimization: TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT
-    # skips the compression compute entirely. updatedToolOutput is ignored by
-    # Codex anyway (collapse there is via archival), so skipping the compute
-    # loses nothing. The nudge still reaches the model via additionalContext,
-    # which every host honors (Claude Code, Codex, Cowork). One nudge, once.
+    # Keep the native response shape on every pass-through, string failures included.
+    def _nudge_only():
+        warning = _pending_redaction_warning()
+        envelope = {}
+        cut = bool(notices and notices[0].changed)
+        if _nudge or cut:
+            envelope["hookSpecificOutput"] = {"hookEventName": "PostToolUse"}
+            if _nudge:
+                envelope["hookSpecificOutput"]["additionalContext"] = _nudge
+            # Past 30,000 characters Claude Code shows its own preview; handing the text back could undo that.
+            if (isinstance(tool_response, dict) and exit_code in (None, 0) and len(str(stdout)) <= 30_000 and not tool_response.get("persistedOutputPath")
+                    and not payload.get("is_error") and not os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip()):
+                envelope["hookSpecificOutput"]["updatedToolOutput"] = tool_response
+                if hasattr(tool_response, "delivered"):
+                    tool_response.delivered = stdout
+        if warning:
+            envelope["systemMessage"] = warning
+        if envelope:
+            print(json.dumps(envelope))
+
     if os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip():
-        _redact_warn = _pending_redaction_warning()
-        if _nudge or _redact_warn:
-            _payload = {"hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": _nudge,
-            }}
-            if _redact_warn:
-                _payload["systemMessage"] = _redact_warn
-            print(json.dumps(_payload))
+        _nudge_only()
+        return
+
+    # Shell startup errors printed above the output: shown once per context, then
+    # named in one line. The compressors below see the result without the repeat.
+    if isinstance(stdout, str) and stdout[:1] == "/" and exit_code in (None, 0) and not payload.get("is_error"):
+        from shell_noise import inspect
+        _notice = inspect(command, tool_response, payload, _thrash_store_id)
+        if _notice is not None:
+            notices.append(_notice)
+            tool_response, stdout = _notice.response, _notice.stdout
+            payload = dict(payload, tool_response=tool_response)
+
+    from visibility_rule import listing, protected, verified_delivery
+    if not isinstance(stdout, str) or not isinstance(stderr, str) or protected(command, stdout):
+        _nudge_only()
+        return
+    if exit_code not in (None, 0) or payload.get("is_error"):
+        _record_coverage("error_or_short", "failed_command", "", stdout, 0)
+        # A failed string: fold only exact runs of identical progress lines, keep the status prefix.
+        if isinstance(tool_response, str) and len(stdout) >= 100 and not payload.get("is_error"):
+            from visibility_rule import fold_runs, archived_preview
+            preview = fold_runs(tool_response)
+            if preview:
+                result = archived_preview(command, tool_response, preview, feature="build_output_compress",
+                                          exit_code=exit_code, nudge=_nudge)
+                if result:
+                    _log_event(command, tool_response, _delivered(result, _nudge), feature="build_output_compress")
+                    _emit_updated_tool_output(result, tool_response, nudge=_nudge, exit_code=exit_code)
+                    return
+        _nudge_only()
         return
 
     # Coverage funnel (counters only, no behaviour change): every result that
@@ -252,65 +307,73 @@ def _run(payload: dict) -> None:
         _cov_done.append(gate)
         _record_coverage(gate, reason, pattern, text, removed)
 
-    # Too small to compress
-    if not stdout or len(stdout) < 100:
-        _cov("error_or_short", "short", text=stdout or "")
+    # Too small to compress, or stored by Claude Code, which then shows its own preview whatever comes back.
+    _stored = isinstance(tool_response, dict) and tool_response.get("persistedOutputPath")
+    if _stored or not stdout or len(stdout) < 100:
+        _cov("error_or_short", "host_preview" if _stored else "short", text=stdout or "")
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return
 
     # Detect if the output was ALREADY compressed by PreToolUse bash_hook.
     if "[Full result archived" in stdout or "[bash_compress]" in stdout:
         _cov("already_compressed", "marker", text=stdout)
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return
 
     # Explicit output-limit guard (head -n, tail -n, sed -n) + Step 3 cat re-read.
     try:
-        from pipe_file_compress import (
-            FEATURE_BASH_REREAD, has_explicit_output_limit as _has_exp_lim,
-            hook_try_cat_reread as _try_cat,
-        )
-        if _has_exp_lim(command):
-            _cov("not_read_only", "explicit_limit", text=stdout)
-            if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
-            return
-        if "cat" in command:
-            _cat_sid = _dedup_store_id(
-                os.environ.get("CLAUDE_SESSION_ID", ""),
-                os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
+        if any(k in command for k in ("head", "tail", "sed", "cat")):
+            from pipe_file_compress import (
+                FEATURE_BASH_REREAD, has_explicit_output_limit as _has_exp_lim,
+                hook_try_cat_reread as _try_cat,
             )
-            _is_cat, _cat_out = _try_cat(command, stdout, payload, _cat_sid, exit_code, stderr)
-            if _is_cat:
-                if _cat_out is not None:
-                    try:
-                        from emit_safety_gate import gate_or_none as _emit_gate_none
-                        _cat_out = _emit_gate_none(
-                            stdout, _cat_out, feature=FEATURE_BASH_REREAD,
-                            tool_name="Bash", command=command, exit_code=exit_code,
-                            require_expand=True,
-                        )
-                    except Exception:
-                        _cat_out = None
-                if _cat_out is not None:
-                    _log_event(command, stdout, _cat_out, feature=FEATURE_BASH_REREAD)
-                    _cov("compressed", FEATURE_BASH_REREAD, "cat", stdout, _removed_tokens(stdout, _cat_out))
-                    _emit_updated_tool_output(_cat_out, stderr, nudge=_nudge)
-                else:
-                    _cov("not_read_only", "cat_file_read", text=stdout)
-                    if _nudge:
-                        _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            if _has_exp_lim(command):
+                if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search_cmd", "log_noise"), allow_search_cap=False):
+                    return
+                _cov("not_read_only", "explicit_limit", text=stdout)
+                if _nudge:
+                    _nudge_only()
                 return
+            if "cat" in command:
+                _cat_sid = _store_id()
+                _is_cat, _cat_out = _try_cat(
+                    command, stdout, payload, _cat_sid, exit_code, stderr, nudge=_nudge
+                )
+                if _is_cat:
+                    if _cat_out is not None:
+                        try:
+                            from emit_safety_gate import gate_or_none as _emit_gate_none
+                            _cat_out = _emit_gate_none(
+                                stdout, _cat_out, feature=FEATURE_BASH_REREAD,
+                                tool_name="Bash", command=command, exit_code=exit_code,
+                                require_expand=True,
+                            )
+                        except Exception:
+                            _cat_out = None
+                    if _cat_out is not None and verified_delivery(stdout, _cat_out, _nudge):
+                        _log_event(command, stdout, _delivered(_cat_out, _nudge), feature=FEATURE_BASH_REREAD)
+                        _cov("compressed", FEATURE_BASH_REREAD, "cat", stdout, _removed_tokens(stdout, _cat_out))
+                        _emit_updated_tool_output(_cat_out, tool_response, nudge=_nudge)
+                    else:
+                        if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read",)):
+                            return
+                        _cov("not_read_only", "cat_file_read", text=stdout)
+                        if _nudge:
+                            _nudge_only()
+                    return
         # Never chop deliberate bare cat / cat-chain file reads even when cwd
         # is unavailable or the file path cannot be resolved on disk.
-        from large_output_policy import is_deliberate_content_read as _is_delib_read
-        if _is_delib_read(command):
-            _cov("not_read_only", "deliberate_read", text=stdout)
-            if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
-            return
+        if any(k in command for k in ("cat", "nl", "bat", "jq", "yq", "python", "node", "ruby", "perl")):
+            from large_output_policy import is_deliberate_content_read as _is_delib_read
+            if _is_delib_read(command):
+                if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "dup_block")):
+                    return
+                _cov("not_read_only", "deliberate_read", text=stdout)
+                if _nudge:
+                    _nudge_only()
+                return
     except Exception:
         pass  # Fail open
 
@@ -318,11 +381,13 @@ def _run(payload: dict) -> None:
     try:
         from post_run_classify import unsafe_compound_output
         if unsafe_compound_output(command):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=True, single_producer_only=True):
+                return
             if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
             _cov("not_read_only", "mixed_output", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return
     except Exception:
         return  # fail open on ambiguous output
@@ -359,12 +424,12 @@ def _run(payload: dict) -> None:
                     _pipe_cls = classify_safe_pipeline(command)
                     _pipe_is_search = bool(_pipe_cls and _pipe_cls[1] == "search_results")
                     if _pipe_cls is not None and not _stdout_has_error_patterns(stdout, is_search=_pipe_is_search):
-                        _pr = hook_try_pipe_compress(command, stdout, exit_code, stderr)
-                        if _pr is not None:
+                        _pr = hook_try_pipe_compress(command, stdout, exit_code, stderr, nudge=_nudge)
+                        if _pr is not None and verified_delivery(stdout, _pr[0], _nudge):
                             _pipe_out, _clean_orig, _pipe_pat = _pr
-                            _log_event(command, _clean_orig, _pipe_out, feature=FEATURE_PIPE_COMPRESS)
+                            _log_event(command, _clean_orig, _delivered(_pipe_out, _nudge), feature=FEATURE_PIPE_COMPRESS)
                             _cov("compressed", FEATURE_PIPE_COMPRESS, _pipe_pat, stdout, _removed_tokens(_clean_orig, _pipe_out))
-                            _emit_updated_tool_output(_pipe_out, stderr, nudge=_nudge)
+                            _emit_updated_tool_output(_pipe_out, tool_response, nudge=_nudge)
                             return
                 except Exception:
                     pass  # Fail open: fall through to build/raw
@@ -394,15 +459,17 @@ def _run(payload: dict) -> None:
                         _is_build = _build_shape(stdout, command)
                     if _is_build:
                         _compressed_build = _try_build_output_compress(
-                            command, stdout)
+                            command, stdout, exit_code=exit_code, nudge=_nudge)
                         if _compressed_build is not None:
                             _cov("compressed", "build_output", "build_output",
                                  stdout, _removed_tokens(stdout, _compressed_build))
                             _emit_updated_tool_output(
-                                _compressed_build, stderr, nudge=_nudge)
+                                _compressed_build, tool_response, nudge=_nudge)
                             return
                 except Exception:
                     pass  # Fail open: raw output stands
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=True):
+                return
             if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
             _cov("not_read_only", reason, text=stdout)
@@ -414,12 +481,12 @@ def _run(payload: dict) -> None:
                 except Exception:
                     pass  # Shadow never changes what the model sees
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # Not eligible, pass through raw
     except Exception:
         _cov("not_read_only", "analyzer-error", text=stdout)
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return  # Fail open
 
     # Compression
@@ -432,9 +499,6 @@ def _run(payload: dict) -> None:
             compress,
             _looks_like_failure,
             _strip_ansi,
-            _find_preserved_lines,
-            _ERROR_STDERR_PATTERNS,
-            _enforce_baseline_invariant,
             _detect_pattern,
         )
 
@@ -444,7 +508,7 @@ def _run(payload: dict) -> None:
                 return
             _cov("error_or_short", "failed_command", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # Don't compress failure output
 
         # Clean ANSI escape codes before compression
@@ -460,17 +524,17 @@ def _run(payload: dict) -> None:
                 return
             _cov("error_or_short", "error_words", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # Error on stdout: pass through raw
 
         # Run the standard compression pipeline
-        compressed = compress(compress_command, cleaned_stdout, returncode=exit_code, stderr=stderr)
+        compressed = compress(compress_command, stdout, returncode=exit_code, stderr=stderr)
 
         # Best single-output representation: the compressed preview when it
         # actually shrank the output by >=10%, else the raw output.
-        from token_estimate import estimate_tokens as _est
+        from token_estimate import estimate_host_billed_tokens as _est
         orig_tokens = _est(cleaned_stdout)
-        comp_helped = bool(compressed) and compressed != cleaned_stdout and (
+        comp_helped = bool(compressed) and compressed not in (stdout, cleaned_stdout) and (
             orig_tokens == 0 or (1.0 - _est(compressed) / orig_tokens) >= 0.10)
         best = compressed if comp_helped else cleaned_stdout
 
@@ -478,7 +542,9 @@ def _run(payload: dict) -> None:
         _log_feature = "bash_compress_pipeline"
         if comp_helped and "[Folded noisy matches:" in best:
             _log_feature = "bash_search_noise_fold"
-        else:
+        elif any(k in compress_command for k in (
+            "git", "gh", "terraform", "tofu", "mypy", "pnpm", "yarn", "pip", "uv", "brew", "kubectl", "npm"
+        )):
             try:
                 from command_compress_extra import feature_for_command as _extra_feat
                 _log_feature = _extra_feat(compress_command, cleaned_stdout) or "bash_compress_pipeline"
@@ -486,81 +552,27 @@ def _run(payload: dict) -> None:
                 pass
 
         if not comp_helped:
-            if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
+            if not listing(compress_command) and _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=False):
+                return
+            if not listing(compress_command) and _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
             _cov("under_10pct", "read_only", _detect_pattern(command), stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # nothing shrank the output -> pass through raw
         compressed = best
 
-        # Enforce visibility rule (a)+(b)+(c): never hide critical lines and
-        # declare exact hidden count + line range before attaching the pointer.
-        try:
-            from visibility_rule import enforce_visibility_and_exact_hidden as _vis_guard
-            compressed = _vis_guard(
-                cleaned_stdout, compressed, is_search=_is_search_cmd,
-                skip_hidden_check=(_log_feature in ("cmd_git_diff_stat", "cmd_git_ls")),
-            )
-        except Exception:
-            pass
-
-        # --- archive raw stdout + attach a retrieval pointer ---
-        # Rule (d): every compressed output must have a verified archive entry
-        # and exact runnable expand command; if storage write fails or entry was
-        # pruned, return original stdout untouched.
-        _archive_key = None
-        try:
-            from archive_result import (
-                archive_entry_exists,
-                archive_original,
-                build_archive_pointer,
-            )
-            _session_id = os.environ.get("CLAUDE_SESSION_ID", "")
-            _archive_key = hashlib.sha256(
-                f"{_session_id}|{command}|{stdout}".encode("utf-8", errors="replace")
-            ).hexdigest()[:16]
-            if archive_original(stdout, _session_id, _archive_key, "Bash") is not None and archive_entry_exists(_session_id, _archive_key):
-                compressed = build_archive_pointer(compressed, len(stdout), _archive_key)
-            else:
-                _archive_key = None
-        except Exception:
-            _archive_key = None
-
-        if _archive_key is None:
-            compressed = stdout
-
-        # --- enforce the baseline-size invariant ---
-        # If our compressed preview + archive pointer would exceed what
-        # Claude Code would show as a baseline stub, shrink to fit or pass raw.
-        try:
-            compressed = _enforce_baseline_invariant(compressed, stdout, _archive_key)
-        except Exception:
-            pass
-
-        # Final pre-emit safety gate: verify (a) critical lines, (b) declared
-        # count/place, (c) working expand pointer; fail-closed to raw stdout.
-        if compressed != stdout:
-            try:
-                from emit_safety_gate import gate_or_raw as _emit_gate
-                compressed = _emit_gate(
-                    stdout, compressed, feature=_log_feature,
-                    tool_name="Bash", command=command, exit_code=exit_code,
-                    require_expand=True,
-                )
-            except Exception:
-                compressed = stdout
-
-        # If archive failed or baseline guard fell back to raw stdout, do not
-        # emit updatedToolOutput or log a bogus compression event.
-        if compressed == stdout:
+        from visibility_rule import archived_preview
+        compressed = archived_preview(command, stdout, compressed, feature=_log_feature,
+                                      exit_code=exit_code, nudge=_nudge)
+        if compressed is None:
             _cov("under_10pct", "read_only", _detect_pattern(command), stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return
 
         # Log compression event to trends.db
-        _log_event(command, cleaned_stdout, compressed, feature=_log_feature)
+        _log_event(command, cleaned_stdout, _delivered(compressed, _nudge), feature=_log_feature)
         _cov("compressed", "read_only", _detect_pattern(command),
              stdout, _removed_tokens(cleaned_stdout, compressed))
 
@@ -568,12 +580,12 @@ def _run(payload: dict) -> None:
         # if present, goes out as additionalContext in the same envelope (every
         # host honors it), NOT appended to the compressed stdout, so Claude Code
         # users see the nudge exactly once and Codex/Cowork users see it too.
-        _emit_updated_tool_output(compressed, stderr, nudge=_nudge)
+        _emit_updated_tool_output(compressed, tool_response, nudge=_nudge)
 
     except Exception:
         _cov("under_10pct", "hook_error", text=stdout)
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return  # Fail open: any error → pass through raw
 
 
@@ -592,20 +604,16 @@ def _get_combined_error_re():
     if _COMBINED_ERROR_RE is not None:
         return _COMBINED_ERROR_RE
     try:
-        from bash_compress import _ERROR_STDERR_PATTERNS
-        # Join all patterns into a single alternation. N-2: each pattern's
-        # case sensitivity is preserved by wrapping only the originally
-        # case-insensitive patterns in a scoped inline (?i:...) group. A
-        # global re.I would silently upgrade the case-sensitive patterns
-        # (\bFAILED\b,
-        # \bTraceback\b) and made benign output containing lowercase
-        # "failed"/"traceback" trip the error-density gate.
+        from bash_compress import _ERROR_STDERR_SPECS
+        # Build directly from raw pattern specs so we compile 1 combined regex
+        # instead of 13 individual regexes + 1 combined regex. N-2: preserve each
+        # pattern's case sensitivity by wrapping only re.I patterns in (?i:...).
         parts = []
-        for pat in _ERROR_STDERR_PATTERNS:
-            if pat.flags & re.I:
-                parts.append(f"(?i:{pat.pattern})")
+        for pat_s, flags, _anchors in _ERROR_STDERR_SPECS:
+            if flags & re.I:
+                parts.append(f"(?i:{pat_s})")
             else:
-                parts.append(f"(?:{pat.pattern})")
+                parts.append(f"(?:{pat_s})")
         _COMBINED_ERROR_RE = re.compile("|".join(parts))
     except Exception:
         _COMBINED_ERROR_RE = False  # sentinel: build failed
@@ -621,6 +629,10 @@ def _stdout_has_error_patterns(stdout: str, *, is_search: bool = False) -> bool:
     if not stdout or len(stdout) < 500:
         return False
     try:
+        from bash_compress import _ERROR_STDERR_SPECS
+        stdout_low = stdout.lower()
+        if not any(a in stdout_low for _p, _f, anchors in _ERROR_STDERR_SPECS for a in anchors):
+            return False
         try:
             from visibility_rule import is_search_match_line as _is_hit
         except Exception:
@@ -650,6 +662,12 @@ def _stdout_has_error_patterns(stdout: str, *, is_search: bool = False) -> bool:
         return match_count >= 3 and match_count > threshold
     except Exception:
         return False
+
+
+def _store_id() -> str:
+    """The store identity of the call being handled."""
+    return _dedup_store_id(os.environ.get("CLAUDE_SESSION_ID", ""),
+                           os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL))
 
 
 def _dedup_store_id(session_id: str, agent_id: str) -> str:
@@ -689,43 +707,36 @@ def _holdout_control() -> bool:
         return False
 
 
-def _shadow_bash(command: str, stdout: str, exit_code: int | None) -> None:
-    """Control arm: record what compression would have removed. Emits nothing,
-    archives nothing, writes no coverage-funnel row. Fail-open."""
-    try:
-        from coverage_funnel import classify_result
-        verdict = classify_result(command, stdout, is_error=bool(exit_code))
-        if verdict["gate"] != "compressed":
-            return
-        from compression_log import log_compression_event
-        from credential_patterns import redact_credentials as _redact
-        log_compression_event(
-            feature=("build_output_compress" if verdict["reason"] == "build_output"
-                     else "bash_compress_pipeline"),
-            session_id=os.environ.get("CLAUDE_SESSION_ID", ""),
-            command_pattern=_redact(command)[:100],
-            original_tokens=verdict["tokens"],
-            compressed_tokens=max(0, verdict["tokens"] - verdict["removed"]),
-            quality_preserved=True, verified=False, tier="opportunity",
-            detail="holdout_control",
-        )
-    except Exception:
-        pass
-
-
 def _removed_tokens(original: str, compressed: str) -> int:
     """Tokens the compressed form saves, never negative. Fail-open to 0."""
     try:
         from coverage_funnel import tokens_of
-        return max(0, tokens_of(original) - tokens_of(compressed))
+        from bash_compress import _baseline_visible_chars
+        return max(0, tokens_of(original[:_baseline_visible_chars(len(original))]) - tokens_of(compressed))
     except Exception:
         return 0
 
 
 def _record_coverage(gate: str, reason: str, pattern: str, text: str,
                      removed: int) -> None:
-    """Write one coverage-funnel counter row (see coverage_funnel). Never raises."""
+    """Write one coverage-funnel counter row (offloaded on hot hook path). Never raises."""
     try:
+        if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL") and os.environ.get("TOKEN_OPTIMIZER_COVERAGE_FUNNEL", "").strip() != "1":
+            import hook_bg_queue
+            from hook_state_markers import fast_snapshot_dir
+            sid = os.environ.get("CLAUDE_SESSION_ID", "")
+            toks = max(0, (len(text) + 3) // 4) if text else 0
+            hook_bg_queue.publish_job(
+                fast_snapshot_dir(),
+                "coverage_funnel",
+                {"gate": gate, "reason": reason, "pattern": pattern or "", "tokens": toks,
+                 "removed": int(removed or 0), "session_id": sid},
+                runtime=os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "claude"),
+                session_id=sid,
+                durable=False,
+                spawn_worker=False,
+            )
+            return
         from coverage_funnel import record, tokens_of
         record(gate, reason, pattern or "", tokens_of(text), removed,
                os.environ.get("CLAUDE_SESSION_ID", ""))
@@ -733,8 +744,18 @@ def _record_coverage(gate: str, reason: str, pattern: str, text: str,
         pass
 
 
+# The call being handled, so _log_event can note what has to show up in the transcript.
+_call: dict = {}
+
+
+def _delivered(stdout, nudge):
+    """Count the separate additionalContext field exactly once."""
+    return stdout + "\n" + nudge if nudge else stdout
+
+
 def _log_event(command: str, original: str, compressed: str,
-               feature: str = "bash_compress_pipeline") -> None:
+               feature: str = "bash_compress_pipeline",
+               idempotency_key: str | None = None, detail: str | None = None) -> None:
     """Log a compression event to trends.db. Fail-open, never raises.
 
     ``feature`` distinguishes the plain pipeline path ("bash_compress_pipeline")
@@ -743,6 +764,7 @@ def _log_event(command: str, original: str, compressed: str,
     """
     try:
         from compression_log import log_compression_event
+        from bash_compress import _baseline_visible_chars
         # C-2: command_pattern is persisted to trends.db's compression_events
         # table. Redact BEFORE truncating so an inline secret (Bearer token,
         # mysql -pPASSWORD, PGPASSWORD=... psql) never reaches disk in
@@ -750,21 +772,25 @@ def _log_event(command: str, original: str, compressed: str,
         # adjacent path in the same main() flow was missed.
         from credential_patterns import redact_credentials as _redact
         session_id = os.environ.get("CLAUDE_SESSION_ID", "")
+        nudge = _call.get("nudge")
+        replaced = compressed[:-len(nudge) - 1] if nudge and compressed.endswith("\n" + nudge) else compressed
         log_compression_event(
             feature=feature,
-            original_text=original,
+            original_text=original[:_baseline_visible_chars(len(original))],
             compressed_text=compressed,
             session_id=session_id,
             command_pattern=_redact(command)[:100],
             quality_preserved=True,
             verified=True,
             tier="measured",
+            idempotency_key=idempotency_key, detail=detail,
+            delivery=(_call["payload"], *_call.get("whole", (original, replaced))) if _call.get("payload") else None,
         )
     except Exception:
         pass
 
 
-def _try_build_output_compress(command: str, stdout: str) -> str | None:
+def _try_build_output_compress(command: str, stdout: str, *, exit_code=None, nudge=None) -> str | None:
     """Compress build/test/run output and attach the archive pointer.
 
     Called from the not-read-only branch when classify() or classify_by_shape()
@@ -780,7 +806,9 @@ def _try_build_output_compress(command: str, stdout: str) -> str | None:
         if script_dir not in sys.path:
             sys.path.insert(0, script_dir)
 
-        from bash_compress import _strip_ansi, _enforce_baseline_invariant
+        if exit_code not in (0, None):
+            return None
+        from bash_compress import _strip_ansi
         from build_output_compress import compress as _build_compress
 
         cleaned_stdout = _strip_ansi(stdout)
@@ -792,51 +820,12 @@ def _try_build_output_compress(command: str, stdout: str) -> str | None:
             return None
 
         # Check that compression actually helped by >= 10%
-        from token_estimate import estimate_tokens as _est
+        from token_estimate import estimate_host_billed_tokens as _est
         orig_tokens = _est(cleaned_stdout)
         if orig_tokens > 0:
             comp_tokens = _est(compressed)
             if (1.0 - comp_tokens / orig_tokens) < 0.10:
                 return None
-
-        # Archive raw stdout + attach retrieval pointer (same path as read-only)
-        # F6: if archiving was attempted but failed (exception, or archive
-        # returned None, or the entry was pruned after write), return None so
-        # the caller serves raw stdout. Never return a lossy preview with no
-        # archive pointer — the model would have no way to retrieve the original.
-        _archive_attempted = True
-        _archive_key = None
-        if _archive_attempted:
-            try:
-                from archive_result import (
-                    archive_entry_exists,
-                    archive_original,
-                    build_archive_pointer,
-                )
-                _session_id = os.environ.get("CLAUDE_SESSION_ID", "")
-                _key = hashlib.sha256(
-                    f"{_session_id}|{command}|{stdout}".encode("utf-8", errors="replace")
-                ).hexdigest()[:16]
-                # _archive_key stays None until both archive write and
-                # existence check succeed, so any failure path (exception,
-                # archive_original returning None, entry pruned) leaves it
-                # None and the post-block check returns raw.
-                if archive_original(stdout, _session_id, _key, "Bash") is not None:
-                    if archive_entry_exists(_session_id, _key):
-                        compressed = build_archive_pointer(compressed, len(stdout), _key)
-                        _archive_key = _key
-            except Exception:
-                pass
-
-        # F6: archive failure -> raw, never lossy preview.
-        if _archive_attempted and _archive_key is None:
-            return None
-
-        # Enforce the baseline-size invariant
-        try:
-            compressed = _enforce_baseline_invariant(compressed, stdout, _archive_key)
-        except Exception:
-            pass
 
         # Log to trends.db with the dedicated B2 feature when applicable, else build_output_compress
         _feature = "build_output_compress"
@@ -845,21 +834,75 @@ def _try_build_output_compress(command: str, stdout: str) -> str | None:
             _feature = _extra_feat(command, cleaned_stdout) or "build_output_compress"
         except Exception:
             pass
-        try:
-            from emit_safety_gate import gate_or_none as _emit_gate_none
-            compressed = _emit_gate_none(
-                stdout, compressed, feature=_feature,
-                tool_name="Bash", command=command, require_expand=True,
-            )
-        except Exception:
-            compressed = None
+        from visibility_rule import archived_preview
+        compressed = archived_preview(command, stdout, compressed, feature=_feature,
+                                      exit_code=exit_code, nudge=nudge)
         if compressed is None:
             return None
-        _log_event(command, cleaned_stdout, compressed, feature=_feature)
+        _log_event(command, cleaned_stdout, _delivered(compressed, nudge), feature=_feature)
 
         return compressed
     except Exception:
         return None
+
+
+def _try_carry_shrink(command: str, stdout: str, stderr: str,
+                      payload: dict, nudge: str | None, cov_fn, *,
+                      exit_code: int | None = None,
+                      kinds: tuple[str, ...] = ("file_read", "search"),
+                      allow_search_cap: bool | None = None,
+                      single_producer_only: bool = False) -> bool:
+    """Reversible arrival-time shrink for top carried tool-result classes."""
+    if os.environ.get("TOKEN_OPTIMIZER_CARRY_SHRINK", "1").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if exit_code not in (None, 0) or (stderr and stderr.strip()) or not stdout or len(stdout) < 1000:
+        return False
+    try:
+        from carry_result_shrink import (
+            FEATURE_FILE_READ, FEATURE_SEARCH,
+            is_single_producer_command,
+            try_carry_file_read_shrink, try_carry_search_shrink,
+        )
+        if single_producer_only and not is_single_producer_command(command):
+            return False
+        sid = _store_id()
+        _tr = payload.get("tool_response") if isinstance(payload, dict) else {}
+        for kind in kinds:
+            if kind == "file_read":
+                res = try_carry_file_read_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge)
+                feat = FEATURE_FILE_READ
+            elif kind in ("search", "search_cmd"):
+                if kind == "search_cmd":
+                    from carry_result_shrink import is_search_command
+                    if not is_search_command(command):
+                        continue
+                res = try_carry_search_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge, allow_cap=allow_search_cap)
+                feat = FEATURE_SEARCH
+            elif kind == "log_noise":
+                from carry_block_shrink import FEATURE_LOG_NOISE, try_carry_log_noise_shrink
+                res = try_carry_log_noise_shrink(command, stdout, payload, exit_code=exit_code, nudge=nudge)
+                feat = FEATURE_LOG_NOISE
+            elif kind == "dup_block":
+                from carry_block_shrink import FEATURE_DUP_BLOCK, try_carry_dup_block_shrink
+                res = try_carry_dup_block_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge)
+                feat = FEATURE_DUP_BLOCK
+            else:
+                continue
+            if res is not None:
+                if kind == "log_noise":
+                    from carry_result_shrink import forget_last
+                    forget_last(sid)
+                delivered, clean_orig = res
+                tid = str(payload.get("tool_use_id") or "") if isinstance(payload, dict) else ""
+                idem = f"carry:{sid}:{tid}:{feat}" if tid else None
+                _log_event(command, clean_orig, _delivered(delivered, nudge), feature=feat, idempotency_key=idem,
+                           detail=(re.findall(r"\bexpand ([A-Za-z0-9_][A-Za-z0-9_-]*)", delivered) or [None])[-1])
+                cov_fn("compressed", feat, feat, stdout, _removed_tokens(clean_orig, delivered))
+                _emit_updated_tool_output(delivered, _tr, nudge=nudge)
+                return True
+        return False
+    except Exception:
+        return False
 
 
 def _try_large_output_policy(command: str, stdout: str, stderr: str,
@@ -888,20 +931,27 @@ def _try_large_output_policy(command: str, stdout: str, stderr: str,
             exit_code=exit_code,
             stderr=stderr,
             interrupted=_interrupted,
+            nudge=nudge,
+            verify_delivery=True,
         )
-        if compressed is None:
+        from visibility_rule import verified_delivery
+        if compressed is None or not verified_delivery(stdout, compressed, nudge):
             return False
-        _log_event(command, cleaned_orig, compressed, feature=FEATURE_NAME)
+        from carry_result_shrink import forget_last
+        forget_last(_store_id())
+        _log_event(command, cleaned_orig, _delivered(compressed, nudge), feature=FEATURE_NAME)
         cov_fn("compressed", FEATURE_NAME, FEATURE_NAME, stdout,
                _removed_tokens(cleaned_orig, compressed))
-        _emit_updated_tool_output(compressed, stderr, nudge=nudge)
+        _emit_updated_tool_output(compressed, _tr, nudge=nudge)
         return True
     except Exception:
         return False
 
 
-def _emit_updated_tool_output(stdout: str, stderr: str,
-                              nudge: str | None = None) -> None:
+def _emit_updated_tool_output(stdout: str, original: dict | str,
+                              nudge: str | None = None, *, exit_code: int | None = None) -> None:
+    global _LAST_RUN_EMITTED
+    _LAST_RUN_EMITTED = True
     """Emit the PostToolUse updatedToolOutput envelope, with an optional nudge
     carried as additionalContext.
 
@@ -920,15 +970,20 @@ def _emit_updated_tool_output(stdout: str, stderr: str,
     perf optimization; the nudge still goes out via ``additionalContext`` from
     the early-return path in ``main()``.
     """
+    if isinstance(original, dict):
+        updated = dict(original, stdout=stdout)
+        if hasattr(original, "delivered"):
+            original.delivered = stdout
+    else:
+        # The Bash replacement schema wraps string responses in stdout.
+        # Carry the parsed failure status alongside the verbatim prefix.
+        updated = {"stdout": stdout, "stderr": "", "interrupted": False, "isImage": False}
+        if exit_code is not None:
+            updated["exit_code"] = exit_code
     envelope: dict = {
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
-            "updatedToolOutput": {
-                "stdout": stdout,
-                "stderr": stderr,
-                "interrupted": False,
-                "isImage": False,
-            },
+            "updatedToolOutput": updated,
         }
     }
     if nudge:

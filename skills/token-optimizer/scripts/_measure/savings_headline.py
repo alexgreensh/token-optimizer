@@ -20,6 +20,14 @@ _MONTH_MIN_USD = 60.0
 _TOKENS_MIN = 1_000_000
 
 
+def shown(value):
+    """A saving as people see it: zero when it did not save, never a loss (Alex, 2026-12-23).
+
+    Only for text, and only after netting. Stored amounts, totals and the brakes keep the
+    signed number, so a total is the floor of the net and never a sum of floored lines."""
+    return max(0, value or 0)
+
+
 def _usd(value):
     """A finite dollar figure, or None."""
     try:
@@ -30,9 +38,9 @@ def _usd(value):
 
 
 def _count(value):
-    """A non-negative integer token count, or 0."""
+    """A signed integer token count, or 0."""
     try:
-        return max(0, int(float(value or 0)))
+        return int(float(value or 0))
     except (TypeError, ValueError, OverflowError):
         return 0
 
@@ -44,7 +52,7 @@ def _usd_text(value):
 
 def _token_text(value):
     """One decimal for K/M/B, matching the dashboard's token format."""
-    v = float(value or 0)
+    v = shown(float(value or 0))
     if v >= 1e9:
         return "{:.1f}B".format(v / 1e9)
     if v >= 1e6:
@@ -56,7 +64,10 @@ def _token_text(value):
 
 def _display(usd_30d, usd_week, tokens_30d, url):
     """Pick the one number a surface may show, or None."""
-    if usd_week is not None and usd_week >= _WEEK_MIN_USD:
+    if usd_30d < 0:
+        kind = "30d"
+        short, long = "Saved $0 in the last 30 days", "$0 saved in the last 30 days"
+    elif usd_week is not None and usd_week >= _WEEK_MIN_USD:
         kind = "week"
         amount = _usd_text(usd_week)
         short = "Saved {} this week".format(amount)
@@ -107,20 +118,26 @@ def build(summary, dashboard_url=DASHBOARD_SAVINGS_URL):
         realized = _usd(routing.get("realized_cost_usd")) if isinstance(routing, dict) else None
         if realized is None:
             realized = _usd(action.get("routing_usd"))
-        usd_30d = _usd(action.get("total_usd")) or 0.0
-        if realized is not None and realized > 0:
-            # Apply the headline floor after routing offsets any action costs.
-            action_net = _usd(action.get("net_total_usd"))
-            usd_30d = max(0.0, (usd_30d if action_net is None else action_net) + realized)
+        if isinstance(routing, dict) and routing.get("evidence") in ("pending", "unavailable"):
+            realized = None
+        realized = max(0.0, realized or 0.0)  # a dearer model is the person's choice, never our loss
+        action_net = _usd(action.get("net_total_usd"))
+        if action_net is None:
+            action_net = _usd(action.get("total_usd")) or 0.0
+        usd_30d = action_net + realized
         tokens_30d = _count(headline.get("total_tokens"))
         usd_week = None
+        # A saving with a price missing is not quoted in dollars, only in tokens. Such a
+        # gap can stay for ever, so the line must not wait for it.
+        quoted = 0.0 if action.get("pricing_complete") is False and usd_30d > 0 else usd_30d
         url = dashboard_url if isinstance(dashboard_url, str) and dashboard_url else DASHBOARD_SAVINGS_URL
         return {
             "label": "last 30 days",
             "usd_30d": usd_30d,
             "usd_week": usd_week,
             "tokens_30d": tokens_30d,
-            "display": _display(usd_30d, usd_week, tokens_30d, url),
+            "display": None if action.get("costs_pending") and usd_30d >= 0 else
+                       _display(quoted, usd_week, tokens_30d, url),
         }
     except Exception:
         return {"label": "last 30 days", "usd_30d": 0.0, "usd_week": None, "tokens_30d": 0, "display": None}

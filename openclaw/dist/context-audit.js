@@ -39,6 +39,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.extractSkillTokensFromToolBlock = extractSkillTokensFromToolBlock;
+exports.getSkillUsageCoverage = getSkillUsageCoverage;
 exports.getSkillUsageHistory = getSkillUsageHistory;
 exports.auditContext = auditContext;
 const fs = __importStar(require("fs"));
@@ -341,33 +343,65 @@ function generateRecommendations(components, skills, mcpServers) {
     }
     return recs;
 }
-// ---------------------------------------------------------------------------
-// Skill usage history (for never-used skill detection)
-// ---------------------------------------------------------------------------
-/**
- * Scans tool calls across all provided AgentRun sessions for Skill invocations.
- * Returns a Map of skillName -> invocation count.
- *
- * OpenClaw records tool calls in AgentRun.toolsUsed as an array of tool name strings.
- * Skill invocations appear as the skill name directly (e.g. "token-optimizer") or
- * prefixed with "skill:" or "Skill:" depending on the OpenClaw version.
- * We normalize by stripping known prefixes and lowercasing before matching.
- */
-function getSkillUsageHistory(sessions) {
+const GENERIC_SKILL_TOOLS = new Set(["skill", "use_skill", "run_skill"]);
+function extractSkillTokensFromToolBlock(block) {
+    const out = [];
+    const name = typeof block.name === "string" ? block.name : "";
+    if (!name)
+        return out;
+    out.push(name);
+    const inp = block.input && typeof block.input === "object" ? block.input : null;
+    if (!inp)
+        return out;
+    const lower = name.toLowerCase();
+    if (GENERIC_SKILL_TOOLS.has(lower)) {
+        const raw = inp.skill ?? inp.skill_name ?? inp.name;
+        if (typeof raw === "string" && raw.trim())
+            out.push(`skill:${raw.trim()}`);
+    }
+    else if (lower === "read" || lower === "view") {
+        const fp = typeof inp.file_path === "string" ? inp.file_path : typeof inp.path === "string" ? inp.path : "";
+        const m = fp.match(/[/\\]skills[/\\]([A-Za-z0-9_.-]+)[/\\]SKILL\.md$/i);
+        if (m)
+            out.push(`skill:${m[1]}`);
+    }
+    return out;
+}
+function getSkillUsageCoverage(sessions, windowDays = 30) {
     const usageMap = new Map();
+    let hasOpaqueGenericSkillTool = false;
+    let minTs = Infinity;
+    let maxTs = -Infinity;
     for (const run of sessions) {
+        const t = run.timestamp instanceof Date ? run.timestamp.getTime() : NaN;
+        if (Number.isFinite(t)) {
+            if (t < minTs)
+                minTs = t;
+            if (t > maxTs)
+                maxTs = t;
+        }
+        const resolvedInRun = run.toolsUsed.some((tool) => /^[Ss]kill:/.test(tool));
         for (const tool of run.toolsUsed) {
-            // Normalize: strip "skill:" / "Skill:" prefix, lowercase for matching
-            const normalized = tool
-                .replace(/^[Ss]kill:/i, "")
-                .trim()
-                .toLowerCase();
+            if (GENERIC_SKILL_TOOLS.has(tool.trim().toLowerCase()) && !resolvedInRun) {
+                hasOpaqueGenericSkillTool = true;
+            }
+            const normalized = tool.replace(/^[Ss]kill:/i, "").trim().toLowerCase();
             if (!normalized)
                 continue;
             usageMap.set(normalized, (usageMap.get(normalized) ?? 0) + 1);
+            if (normalized.includes(":")) {
+                const bare = normalized.split(":").slice(1).join(":");
+                if (bare)
+                    usageMap.set(bare, (usageMap.get(bare) ?? 0) + 1);
+            }
         }
     }
-    return usageMap;
+    const observedSpanDays = Number.isFinite(minTs) && Number.isFinite(maxTs) ? (maxTs - minTs) / 86_400_000 : 0;
+    const hasSufficientHistory = sessions.length > 0 && observedSpanDays >= windowDays && !hasOpaqueGenericSkillTool;
+    return { usageMap, hasSufficientHistory, hasOpaqueGenericSkillTool, observedSpanDays };
+}
+function getSkillUsageHistory(sessions) {
+    return getSkillUsageCoverage(sessions).usageMap;
 }
 // ---------------------------------------------------------------------------
 // Main audit function

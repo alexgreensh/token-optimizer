@@ -145,10 +145,11 @@ def test_failed_reread_never_clobbers_settings(measure, capsys, monkeypatch):
     calls = {"n": 0}
     real = mod._read_settings_json_checked
 
-    def flaky():
+    def flaky(*, path=None):
         calls["n"] += 1
         if calls["n"] == 1:
             return real()
+        assert path == settings.resolve()
         return {}, settings, False
 
     monkeypatch.setattr(mod, "_read_settings_json_checked", flaky)
@@ -156,6 +157,7 @@ def test_failed_reread_never_clobbers_settings(measure, capsys, monkeypatch):
     mod.cleanup(dry_run=False)
     out = capsys.readouterr().out
 
+    assert calls["n"] >= 2
     assert wrote == [], f"cleanup wrote a dict from a FAILED read: {wrote}"
     assert settings.read_text(encoding="utf-8") == original, (
         "settings.json was modified despite an unreadable re-read"

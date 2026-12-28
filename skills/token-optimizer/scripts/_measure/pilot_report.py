@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import sqlite3
 import sys
 from datetime import datetime
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
 
-from . import _compat
+from . import _compat, holdout_report
+from .savings_headline import shown
 
 
 
@@ -35,7 +38,7 @@ def _money(value):
     if value is None:
         return None
     try:
-        return "${:,.2f}".format(float(value))
+        return "${:,.2f}".format(shown(float(value)))
     except (TypeError, ValueError):
         return None
 
@@ -131,6 +134,19 @@ def _capacity(before_after):
     return pct, basis
 
 
+def _shortfall(before_after):
+    """Keep the signed workload delta separate from overlapping action credits."""
+    try:
+        value = before_after.get("net_shortfall_usd")
+        if value is None:
+            value = round(float(before_after["counterfactual_monthly_usd"])
+                          - float(before_after["actual_monthly_usd"]), 2)
+        delta = float(value)
+        return delta if math.isfinite(delta) else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 _UNIT_NAMES = {"message": "message", "api_call": "API call", "output_token": "output token"}
 
 
@@ -164,6 +180,11 @@ def unit_disclosure(before_after):
     return out
 
 
+def _more_work(pct):
+    """A loss reads "no more work", not "+0%": that would claim a zero nobody measured."""
+    return "no more work" if pct < 0 else "%+.0f%% more work" % pct
+
+
 def print_other_units(ba):
     """The same comparison under every other unit; printed wherever the headline unit is."""
     for other in ((ba or {}).get("session_weight_pool") or {}).get("other_units") or []:
@@ -172,7 +193,7 @@ def print_other_units(ba):
             print(f"    Same comparison per {unit}: not recorded in both periods.")
             continue
         print(f"    Same comparison per {unit}: "
-              f"{float(other.get('capacity_pct') or 0):+.0f}% work for the same budget"
+              f"{_more_work(float(other.get('capacity_pct') or 0))} for the same budget"
               + (" (some days have no call counts)." if other.get("partial") else "."))
 
 
@@ -180,8 +201,8 @@ def _unit_tail(report):
     units = report.get("capacity_units") or {}
     tail = "; ".join(
         "per %s: not recorded in both periods" % unit_name(o["unit"]) if o.get("missing") else
-        "%+d%% per %s%s" % (o["capacity_pct"], unit_name(o["unit"]),
-                            " (some days have no call counts)" if o.get("partial") else "") for o in units.get("other_units") or [])
+        "%s per %s%s" % ("no gain" if o["capacity_pct"] < 0 else "%+d%%" % o["capacity_pct"], unit_name(o["unit"]),
+                         " (some days have no call counts)" if o.get("partial") else "") for o in units.get("other_units") or [])
     return " (same comparison: %s)" % tail if tail else ""
 
 
@@ -214,6 +235,9 @@ def _measured_components_usd(container):
 
 
 def _floor_saved(split):
+    # Keep the dashboard's legacy nonnegative "saved" field for callers.
+    # The pilot headline uses the signed balance, including recovery costs.
+    split["net_usd"] = split.get("saved_usd")
     if split.get("saved_usd") is not None and split["saved_usd"] < 0.0:
         split["saved_usd"] = 0.0
     return split
@@ -470,7 +494,13 @@ def collect(facade=None):
     report["capacity_basis"] = basis
     report["capacity_days"] = capacity_days
     report["capacity_units"] = unit_disclosure(data.get("before_after")) if pct is not None else {}
-    state = (data.get("before_after") or {}).get("transformation_state")
+    before_after = data.get("before_after") or {}
+    state = before_after.get("transformation_state")
+    if not state and before_after.get("reason") == "net_negative":
+        state = "net_negative"
+    report["transformation_state"] = state
+    if state == "net_negative":
+        report["net_shortfall_usd"] = _shortfall(before_after)
     report["capacity_units_disagree"] = state == "methods_disagree"
     report["capacity_units_insufficient"] = state == "insufficient_coverage"
     if pct is None:
@@ -483,7 +513,7 @@ def collect(facade=None):
     report["routing"] = routing
 
     since = _since_install(data)
-    report["saved_since_install_usd"] = since["saved_usd"]
+    report["saved_since_install_usd"] = since.get("net_usd", since["saved_usd"])
     report["split"] = {"measured_usd": since["measured_usd"],
                        "estimated_usd": since["estimated_usd"],
                        "routing_usd": since["routing_usd"]}
@@ -491,7 +521,7 @@ def collect(facade=None):
     try:
         data7 = data if capacity_days == 7 else _dashboard(f, 7)
         seven = _window_split(data7)
-        report["saved_7d_usd"] = seven["saved_usd"]
+        report["saved_7d_usd"] = seven.get("net_usd", seven["saved_usd"])
         report["split_7d"] = {"measured_usd": seven["measured_usd"],
                               "estimated_usd": seven["estimated_usd"],
                               "routing_usd": seven["routing_usd"]}
@@ -511,6 +541,28 @@ def collect(facade=None):
         report["nudges"] = _nudges(f)
     except Exception:
         pass
+    try:
+        from . import lever_savings
+        report["levers"] = lever_savings.pilot_levers(data)
+    except Exception:
+        report["levers"] = []
+    try:
+        import postcompact_restore  # noqa: PLC0415
+        report["postcompact_restore"] = postcompact_restore.pilot_entry(data)
+    except Exception:
+        pass
+    try:
+        import postcompact_reread  # noqa: PLC0415
+        report["postcompact_reread"] = postcompact_reread.pilot_entry(data)
+    except Exception:
+        pass
+    try:
+        report["paired"] = holdout_report.trials()
+    except (sqlite3.Error, OSError, ValueError):
+        report["paired_unavailable"] = True
+    if (state == "net_negative" or (report["saved_since_install_usd"] or 0) < 0
+            or any(t["verdict"] == "harm" or t["paused"] for t in report.get("paired", []))):
+        report.update(capacity_pct=None, capacity_alt=None, weekly_limit=None)
     return report
 
 
@@ -519,40 +571,62 @@ def render(report):
     report = report if isinstance(report, dict) else {}
     version = report.get("version") or "unknown"
     install = report.get("install_date") or "date not recorded"
-    lines = ["Token Optimizer %s, installed %s" % (version, install)]
+    header = "Token Optimizer %s, installed %s" % (version, install)
+    no_workload_savings = report.get("transformation_state") == "net_negative"
+    workload_lines = []
+    if no_workload_savings:
+        # The size of a shortfall stays in the JSON (net_shortfall_usd).
+        workload_lines.append("No whole-workload savings to report against baseline for the compared period.")
+    paired_lines = []
+    trials = report.get("paired") or []
+    if report.get("paired_unavailable"):
+        paired_lines.append("Local A/B unavailable. Check the local trial ledger.")
+    if trials:
+        paired_lines.append(holdout_report.format_pairs(trials[0]))
+        if len(trials) > 1:
+            paired_lines.append("See pilot-report --pairs for all %d trials." % len(trials))
+        if any(t["verdict"] == "harm" or t["paused"] for t in trials):
+            return [header] + workload_lines + paired_lines
 
+    capacity_lines = []
     pct = report.get("capacity_pct")
-    if pct is not None:
-        lines.append("Capacity, last %d days: %+d%% more work from the same budget%s, vs %s%s"
-                     % (report.get("capacity_days") or 30, pct, (", per " + unit_name(report["capacity_units"]["unit"])
-                             if (report.get("capacity_units") or {}).get("unit") else ""),
-                        report.get("capacity_basis") or "your baseline period", _unit_tail(report)))
-        lines[-1] += ", range not measured. A difference between two periods, not attributed to Token Optimizer"
+    if no_workload_savings:
+        capacity_lines.append("The action totals below are separate from the whole-workload comparison.")
+    elif pct is not None:
+        capacity_lines.append("Capacity, last %d days: %s from the same budget%s, vs %s%s"
+                              % (report.get("capacity_days") or 30, _more_work(pct), (", per " + unit_name(report["capacity_units"]["unit"])
+                                      if (report.get("capacity_units") or {}).get("unit") else ""),
+                                 report.get("capacity_basis") or "your baseline period", _unit_tail(report)))
+        capacity_lines[-1] += ", range not measured. A difference between two periods, not attributed to Token Optimizer"
     else:
         alt = report.get("capacity_alt") or {}
         alt_pct = alt.get("capacity_pct")
         if alt_pct is None:
             weekly = report.get("weekly_limit")
             if weekly:
-                lines.append("Weekly limit since install: %s of work in every weekly limit (about +%s%% more work, estimated)"
-                             % (weekly.get("label"), weekly.get("pct")))
+                capacity_lines.append("Weekly limit since install: %s of work in every weekly limit (about +%s%% more work, estimated)"
+                                      % (weekly.get("label"), weekly.get("pct")))
             else:
-                lines.append("Capacity since install: not measured yet")
+                capacity_lines.append("Capacity since install: not measured yet")
         else:
-            lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
-                         % (alt.get("window_days") or 30, alt_pct,
-                            alt.get("basis") or "same budget, 1/(1-s) the work"))
+            capacity_lines.append("Capacity, last %d days: %s for the same budget (%s)"
+                                  % (alt.get("window_days") or 30, _more_work(alt_pct),
+                                     alt.get("basis") or "same budget, 1/(1-s) the work"))
         if report.get("capacity_units_disagree"):
-            lines.append("Before/after: can't tell yet, cost per message and cost per API call disagree")
+            capacity_lines.append("Before/after: can't tell yet, cost per message and cost per API call disagree")
         elif report.get("capacity_units_insufficient"):
-            lines.append("Before/after: can't tell yet, only one way of counting work has complete coverage")
+            capacity_lines.append("Before/after: can't tell yet, only one way of counting work has complete coverage")
 
-    saved = _money(report.get("saved_since_install_usd"))
-    lines.append("Saved since install: %s (all-in, API-price equivalent)"
-                 % (saved if saved is not None else "not available yet"))
-    saved7 = _money(report.get("saved_7d_usd"))
-    lines.append("Saved in the last 7 days: %s"
-                 % (saved7 if saved7 is not None else "not available yet"))
+    saved_parts = []
+    for key, window, suffix in (("saved_since_install_usd", "since install", " (all-in, API-price equivalent)"),
+                                ("saved_7d_usd", "in the last 7 days", "")):
+        amount = report.get(key)
+        if no_workload_savings:
+            if amount is not None:
+                saved_parts.append("Action credits %s total %s%s" % (window, _money(amount), suffix))
+        else:
+            saved_parts.append("Saved %s: %s%s" % (window, _money(amount) or "not available yet", suffix))
+    saved_lines = [" | ".join(saved_parts)] if saved_parts else []
 
     split_keys = ("measured_usd", "estimated_usd", "routing_usd")
     routing_basis = report.get("routing_basis")
@@ -560,51 +634,171 @@ def render(report):
     routing_basis = _BASIS_WORDS.get(routing_basis, routing_basis and routing_basis.replace("_", " "))
     routing_label = " (estimated%s)" % (", " + routing_basis if routing_basis else "")
 
+    split_lines = []
     split7 = report.get("split_7d") or {}
     parts7 = [_money(split7.get(k)) for k in split_keys]
     if any(p is not None for p in parts7):
         args7 = tuple(p if p is not None else "$0.00" for p in parts7) + (routing_label,)
-        lines.append("Last 7 days split - measured %s / estimated %s / routing %s%s" % args7)
+        split_lines.append("Last 7 days split - measured %s / estimated %s / routing %s%s" % args7)
 
     split = report.get("split") or {}
     parts = [_money(split.get(k)) for k in split_keys]
     if any(p is not None for p in parts):
         args = tuple(p if p is not None else "$0.00" for p in parts) + (routing_label,)
-        lines.append("Since install split - measured %s / estimated %s / routing %s%s" % args)
+        s_line = "Since install split - measured %s / estimated %s / routing %s%s" % args
         if report.get("routing_note"):
-            lines[-1] += ". Less routing than the last 7 days: %s" % report["routing_note"]
+            s_line += ". Less routing than the last 7 days: %s" % report["routing_note"]
+        split_lines.append(s_line)
     else:
-        lines.append("Since install split: not available yet")
+        split_lines.append("Since install split: not available yet")
 
     routing = report.get("routing") or {}
     if routing.get("failure"):
-        lines.append("Routing guidance: failed (%s)" % routing["failure"])
+        routing_line = "Routing guidance: failed (%s)" % routing["failure"]
     elif routing.get("on"):
         since = routing.get("since")
-        lines.append("Routing guidance: on%s" % (" since " + since if since else ""))
+        routing_line = "Routing guidance: on%s" % (" since " + since if since else "")
     else:
-        lines.append("Routing guidance: off")
+        routing_line = "Routing guidance: off"
 
     trims = report.get("setup_trims_applied")
     if trims:
-        lines.append("Setup trims: %d applied" % trims)
+        trims_text = "Setup trims: %d applied" % trims
     elif trims == 0:
-        lines.append("Setup trims: none yet (run /token-optimizer)")
+        trims_text = "Setup trims: none yet (run /token-optimizer)"
     else:
-        lines.append("Setup trims: not counted yet")
+        trims_text = "Setup trims: not counted yet"
 
     nudges = report.get("nudges") or {}
     followed, total = nudges.get("followed"), nudges.get("total")
     if followed is None or total is None:
-        lines.append("Nudges: follow-up not resolved yet")
+        nudges_text = "Nudges: follow-up not resolved yet"
     else:
-        lines.append("Nudges: followed %d of %d this week" % (followed, total))
-    return lines[:12]
+        nudges_text = "Nudges: followed %d of %d this week" % (followed, total)
+
+    from . import lever_savings
+    raw_levers = report.get("levers")
+    if isinstance(raw_levers, list) and len(lever_savings.CORE_LEVER_ORDER) <= len(raw_levers) <= len(lever_savings.LEVER_ORDER):
+        levers_list = raw_levers
+    else:
+        levers_list = lever_savings.pilot_levers(None, include_optional=False)
+    lever_lines = [lever_savings.format_pilot_line(lev) for lev in levers_list]
+    if isinstance(report.get("postcompact_restore"), dict):
+        import postcompact_restore as _pcr_pr  # noqa: PLC0415
+        lever_lines.append(_pcr_pr.format_pilot_line(report["postcompact_restore"]))
+    if isinstance(report.get("postcompact_reread"), dict):
+        import postcompact_reread as _prr_pr  # noqa: PLC0415
+        lever_lines.append(_prr_pr.format_pilot_line(report["postcompact_reread"]))
+    status_lines = [routing_line, trims_text + " | " + nudges_text]
+
+    def _line_count():
+        return (1 + len(workload_lines) + len(paired_lines) + len(capacity_lines)
+                + len(saved_lines) + len(split_lines) + len(status_lines) + len(lever_lines))
+
+    # Collapse lower-priority non-lever lines first so the 12-line cap never clips a lever line.
+    if _line_count() > 12 and len(split_lines) > 1:
+        split_lines = [" | ".join(split_lines)]
+    if _line_count() > 12 and len(status_lines) > 1:
+        status_lines = [" | ".join(status_lines)]
+    if _line_count() > 12 and len(paired_lines) > 1:
+        paired_lines = [" | ".join(paired_lines)]
+    if _line_count() > 12 and len(capacity_lines) > 1:
+        capacity_lines = [" | ".join(capacity_lines)]
+    if _line_count() > 12 and workload_lines and capacity_lines:
+        workload_lines = [" ".join(workload_lines + capacity_lines)]
+        capacity_lines = []
+
+    non_lever = [header] + workload_lines + paired_lines + capacity_lines + saved_lines + split_lines + status_lines
+    while len(non_lever) + len(lever_lines) > 12 and len(non_lever) > 3:
+        non_lever[-2:] = [non_lever[-2] + " | " + non_lever[-1]]
+    if len(non_lever) + len(lever_lines) > 12:
+        # Still too long: savings without a figure share one line, so the headline lines stay readable.
+        tail = ": " + lever_savings.NOT_MEASURED
+        waiting = [line for line in lever_lines if line.endswith(tail)]
+        if len(waiting) > 1:
+            lever_lines = [line for line in lever_lines if not line.endswith(tail)] + [" | ".join(waiting)]
+    while len(non_lever) + len(lever_lines) > 12 and len(non_lever) > 1:
+        non_lever[-2:] = [non_lever[-2] + " | " + non_lever[-1]]
+    return non_lever + lever_lines
+
+
+def _trial_command(args, facade):
+    import argparse
+    import subprocess
+    import time
+    import holdout
+
+    parser = argparse.ArgumentParser(prog="measure.py pilot-report", allow_abbrev=False)
+    if args[0] == "--run":
+        parser.add_argument("--run", required=True, metavar="JOB")
+        for flag in ("family", "model", "effort", "context"):
+            parser.add_argument("--" + flag, required=True)
+        parser.add_argument("--feature", choices=holdout.FEATURES, required=True)
+        parser.add_argument("--tool", default="")
+        parser.add_argument("--partial", action="store_true")
+        separator = args.index("--") if "--" in args else len(args)
+        if "--help" in args[:separator]:
+            parser.print_help()
+            return 0
+        if separator + 1 >= len(args):
+            raise ValueError("Supply one host command after --")
+        options = vars(parser.parse_args(args[:separator]))
+        name = options.pop("run")
+        if holdout.share() or os.environ.get(holdout.JOB_ENV):
+            raise ValueError("Start trials outside any existing holdout")
+        job = holdout.start_job(name, project=str(Path.cwd()), **options)
+        started = time.monotonic()
+        try:
+            # No shell, replay, redirection or inspection of the user's command.
+            # Windows hands input and output on only when they are named.
+            from .runtime import _windows_stdio_kwargs
+            child = subprocess.run(args[separator + 1:], env={**os.environ, holdout.JOB_ENV: job},
+                                   **_windows_stdio_kwargs())
+            return child.returncode
+        finally:
+            holdout.end_run(job, round(1000 * (time.monotonic() - started)))
+    if args[0] == "--finish":
+        parser.add_argument("--finish", required=True, metavar="JOB")
+        parser.add_argument("--outcome", required=True, choices=holdout_report.OUTCOMES)
+        parser.add_argument("--transcript", action="append", default=[])
+        for key in holdout.CONFIRMATIONS:
+            parser.add_argument("--" + key, type=int, default=argparse.SUPPRESS)
+        options = vars(parser.parse_args(args))
+        reason = holdout.finish_job(options.pop("finish"), options.pop("outcome"),
+                                    options.pop("transcript"), facade=facade, **options)
+        print("Feature paused for this user, " + reason if reason else "Outcome recorded.")
+        return 0
+    if args[0] == "--restore":
+        parser.add_argument("--restore", required=True, metavar="TRIAL_ID")
+        holdout.restore(parser.parse_args(args).restore)
+        print("Feature restored. Trial evidence retained.")
+        return 0
+    parser.add_argument("--pairs", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    opts = parser.parse_args(args)
+    trials = holdout_report.trials()
+    if opts.json:
+        print(json.dumps(trials, indent=2, sort_keys=True))
+    elif trials:
+        for result in trials:
+            print(holdout_report.format_pairs(result))
+    else:
+        print("No local A/B attempts recorded.")
+    return 0
 
 
 def main(argv=None, facade=None):
     """CLI entry: `pilot-report [--json]`. Returns a process exit code."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("--run", "--finish", "--pairs", "--restore"):
+        try:
+            return _trial_command(args, facade)
+        except ValueError as exc:
+            print("Trial error, %s" % exc, file=sys.stderr)
+            return 2
+        except (OSError, sqlite3.Error):
+            print("Check the local trial database, transcript and host command.", file=sys.stderr)
+            return 1
     as_json = False
     for arg in args:
         if arg == "--json":
@@ -612,6 +806,7 @@ def main(argv=None, facade=None):
         elif arg in ("-h", "--help"):
             print("Usage: python3 measure.py pilot-report [--json]")
             print("  Weekly pilot report for Slack. --json prints the same data as JSON.")
+            print("  Local A/B options: --run JOB --help, --finish JOB --help, --pairs [--json], --restore TRIAL_ID")
             return 0
         else:
             print("[Error] Unknown pilot-report option: %s" % arg)

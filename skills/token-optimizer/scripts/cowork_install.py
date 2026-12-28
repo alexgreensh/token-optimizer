@@ -140,7 +140,7 @@ def _guard_out_dir(out: Path) -> None:
 def build_cowork_hooks(template: dict[str, Any]) -> dict[str, Any]:
     """Trim the Claude Code hooks.json to the Cowork-firing event set.
 
-    Pure trim, no injection: the master UserPromptSubmit group already carries
+    The master UserPromptSubmit group already carries
     the run-once SessionStart features (ensure-health / quality-cache --force /
     compact-restore --new-session-only, each guarded with --once-per-session),
     so trimming to COWORK_EVENTS yields full Cowork parity automatically.
@@ -151,11 +151,27 @@ def build_cowork_hooks(template: dict[str, Any]) -> dict[str, Any]:
     for event in COWORK_EVENTS:
         groups = []
         for group in hooks.get(event, []):
+            matcher = group.get("matcher", "")
+            if event == "PreToolUse" and matcher == "mcp__.*":
+                continue
+            if event == "PreToolUse" and matcher:
+                group = {**group, "matcher": "^(" + matcher + ")$"}
             kept = [
                 h for h in group.get("hooks", [])
                 if not any(marker in h.get("command", "") for marker in DROP_COMMAND_MARKERS)
             ]
             if kept:
+                if event == "PostToolUse" and "mcp__.*" in matcher.split("|"):
+                    # Match native tools exactly. A server can include "Read"
+                    # or "Bash" in an MCP name without being a native tool.
+                    native = [name for name in matcher.split("|") if name != "mcp__.*"]
+                    group = {**group, "matcher": "^(" + "|".join(native) + ")$"}
+                    # With no opt-in, skip the Python launcher entirely.
+                    mcp = [{**hook, "command": '[ -n "$TOKEN_OPTIMIZER_IMMUTABLE_MCP_TOOLS" ] || exit 0; ' + hook["command"].replace(
+                        "hooks/posttooluse_runner.py", "skills/token-optimizer/scripts/adapter_mcp.py"
+                    )} for hook in kept if "hooks/posttooluse_runner.py" in hook.get("command", "")]
+                    if mcp:
+                        groups.append({"matcher": "^mcp__.*", "hooks": mcp})
                 groups.append({**group, "hooks": kept})
         if groups:
             trimmed[event] = groups

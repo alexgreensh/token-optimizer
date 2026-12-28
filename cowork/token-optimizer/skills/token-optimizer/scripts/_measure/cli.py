@@ -1,10 +1,10 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import run_memo, _compat, coverage_report, poc_commands
+from . import _compat
 
-
-@run_memo.closed_after
+@_compat.run_memo.closed_after
 def main():
+    from . import coverage_report, poc_commands
     _measure_facade = _compat.facade()
     # On a non-UTF-8 host locale, re-exec under Python UTF-8 mode FIRST so every
     # subprocess(text=True) decode (ps/git session detection), default open(), and
@@ -29,7 +29,7 @@ def main():
         else:
             _measure_facade._filtered_args.append(_measure_facade.args[_measure_facade.i])
             _measure_facade.i += 1
-    _measure_facade.args = run_memo.begin(_measure_facade._filtered_args)
+    _measure_facade.args = _compat.run_memo.begin(_measure_facade._filtered_args)
     # Windows Codex: hooks saved by older versions start with a quote, which
     # cmd.exe mangles, so they fail before reaching this script and cannot
     # fix themselves (issue #276). Any Token Optimizer run on that machine
@@ -868,11 +868,8 @@ def main():
         print(_measure_facade.status)
         _measure_facade.sys.exit(0 if _measure_facade.status == "DAEMON_RUNNING" else 1)
     elif _measure_facade.args[0] == "kill-stale":
-        _measure_facade.hours, _measure_facade.dry, _measure_facade.include_orphans = _measure_facade._parse_kill_stale_args(_measure_facade.args)
-        if _measure_facade.hours < 1:
-            print("[Error] --hours must be >= 1")
-            _measure_facade.sys.exit(1)
-        _measure_facade.kill_stale_sessions(threshold_hours=_measure_facade.hours, dry_run=_measure_facade.dry, include_orphans=_measure_facade.include_orphans)
+        from . import session_cleanup
+        _measure_facade.sys.exit(session_cleanup.run(_measure_facade, _measure_facade.args))
     elif _measure_facade.args[0] == "check-hook":
         _measure_facade.check_hook()
     elif _measure_facade.args[0] == "setup-hook":
@@ -1003,10 +1000,7 @@ def main():
                                                 and _measure_facade.args[0] == "inject-routing")
             if _measure_facade._routing_uninstall:
                 from . import routing_default as _measure_routing_default
-                _measure_facade._rr = _measure_routing_default.uninstall_routing()
-                for _measure_facade._p in _measure_facade._rr["files"]:
-                    print(f"  Removed MODEL_ROUTING block from {_measure_facade._p}")
-                print("  Routing guidance uninstalled.")
+                _measure_routing_default.uninstall_cli()
                 return
 
             _measure_facade.block = _measure_facade.gen_fn()
@@ -1016,7 +1010,9 @@ def main():
 
             _measure_facade.target = _measure_facade._resolve_instruction_file(_measure_facade.args)
             _measure_facade.dry = "--dry-run" in _measure_facade.args and _measure_facade.args[0] != "setup-coach-injection"
-            _measure_facade.result = _measure_facade.inject_managed_block(_measure_facade.target, _measure_facade.section, _measure_facade.block, dry_run=_measure_facade.dry)
+            _measure_facade.result = _measure_facade.inject_managed_block(
+                _measure_facade.target, _measure_facade.section, _measure_facade.block,
+                dry_run=_measure_facade.dry, writer_version=_measure_facade.TOKEN_OPTIMIZER_VERSION)
 
             if _measure_facade.dry:
                 print(f"\n  [DRY RUN] Would {_measure_facade.result['action']} {_measure_facade.section} block in {_measure_facade.result['filepath']}")
@@ -1032,22 +1028,14 @@ def main():
                     # Stamp routing_injected_at once and clear any earlier
                     # routing_removed_at so the credit window matches reality.
                     from . import routing_default as _measure_routing_default
-                    _measure_routing_default.record_injection()
+                    if not _measure_facade.result.get("absent"):
+                        _measure_routing_default.record_injection()
     elif _measure_facade.args[0] == "check-staleness":
-        from injection import check_staleness as _measure_import_38; _measure_facade.check_staleness = _measure_import_38; del _measure_import_38; from injection import remove_managed_block as _measure_import_39; _measure_facade.remove_managed_block = _measure_import_39; del _measure_import_39
+        from injection import expire_stale as _measure_import_expire
+        from . import routing_default as _measure_import_routing
         _measure_facade.section = _measure_facade.args[1] if len(_measure_facade.args) > 1 else "COACH"
-        _measure_facade.cwd = _measure_facade.Path.cwd()
-        if _measure_facade.detect_runtime() == "codex":
-            _measure_facade.candidates = [_measure_facade.cwd / "AGENTS.md", _measure_facade.cwd / "AGENTS.override.md", _measure_facade.runtime_home() / "AGENTS.md"]
-        else:
-            _measure_facade.candidates = [_measure_facade.cwd / "CLAUDE.md", _measure_facade.cwd / ".claude" / "CLAUDE.md", _measure_facade.CLAUDE_DIR / "CLAUDE.md"]
-        for _measure_facade.candidate in _measure_facade.candidates:
-            if _measure_facade.candidate.exists():
-                _measure_facade.s = _measure_facade.check_staleness(str(_measure_facade.candidate), _measure_facade.section)
-                if _measure_facade.s["exists"] and _measure_facade.s["stale"]:
-                    _measure_facade.remove_managed_block(str(_measure_facade.candidate), _measure_facade.section)
-                    print(f"[Token Optimizer] Removed stale {_measure_facade.section} block from {_measure_facade.candidate.name} "
-                          f"(age: {_measure_facade.s['age_hours']:.0f}h, TTL: 48h)", file=_measure_facade.sys.stderr)
+        _measure_import_expire(_measure_import_routing.managed_instruction_candidates(_measure_facade),
+                               _measure_facade.section, _measure_facade.TOKEN_OPTIMIZER_VERSION)
     elif _measure_facade.args[0] == "coach":
         _measure_facade._coach_cli(_measure_facade.args)
     elif _measure_facade.args[0] == "deterministic-candidates":
@@ -1100,7 +1088,7 @@ def main():
             _measure_facade.hook_input = _measure_facade._read_stdin_hook_input()
             _measure_facade.transcript = _measure_facade.hook_input.get("transcript_path") or _measure_facade.transcript
             _measure_facade.sid = _measure_facade.hook_input.get("session_id") or _measure_facade.sid
-            _measure_facade.result = _measure_facade.compact_capture(transcript_path=_measure_facade.transcript, session_id=_measure_facade.sid, trigger=_measure_facade.trigger)
+            import hook_checkpoint_fast as _hcf; _measure_facade.result = _hcf.run_ordered_compact_capture(_measure_facade, _measure_facade.args, transcript_path=_measure_facade.transcript, session_id=_measure_facade.sid, trigger=_measure_facade.trigger)
             if _measure_facade.result and "--quiet" not in _measure_facade.args:
                 # Only print for non-hook invocations (hooks should be quiet)
                 print(f"[Token Optimizer] Checkpoint saved: {_measure_facade.result}")
@@ -1239,8 +1227,7 @@ def main():
         for _measure_facade.label in ("probe-only", "predictor-sustain", "oracle-sustain"):
             _measure_facade.m = _measure_facade.modes[_measure_facade.label]
             print(f"  {_measure_facade.label:<18} net {_measure_facade._recs_usd(_measure_facade.m['net_usd']):>10}  "
-                  f"(saving ${_measure_facade.m['saving_usd']:.2f} - ping ${_measure_facade.m['ping_cost_usd']:.2f}; "
-                  f"{_measure_facade.m['pings']} pings, {_measure_facade.m['avoided_writes']} writes avoided)")
+                  f"({_measure_facade.m['pings']} pings, {_measure_facade.m['avoided_writes']} writes avoided)")
         print(f"  reconcile: probe_net={_measure_facade._recs_usd(_measure_facade.rec['probe_net'])} "
               f"(in-band={_measure_facade.rec['probe_in_band']}), "
               f"oracle_net={_measure_facade._recs_usd(_measure_facade.rec['oracle_net'])} "
@@ -1284,13 +1271,12 @@ def main():
             print(f"  {_measure_facade.label}: {_measure_facade.w['pings']} pings "
                   f"({_measure_facade.w.get('ok_count', 0)} ok, {_measure_facade.w.get('error_count', 0)} error, "
                   f"{_measure_facade.w.get('timeout_count', 0)} timeout), "
-                  f"spend ${_measure_facade.w['spend_usd']:.2f}, realized ${_measure_facade.w['realized_usd']:.2f}, "
                   f"NET {_measure_facade._recs_usd(_measure_facade.w['net_usd'])} "
                   f"({_measure_facade.w['realized_count']} realized / {_measure_facade.w['loss_count']} loss)")
             _measure_facade.orphans = _measure_facade.w.get("orphan_firing_count", 0)
             if _measure_facade.orphans:
                 print(f"      WARN: {_measure_facade.orphans} orphaned firing rows "
-                      f"(${_measure_facade.w.get('orphan_firing_usd', 0.0):.2f} spent, never resolved "
+                      f"(never resolved "
                       f"-- outcome booking may be broken)")
             _measure_facade.errs = _measure_facade.w.get("error_count", 0) + _measure_facade.w.get("timeout_count", 0)
             if _measure_facade.w["pings"] > 0 and _measure_facade.errs > _measure_facade.w["pings"] * 0.5:
@@ -1310,7 +1296,7 @@ def main():
             print("  top sessions by realized:")
             for _measure_facade.t in _measure_facade.tops:
                 print(f"    {_measure_facade.t['session_id'][:24]:<24}  realized ${_measure_facade.t['realized_usd']:.2f}  "
-                      f"spend ${_measure_facade.t['spend_usd']:.2f}  ({_measure_facade.t['pings']} pings)")
+                      f"({_measure_facade.t['pings']} pings)")
         _measure_facade.qv = _measure_facade.rep.get("quota_value")
         if _measure_facade.qv and _measure_facade.rep.get("billing") != "api":
             _measure_facade.m = _measure_facade.qv.get("meters") or {}
@@ -1414,15 +1400,13 @@ def main():
               f"(last {_measure_facade.fc['period_days']}d, {_measure_facade.fc['sessions']} sessions):")
         print(f"  ~{_measure_facade.toks} cache-write tokens spared  "
               f"({_measure_facade.fc['avoided_writes']} cold re-writes avoided)")
-        print(f"  API-equivalent: ${_measure_facade.fc['saving_usd']:.2f} saved  -  "
-              f"${_measure_facade.fc['ping_cost_usd']:.2f} keep-warm cost  =  "
-              f"{_measure_facade._recs_usd(_measure_facade.fc['net_usd'], plus=True)}/month net")
+        print(f"  API-equivalent: {_measure_facade._recs_usd(_measure_facade.fc['net_usd'], plus=True)}/month net, "
+              f"after the cost of keeping it warm")
         if _measure_facade.fc["positive"]:
             print(f"  Verdict: WORTH IT -- nets you ~${_measure_facade.fc['net_usd']:.0f}/mo in "
                   f"avoided token cost.")
         else:
-            print(f"  Verdict: not worth it on your history "
-                  f"(net {_measure_facade._recs_usd(_measure_facade.fc['net_usd'])}/mo).")
+            print("  Verdict: not worth it on your history: no net saving.")
         print("  Note: on a subscription you pay keep-warm's cost in rate-limit "
               "quota, not cash; the $ is the API-equivalent size of the win.")
         _measure_facade.sys.exit(0)
@@ -1620,11 +1604,6 @@ def main():
             _measure_facade.sid = _measure_facade.hook_input.get("session_id")
             _measure_facade.cwd = _measure_facade.hook_input.get("cwd")
             _measure_facade.transcript_path = _measure_facade.hook_input.get("transcript_path")
-            if not _measure_facade.cwd and _measure_facade.transcript_path:
-                try:
-                    _measure_facade.cwd = str(_measure_facade.Path(_measure_facade.transcript_path).parent)
-                except TypeError:
-                    _measure_facade.cwd = None
             _measure_facade.hint = ""
             try:
                 _measure_facade.hint = _measure_facade._continuity_prompt_hint(prompt_text=_measure_facade.prompt_text, session_id=_measure_facade.sid, cwd=_measure_facade.cwd)
@@ -2179,13 +2158,24 @@ def main():
             finally:
                 _measure_facade.e = None
                 del _measure_facade.e
-    elif _measure_facade.args[0] in poc_commands.COMMANDS:
+    elif poc_commands.has_command(_measure_facade.args[0]):
         _measure_facade.sys.exit(poc_commands.run(_measure_facade, _measure_facade.args))
     elif _measure_facade.args[0] == "plugin-cleanup":
-        _measure_facade.dry = "--dry-run" in _measure_facade.args
-        _measure_facade.plugin_cleanup(dry_run=_measure_facade.dry)
+        from . import apply_safe
+        if "--dry-run" in _measure_facade.args and len(_measure_facade.args) > 2:
+            _measure_facade.sys.exit("Use --dry-run alone to preview duplicate cleanup.")
+        _measure_facade.sys.exit(apply_safe.duplicate_cleanup(_measure_facade, _measure_facade.args[1:]))
     elif _measure_facade.args[0] == "subagent-cache":
         _measure_facade._subagent_cache_cli(_measure_facade.args)
+    elif _measure_facade.args[0] == "cohort-launch":
+        import cache_ttl_launch as _ctl
+        _measure_facade.sys.exit(_ctl.cli_cohort_launch(_measure_facade.args[1:], facade=_measure_facade))
+    elif _measure_facade.args[0] == "cohort-env":
+        import cache_ttl_launch as _ctl
+        _measure_facade.sys.exit(_ctl.cli_cohort_env(_measure_facade.args[1:], facade=_measure_facade))
+    elif _measure_facade.args[0] == "cohort-purge-unapplied":
+        import cache_ttl_launch as _ctl
+        _measure_facade.sys.exit(_ctl.cli_cohort_purge_unapplied(_measure_facade.args[1:], facade=_measure_facade))
     elif _measure_facade.args[0] == "recommendations":
         _measure_facade._recs_cli(_measure_facade.args)
     elif _measure_facade.args[0] == "ensure-health":
@@ -2428,14 +2418,9 @@ def main():
         print(f"  Unknown codex-mcp action: {_measure_facade.action}. Use 'disable' or 'enable'.")
         _measure_facade.sys.exit(1)
     elif _measure_facade.args[0] == "api-manage" and len(_measure_facade.args) >= 3:
-        # Headless skill/MCP management for the dashboard DAEMON to proxy to.
-        # The daemon is a standalone generated script and cannot call the
-        # in-process managers that `dashboard --serve` uses, so it shells out
-        # here. Mirrors that handler's runtime-aware logic and prints exactly
-        # the JSON the dashboard expects ({ok, message, manage}). Always emits
-        # one JSON object and exits 0; the daemon keys off JSON `ok`, not the
-        # exit code. Fixes the daemon-only bug where skill/MCP toggles 403'd
-        # because those endpoints were never ported from --serve to the daemon.
+        # The generated daemon proxies management here and reads JSON ok even on exit 0.
+        from config_mutation import dashboard_mcp as _measure_import_dashboard_mcp
+        _measure_facade.binding = _measure_facade.args[3] if len(_measure_facade.args) == 4 else None
         import json as _measure_import_51; _measure_facade._json = _measure_import_51; del _measure_import_51; import io as _measure_import_52; _measure_facade._io = _measure_import_52; del _measure_import_52; import contextlib as _measure_import_53; _measure_facade._ctx = _measure_import_53; del _measure_import_53
         _measure_facade.endpoint = _measure_facade.args[1]   # skill/archive | skill/restore | mcp/disable | mcp/enable
         _measure_facade.op_name = _measure_facade.args[2]
@@ -2454,14 +2439,12 @@ def main():
         _measure_facade.msg = ""
         _measure_facade.manage = None
         _measure_facade.known = True
-        # The _manage_* helpers and _collect_management_data print human-readable
-        # progress to stdout; capture it so this command emits ONLY the JSON the
-        # daemon parses (a stray banner line was making json.loads(stdout) fail).
+        # Keep progress text out of the JSON response.
         _measure_facade._buf = _measure_facade._io.StringIO()
         try:
             with _measure_facade._ctx.redirect_stdout(_measure_facade._buf):
                 if _measure_facade.endpoint == "skill/archive":
-                    _measure_facade.ok = _measure_facade._manage_codex_skill("disable", raw_path=_measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_skill("archive", _measure_facade.op_name)
+                    _measure_facade.ok = False if _measure_facade._is_own_tool_skill(_measure_facade.op_name) else _measure_facade._manage_codex_skill("disable", raw_path=_measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_skill("archive", _measure_facade.op_name)
                     _measure_facade.msg = ((f"Disabled Codex skill: {_measure_facade.op_name}" if _measure_facade.is_codex else f"Archived skill: {_measure_facade.op_name}")
                            if _measure_facade.ok else f"Failed to archive: {_measure_facade.op_name}")
                 elif _measure_facade.endpoint == "skill/restore":
@@ -2469,11 +2452,11 @@ def main():
                     _measure_facade.msg = ((f"Enabled Codex skill: {_measure_facade.op_name}" if _measure_facade.is_codex else f"Restored skill: {_measure_facade.op_name}")
                            if _measure_facade.ok else f"Failed to restore: {_measure_facade.op_name}")
                 elif _measure_facade.endpoint == "mcp/disable":
-                    _measure_facade.ok = _measure_facade._manage_codex_mcp("disable", _measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_mcp("disable", _measure_facade.op_name)
-                    _measure_facade.msg = f"Disabled MCP server: {_measure_facade.op_name}" if _measure_facade.ok else f"Failed to disable: {_measure_facade.op_name}"
+                    _measure_facade.ok, _measure_facade.msg = _measure_import_dashboard_mcp(
+                        _measure_facade, "disable", _measure_facade.op_name, _measure_facade.binding)
                 elif _measure_facade.endpoint == "mcp/enable":
-                    _measure_facade.ok = _measure_facade._manage_codex_mcp("enable", _measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_mcp("enable", _measure_facade.op_name)
-                    _measure_facade.msg = f"Enabled MCP server: {_measure_facade.op_name}" if _measure_facade.ok else f"Failed to enable: {_measure_facade.op_name}"
+                    _measure_facade.ok, _measure_facade.msg = _measure_import_dashboard_mcp(
+                        _measure_facade, "enable", _measure_facade.op_name, _measure_facade.binding)
                 else:
                     _measure_facade.known = False
                 if _measure_facade.known and _measure_facade.ok:
@@ -2806,7 +2789,7 @@ def main():
         print("  python3 measure.py expand --search QUERY                  # Search archived results")
         print("  python3 measure.py expand --list                          # List all archived results")
         print("  python3 measure.py expand --list --session SID            # List archived results for session")
-        print("  python3 measure.py archive-cleanup                        # Clean archives older than 24h")
+        print("  python3 measure.py archive-cleanup                        # Clean archives older than 7 days")
         print("  python3 measure.py archive-cleanup SESSION_ID             # Clean specific session archive")
         print("  python3 measure.py purge                       # Dry-run: list all Token Optimizer data")
         print("  python3 measure.py purge --confirm             # Delete all Token Optimizer data (compliance/uninstall)")

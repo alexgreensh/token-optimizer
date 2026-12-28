@@ -590,19 +590,17 @@ def test_reread_after_compaction_is_not_soft_blocked(tmp_path):
     assert read("toolu_a") != "deny"
     _append(transcript, {"type": "assistant", "message": {"content": "read it"}})
     assert read("toolu_b") == "deny", "control: an unchanged reread is still deduped"
-
-    # A tool result QUOTING the marker is not a compaction.
+    # Complete each full retry so only a real boundary can invalidate the next reread.
+    assert read("toolu_b_retry") != "deny"
     _append(transcript, {"type": "user", "message": {"content": [
         {"type": "tool_result", "content": '{"type":"system","subtype":"compact_boundary"}'}]}})
-    assert read("toolu_c") == "deny"
-
-    # A real compaction: the earlier read is gone from the model's context.
+    assert read("toolu_c") == "deny", "a quoted marker must not clear the cache"
+    assert read("toolu_c_retry") != "deny"
     _append(transcript, {"type": "system", "subtype": "compact_boundary",
                          "compactMetadata": {"trigger": "auto"}})
     _append(transcript, {"type": "user", "isCompactSummary": True,
                          "message": {"content": "summary"}})
     assert read("toolu_d") != "deny", "re-Read after compaction was soft-blocked"
-    # And the cache rebuilds from there: the next reread dedupes again.
     assert read("toolu_e") == "deny"
 
 

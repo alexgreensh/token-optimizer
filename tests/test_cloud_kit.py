@@ -43,7 +43,7 @@ RUNNER = Path("/root/.cache/token-optimizer-cloud/token-optimizer-cloud-run.sh")
 
 def _independent_args(command: str) -> list:
     """Runner args parsed a second, different way (shlex) for the parity check."""
-    tokens = shlex.split(command.split("; done;")[0].split("; exec ", 1)[1])
+    tokens = shlex.split(command.rsplit('; exec "$b" ', 1)[1].split("; done;")[0])
     i = next(n for n, t in enumerate(tokens) if t.endswith("/hooks/run.py"))
     return tokens[i + 1:]
 
@@ -127,6 +127,38 @@ def test_packaged_hooks_json_is_the_plugin_one(tmp_path):
     assert (pkg / "skills" / "token-optimizer" / "assets" / "dashboard.html").is_file()
     assert not (pkg / "skills" / "token-optimizer" / "assets" / "dashboard-demo.mp4").exists()
     assert not list(pkg.rglob("__pycache__"))
+
+
+def test_the_list_of_page_modules_comes_from_the_page():
+    """Needs no git, so the planted-bug check can run it in its bare copy."""
+    import build
+
+    assets = REPO / "skills" / "token-optimizer" / "assets"
+    page = (assets / "dashboard.html").read_text(encoding="utf-8")
+    named = {part.split("*/")[0].strip() for part in page.split("/*@include ")[1:]}
+    assert len(named) >= 8 and build.page_assets() == {"dashboard.html"} | named
+
+
+def test_the_package_carries_every_module_the_page_is_built_from(tmp_path):
+    """5.13.88 shipped the page without seven of its cards: the list of modules was typed by hand."""
+    import build
+    import dashboard_assets
+
+    assets = REPO / "skills" / "token-optimizer" / "assets"
+    page = (assets / "dashboard.html").read_text(encoding="utf-8")
+    packed = build.stage(tmp_path) / "skills" / "token-optimizer" / "assets"
+    built = dashboard_assets.inline((packed / "dashboard.html").read_text(encoding="utf-8"), packed)
+    assert "/*@include " in page and "/*@include " not in built
+    assert built == dashboard_assets.inline(page, assets)
+
+
+def test_a_page_module_that_would_not_ship_stops_the_build(tmp_path, monkeypatch):
+    import build
+
+    monkeypatch.setattr(build, "tracked_files", lambda *a, **k: [
+        "skills/token-optimizer/assets/dashboard.html", "skills/token-optimizer/assets/savings_story.js"])
+    with pytest.raises(SystemExit, match="lever_savings.js"):
+        build.stage(tmp_path)
 
 
 def _git_repo_with_shipped_tree(tmp_path) -> Path:

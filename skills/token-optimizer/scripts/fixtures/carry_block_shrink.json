@@ -1,0 +1,14 @@
+[
+  {
+    "name": "carry_compound_build_progress_shrink",
+    "compressor": "carry_block_shrink",
+    "category": "carry_log_noise_shrink",
+    "command": "cd /repo && cargo build 2>&1 || true",
+    "raw_output": "Starting dependency resolution...\n   Compiling enterprise_billing_crate_mod_001 v0.1.0 (/repo/crates/mod_001)\n   Compiling enterprise_billing_crate_mod_002 v0.2.0 (/repo/crates/mod_002)\n   Compiling enterprise_billing_crate_mod_003 v0.3.0 (/repo/crates/mod_003)\n   Compiling enterprise_billing_crate_mod_004 v0.4.0 (/repo/crates/mod_004)\n   Compiling enterprise_billing_crate_mod_005 v0.5.0 (/repo/crates/mod_005)\n   Compiling enterprise_billing_crate_mod_006 v0.6.0 (/repo/crates/mod_006)\n   Compiling enterprise_billing_crate_mod_007 v0.7.0 (/repo/crates/mod_007)\n   Compiling enterprise_billing_crate_mod_008 v0.8.0 (/repo/crates/mod_008)\n   Compiling enterprise_billing_crate_mod_009 v0.9.0 (/repo/crates/mod_009)\n   Compiling enterprise_billing_crate_mod_010 v0.10.0 (/repo/crates/mod_010)\n   Compiling enterprise_billing_crate_mod_011 v0.11.0 (/repo/crates/mod_011)\n   Compiling enterprise_billing_crate_mod_012 v0.12.0 (/repo/crates/mod_012)\n   Compiling enterprise_billing_crate_mod_013 v0.13.0 (/repo/crates/mod_013)\n   Compiling enterprise_billing_crate_mod_014 v0.14.0 (/repo/crates/mod_014)\n   Compiling enterprise_billing_crate_mod_015 v0.15.0 (/repo/crates/mod_015)\n   Compiling enterprise_billing_crate_mod_016 v0.16.0 (/repo/crates/mod_016)\n   Compiling enterprise_billing_crate_mod_017 v0.17.0 (/repo/crates/mod_017)\n   Compiling enterprise_billing_crate_mod_018 v0.18.0 (/repo/crates/mod_018)\n   Compiling enterprise_billing_crate_mod_019 v0.19.0 (/repo/crates/mod_019)\n   Compiling enterprise_billing_crate_mod_020 v0.20.0 (/repo/crates/mod_020)\n   Compiling enterprise_billing_crate_mod_021 v0.21.0 (/repo/crates/mod_021)\n   Compiling enterprise_billing_crate_mod_022 v0.22.0 (/repo/crates/mod_022)\n   Compiling enterprise_billing_crate_mod_023 v0.23.0 (/repo/crates/mod_023)\n   Compiling enterprise_billing_crate_mod_024 v0.24.0 (/repo/crates/mod_024)\n   Compiling enterprise_billing_crate_mod_025 v0.25.0 (/repo/crates/mod_025)\n   Compiling enterprise_billing_crate_mod_026 v0.26.0 (/repo/crates/mod_026)\n   Compiling enterprise_billing_crate_mod_027 v0.27.0 (/repo/crates/mod_027)\n   Compiling enterprise_billing_crate_mod_028 v0.28.0 (/repo/crates/mod_028)\n   Compiling enterprise_billing_crate_mod_029 v0.29.0 (/repo/crates/mod_029)\n   Compiling enterprise_billing_crate_mod_030 v0.30.0 (/repo/crates/mod_030)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.22s\n",
+    "must_preserve": [
+      "Starting dependency resolution...",
+      "Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.22s"
+    ],
+    "min_compression": 0.40
+  }
+]

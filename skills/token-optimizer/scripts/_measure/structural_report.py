@@ -42,16 +42,22 @@ def _sum(rows, key):
 
 def _step_value(t, r, p, start, end):
     """A trim proven by a first-call step: its share of the capped drop times the
-    main-thread calls since the trim inside [start, end], each at its cache-read rate."""
+    main-thread calls since the trim inside [start, end], each at its cache-read rate, or at the
+    cache-write rate it paid where it wrote this component (setup_writes)."""
     st = t["step"]
     per_call = st["drop"] * int(t["tokens"]) / st["size"]
     lo = datetime.strptime(start, "%Y-%m-%d").astimezone().timestamp()
     hi = (datetime.strptime(end, "%Y-%m-%d") + timedelta(days=1)).astimezone().timestamp()
-    calls = [(n, rate) for ts, n, rate in st["carried"] if lo <= ts < hi]
-    usd = sum(per_call * n * rate for n, rate in calls if rate is not None)
-    toks = int(per_call * sum(n for n, _ in calls))
-    r = {**{k: 0 if isinstance(v, int) else 0.0 for k, v in r.items()}, "requests": sum(n for n, _ in calls),
-         "read_tokens": toks, "usd": usd, "read_usd": usd}
+    calls = [(n, rate, wrote.get(t["component"], (0, 0.0, 0.0))) for ts, n, rate, wrote, absent in st["carried"]
+             if lo <= ts < hi and t["component"] not in absent]
+    total = sum(n for n, _, _ in calls)
+    writes = sum(w[0] for _, _, w in calls)
+    read = sum(per_call * (n - w[0]) * rate for n, rate, w in calls if rate is not None)
+    hour, five = (per_call * sum(w[i] for _, _, w in calls) for i in (1, 2))
+    toks, written = int(per_call * total), int(per_call * writes)
+    r = {**{k: 0 if isinstance(v, int) else 0.0 for k, v in r.items()}, "requests": total,
+         "read_tokens": toks - written, "write_tokens": written, "usd": read + hour + five,
+         "read_usd": read, "write_1h_usd": hour, "write_5m_usd": five}
     share = st["share"]
     p = {k: (v * share if isinstance(v, float) else int(v * share)) if k != "requests" else v for k, v in p.items()}
     return r, p
@@ -72,7 +78,8 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
     try:
         if trims is None:
             from token_estimate import estimate_tokens
-            from . import structural_archives
+            from . import booked_correction, structural_archives
+            booked_correction.run_once(f)
             trims = ledger.load_trims(f.SNAPSHOT_DIR)
             trims += structural_archives.discover(f.CLAUDE_DIR, trims, estimate_tokens)
         if not trims and not f.TRENDS_DB.exists():
@@ -106,17 +113,23 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
             if not trims and not budget["calls"] and not connector["calls"]:
                 return {**zero, "budget_observed": budget, "connector_observed": connector}
             sessions = value.load_sessions(conn, canonical)
-            real = value.value_trims(conn, trims, start, end, card, home, sessions=sessions)
+            seen = setup_step.observed_owners(f.TRENDS_DB, f.SNAPSHOT_DIR, f.CLAUDE_DIR)
+            real = value.value_trims(conn, trims, start, end, card, home, sessions=sessions, observed=seen)
             pstart, pend = value.window(projection_days, now)
-            proj = value.value_trims(conn, trims, pstart, pend, card, home, projected=True, sessions=sessions)
+            proj = value.value_trims(conn, trims, pstart, pend, card, home, projected=True, sessions=sessions, observed=seen)
             cover = value.call_coverage(conn, start)
+            from . import setup_subagents
+            since = min((t["ts_epoch"] for t in trims if t.get("step") and t["component"] == "agents"), default=None)
+            subagents = [] if since is None else setup_subagents.carried(conn, f.SNAPSHOT_DIR, start, end, since, card, f, own=any(
+                o.get("own_agents") and o["ts_epoch"] >= since for o in seen.values()))
         finally:
             conn.close()
         rows = []
         for t in trims:
             r, p = real["trims"][t["id"]], proj["trims"][t["id"]]
-            if t.get("step"):  # priced on main-thread calls since the trim, at each call's cache-read rate
+            if t.get("step"):  # priced on main-thread calls since the trim, each as it read or wrote the setup
                 r, p = _step_value(t, r, p, start, end)
+                r = setup_subagents.add(t, r, subagents)
             rows.append({
                 "id": t["id"], "component": t["component"], "item": t["item"], "scope": t["scope"],
                 "source": t["source"], "tier": t["tier"], "ts": t["ts"], "closed_at": t.get("closed_at"),
@@ -129,7 +142,9 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
                 "write_1h_usd": r["write_1h_usd"], "write_5m_usd": r["write_5m_usd"],
                 "projected_30d_tokens": p["read_tokens"] + p["write_tokens"],
                 "projected_30d_usd": p["usd"],
-                **({"step_measured": True, "step_share": t["step"]["share"]} if t.get("step") else {}),
+                **({"step_measured": True, "step_share": t["step"]["share"],
+                    "subagent_requests": r.get("subagent_requests", 0),
+                    "delegated_requests": r.get("delegated_requests", 0)} if t.get("step") else {}),
             })
         tiers = {k: [r for r in rows if r["tier"] == k] for k in ("measured", "estimated", "unattributed")}
         meas = tiers["measured"]
@@ -204,7 +219,7 @@ def price_synthetic(s, days, now=None, f=None, home=None, scope="global"):
 
 def skill_listing_budget(days=30, now=None, f=None, home=None):
     """Still on the table: the skill listing's growth since its smallest month,
-    priced on every local call in the window at that call's cache-read rate.
+    priced on every local call in the window at the cache price that call paid.
     {"available": False, "reason": ...} when the history cannot show it."""
     f = f or _compat.facade()
     try:
@@ -223,7 +238,7 @@ def skill_listing_budget(days=30, now=None, f=None, home=None):
         return {"available": True, "period_days": int(days or 30), **growth,
                 "calls": int((priced or {}).get("events", 0)),
                 "cost_usd": round(float((priced or {}).get("cost_saved_usd", 0.0)), 4),
-                "basis": "growth tokens x local calls in the window x each call's cache-read rate"}
+                "basis": "growth tokens x local calls in the window x the cache price each call paid"}
     except Exception as exc:  # never break the savings summary
         return {"available": False, "reason": type(exc).__name__}
 

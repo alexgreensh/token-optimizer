@@ -905,7 +905,7 @@ class TestDockerBuildKitErrorSurvives:
         assert _is_error_line(error_line), (
             "BuildKit error line does not match the error regex"
         )
-        assert _is_progress_noise(error_line), (
+        assert _is_progress_noise(error_line, container_build=True), (
             "BuildKit error line should also match progress noise (the bug)"
         )
         # The fix ensures compress() collects it before the noise drop.

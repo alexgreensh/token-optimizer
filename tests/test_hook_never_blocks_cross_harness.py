@@ -42,11 +42,11 @@ SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 # ONE copy exited 127; a mirror that can drift is itself the bug, so the
 # non-blocking invariant is asserted on all copies.
 #
-# scratchpad/ is excluded: it holds throwaway repro fixtures (fake home dirs,
+# scratchpad/ and .scratch-u0/ (left by the golden tests) are excluded: they hold throwaway fixtures (fake home dirs,
 # third-party plugin copies) that are NOT shipped Token Optimizer code. Scanning
 # them produces phantom failures on hooks.json files that belong to other
 # plugins (e.g. figma) or test harnesses, not our invariant.
-_EXCLUDE_DIRS = {"scratchpad", ".test-work", ".git", "node_modules", "__pycache__", ".pytest_cache"}
+_EXCLUDE_DIRS = {"scratchpad", ".scratch-u0", ".test-work", ".git", "node_modules", "__pycache__", ".pytest_cache"}
 
 
 def _rglob_excluding(root: Path, pattern: str) -> list[Path]:

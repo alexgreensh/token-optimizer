@@ -21,10 +21,8 @@ container workload, ``PostToolUse:Bash`` was CANCELLED 372 times and succeeded 9
 
 This runner is invoked ONCE per tool call, pays the dispatch overhead ONCE,
 imports each hook module at most once, and runs every subcommand in-process
-under ONE shared deadline. It is the same consolidation the ``UserPromptSubmit``
-group received in ``hooks/userpromptsubmit_runner.py`` and the
-``SessionStart`` group received in ``hooks/sessionstart_runner.py``; the
-structure here deliberately mirrors those two files.
+under ONE shared deadline. Its structure mirrors
+``hooks/userpromptsubmit_runner.py`` and ``hooks/sessionstart_runner.py``.
 
 FOUR THINGS THAT ARE DIFFERENT HERE, and how each is handled:
 
@@ -63,9 +61,7 @@ FOUR THINGS THAT ARE DIFFERENT HERE, and how each is handled:
 
 KNOWN CHANGE -- the three async entries become synchronous:
   * ``context_intel.py`` writes to the session store and emits NOTHING on
-    stdout, so nothing it produced is gained or lost. What changes is that the
-    turn now waits for it. In-process that is ~96ms of real work (223ms cold
-    minus the 127ms dispatch overhead it no longer pays).
+    stdout. What changes is that the turn now waits for it.
   * ``archive_result.py`` is the interesting one. Its ``mcp__.*`` registration
     prints ``{"hookSpecificOutput": {"updatedMCPToolOutput": ...}}`` to replace
     an oversized MCP result with a preview plus an archive pointer -- and as an
@@ -76,9 +72,7 @@ KNOWN CHANGE -- the three async entries become synchronous:
     match the Codex mirror and the code's own documented intent. Large MCP
     results will now actually be replaced by the pointer on Claude Code. That
     is a real, user-visible change and it is called out here rather than buried.
-  * What could NOT be preserved: fire-and-forget. Under the old wiring a stalled
-    archive/intel write could not delay the turn at all. Now it can, bounded by
-    ``_RUNNER_TOTAL_BUDGET``.
+  * A stalled archive/intel write can delay the turn, up to ``_RUNNER_TOTAL_BUDGET``.
 
 Key properties (shared with the other two runners):
   - ONE shared ``HookDeadline`` replaces six independent host timeouts. Its
@@ -99,11 +93,7 @@ Key properties (shared with the other two runners):
     in ``_run_safely``, which catches both ``Exception`` and ``SystemExit``);
     the hook always exits 0.
 
-No ``measure.py`` edit, and no edit to any of the four standalone hook scripts:
-every call uses the real entrypoint the script's own ``__main__`` calls. The
-runner only re-orchestrates them.
-
-Run: ``hooks/posttooluse_runner.py`` (via run.py -> module_runner.py).
+Every call uses the real entrypoint the script's own ``__main__`` calls.
 """
 from __future__ import annotations
 
@@ -204,11 +194,8 @@ def _measure():
 # payload fixes both. That is a behaviour change, and an intended one.
 # --------------------------------------------------------------------------- #
 
-# archive_result._STDIN_MAX_BYTES == _ARCHIVE_MAX_SIZE (5 MB) + 262_144, the
-# largest of the six. Hardcoded rather than imported so reading stdin never
-# requires importing archive_result (sqlite3, session_store, ...) on a tool
-# call that will not use it. tests/test_posttooluse_runner.py pins this value
-# against the real module constants so it cannot silently drift.
+# Match archive_result without importing it on every call. hook_io extends
+# this limit only for an opt-in large Read result that fills the buffer.
 _STDIN_MAX_BYTES = 5_242_880 + 262_144
 
 
@@ -217,7 +204,7 @@ def _read_hook_input() -> dict:
     try:
         from hook_io import read_stdin_hook_input
 
-        return read_stdin_hook_input(_STDIN_MAX_BYTES) or {}
+        return read_stdin_hook_input(_STDIN_MAX_BYTES, allow_preview=True) or {}
     except Exception:
         return {}
 
@@ -549,13 +536,9 @@ def _entry_budget(module_name, argv, fallback):
 # --------------------------------------------------------------------------- #
 # The PostToolUse stdout envelope.
 #
-# The six share one stdout, and two JSON documents on it (or one with a stray
-# plain-text line) do not parse. Only two of the six ever write to stdout:
-#
-#   bash_compress_hook  {"hookSpecificOutput": {"hookEventName": "PostToolUse",
-#                        "updatedToolOutput": {...}}}   -- only when tool == Bash
-#   archive_result      {"hookSpecificOutput": {"hookEventName": "PostToolUse",
-#                        "updatedMCPToolOutput": "..."}} -- only when "__" in tool
+# All handlers share one stdout, and two JSON documents on it do not parse. Only two write:
+#   bash_compress_hook  {"hookSpecificOutput": {..., "updatedToolOutput": {...}}}   Bash only
+#   archive_result      {"hookSpecificOutput": {..., "updatedMCPToolOutput": "..."}}  "__" tools only
 #
 # A tool is never both, so AT MOST ONE document exists and goes out byte for
 # byte. The merge below keeps the stream valid should both ever fire.
@@ -645,9 +628,8 @@ def _sub_bash_compress(hook_input: dict) -> None:
     """``bash_compress_hook.py --quiet`` (entry 1, matcher ``Bash``).
 
     Calls the script's own ``main()``, which reads the shared payload through
-    the patched ``hook_io.read_stdin_hook_input`` (it imports it inside main(),
-    so the hook_io patch is what reaches it) and self-gates on
-    ``tool_name != "Bash"``. It emits the ``updatedToolOutput`` replacement.
+    the patched ``hook_io.read_stdin_hook_input`` and self-gates on
+    ``tool_name != "Bash"``. It emits the ``updatedToolOutput``.
     """
     import bash_compress_hook  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
@@ -656,10 +638,13 @@ def _sub_bash_compress(hook_input: dict) -> None:
 
 
 def _sub_archive_result(hook_input: dict) -> None:
-    """``archive_result.py --quiet`` (entries 2 AND 3 -- one call, see the
-    matcher block: the two registrations are the same command under two
-    disjoint matchers, so it ran at most once per tool call before too).
-    """
+    """Keep the archiver and redactor cold on provably small native results."""
+    try:
+        from hook_fastpath import below_archive_threshold
+        if below_archive_threshold(hook_input):
+            return
+    except ImportError:
+        pass
     import archive_result  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
     _rebind_shared_stdin(archive_result)
@@ -671,21 +656,26 @@ def _sub_context_intel(hook_input: dict) -> None:
     import context_intel  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
     _rebind_shared_stdin(context_intel)
+    if _matches(_MATCHER_READ_CACHE_INVALIDATE, str(hook_input.get("tool_name") or "")):
+        from _measure import session_store_spool
+        session_store_spool.begin_firing()  # one commit, shared with the invalidation
     context_intel.handle_post_tool_use()
 
 
-def _sub_read_cache_invalidate(hook_input: dict) -> None:
-    """``read_cache.py --invalidate --quiet`` (entry 5).
+def _finish_edit_firing() -> None:
+    if "_measure.session_store_spool" in sys.modules:
+        sys.modules["_measure.session_store_spool"].finish_firing()
 
-    Mirrors read_cache.main()'s --invalidate branch: no payload -> return, else
-    ``handle_invalidate(payload, quiet=True)``. Called directly with the shared
-    payload (the same shape sessionstart_runner uses for --clear-compacted).
-    """
+
+def _sub_read_cache_invalidate(hook_input: dict) -> None:
+    """Invalidate edits before the next Read can run."""
     if not hook_input:
         return
     import read_cache  # noqa: PLC0415  (lazy: per-tool-call hot path)
-
-    read_cache.handle_invalidate(hook_input, True)
+    try:
+        read_cache.handle_invalidate(hook_input, True)
+    finally:
+        _finish_edit_firing()
 
 
 def _throttle_tick_due(hook_input: dict, throttle_seconds: int = 120) -> bool:
@@ -974,20 +964,10 @@ def _subcommand_table():
 # --------------------------------------------------------------------------- #
 # PostToolUseFailure (matcher "Bash|PowerShell", its own hooks.json entry).
 #
-# Claude Code delivers a failed Bash call on this event, not on PostToolUse --
-# and the Windows PowerShell tool is the same event's other shell consumer.
-# The payload carries the exit status in ``error`` ("Exit code N\n<output>")
-# and there is no tool_response to rewrite. The only consumer is the thrash
-# guard, which gets the authoritative exit code; a nudge, if any, goes out as
-# ``additionalContext`` (the one output field this event supports). Nothing is
-# emitted when there is nothing to say, and any failure here is swallowed: a
-# broken hook must never turn a tool failure into a worse one.
-#
-# Why PowerShell is safe here: the guard is byte-level (identical command +
-# byte-identical output streaks, same-command burn streaks) -- both signals
-# are tool-agnostic. Its Bash-only smarts (heredoc bodies) simply never match
-# PowerShell syntax; the ``command`` field name is shared by both tools; and
-# any error string not shaped "Exit code N\n..." fails the regex and no-ops.
+# Claude Code delivers a failed Bash call here, not on PostToolUse. ``error`` holds
+# "Exit code N\n<output>". The only consumer is the thrash guard; a nudge goes out as
+# ``additionalContext``. Errors here are swallowed. PowerShell is safe: the guard
+# compares bytes, and an error of another shape does nothing.
 # --------------------------------------------------------------------------- #
 
 # "Exit code N" followed by the command's output (may be empty, may be
@@ -1025,6 +1005,20 @@ def _handle_post_tool_use_failure(hook_input: dict) -> None:
 
 def main() -> int:
     hook_input = _read_hook_input()
+    try:
+        import hook_state_markers as marks
+        folder = str(marks.fast_snapshot_dir())
+        sid = marks._safe_sid(str(hook_input.get("session_id") or ""))
+        waiting = os.path.exists(os.path.join(folder, "postcompact-note", sid + ".pending"))
+    except Exception:
+        waiting = False
+    if waiting:  # first tool call after a compaction, see postcompact_note
+        import postcompact_note
+        return postcompact_note.run_with_note(hook_input, folder, lambda: _run(hook_input))
+    return _run(hook_input)
+
+
+def _run(hook_input: dict) -> int:
     tool_name = str(hook_input.get("tool_name") or "")
     if hook_input.get("hook_event_name") == "PostToolUseFailure":
         # Shared per-handler deadline bounds the failure branch too.
@@ -1090,6 +1084,7 @@ def main() -> int:
     _runner_budget(0.0, subcommand_count_hint=len(pending))
     for name, handler in pending:
         _capture(name, handler, hook_input)
+    _run_safely("edit record", _finish_edit_firing)  # the invalidation may have been skipped
 
     answer.on_time(_emit_post_tool_use_stdout, _stdout_bufs)
     _clear_runner_deadline()

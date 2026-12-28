@@ -21,7 +21,7 @@ from test_prompt_continuity_harness_dedup import (  # noqa: E402
 
 TOPIC = "refactor the billing module retry loop"
 FULL_PROMPT = "refactor the billing module retry loop backoff"
-TEASER_PROMPT = "check the billing page colors and fonts today"  # scores about 0.37: teaser band
+TEASER_PROMPT = "check the billing retry colors and fonts today"  # 2/6 = 0.333: real teaser band [0.30, 0.50)
 OTHER_SID = "77777777-6666-5555-4444-333333333333"
 
 
@@ -114,7 +114,8 @@ def test_compaction_rearms_topic_hint(flow):
     assert _full(_hook(env, FULL_PROMPT, CUR_SID, proj))
 
 
-def test_topic_hint_no_session_id_fails_open(flow):
+def test_topic_hint_without_receiver_is_silent(flow):
     env, proj, _ = flow
-    assert _full(_hook(env, FULL_PROMPT, "", proj))
-    assert _full(_hook(env, FULL_PROMPT, "", proj))
+    assert _hook(env, FULL_PROMPT, "", proj) == ""
+    assert _hook(env, TEASER_PROMPT, "", proj) == ""
+    assert _hook(env, FULL_PROMPT, "abc", proj) == ""

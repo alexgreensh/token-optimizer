@@ -25,9 +25,10 @@ on every call (nothing here is a constant):
 Net of TO's own injections: context TO adds through hook additionalContext
 (nudges, warnings, pointers, prior-session hints) is read once and then re-read
 on every later call until the next compaction. Both are subtracted for the
-"net" figures. Restore payloads (post-compact recovery, cross-session
-checkpoint, cold-resume lean) are reported separately and not netted here:
-they belong to the estimated restore and resume pools, not the counted ledger.
+"net" figures. Only cold-resume lean already pays for its own payload.
+The three questions above look at parent sessions and their main transcript. The
+cost of the injections (``overhead``) covers every place a saving can come from:
+delegated sessions (is_sidechain) and all subagent files too.
 """
 from __future__ import annotations
 
@@ -36,19 +37,26 @@ import os
 import re
 import time
 
-from . import _compat, run_memo, transcript_stream
+from . import _compat, own_note_price, run_memo, transcript_stream
 
-SCANNER_VERSION = 4
+SCANNER_VERSION = 7
 _MARKER = b'[Token Optimizer'
 _EVIDENCE_TYPES = ('hook_additional_context', 'hook_system_message')
-_RESTORE_PREFIXES = ('[Token Optimizer] Post-compact recovery',
-                     '[Token Optimizer] Cross-session checkpoint',
-                     '[Token Optimizer] Cold-resume lean')
+# Plain text a hook prints reaches the model at these two events only.
+_PLAIN_EVENTS = ('SessionStart', 'UserPromptSubmit')
+_RESTORE_PREFIXES = ('[Token Optimizer] Cold-resume lean',)
 _REQUEST_RE = re.compile(rb'"requestId"\s*:\s*"([^"]+)"')
 _MESSAGE_RE = re.compile(rb'"message"\s*:\s*\{[^{}]*?"id"\s*:\s*"([^"]+)"')
 _TS_RE = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2})')
 _ASSISTANT_RE = re.compile(rb'"type"\s*:\s*"assistant"')
-DEFAULT_SCAN_BUDGET_S = 20.0
+DEFAULT_SCAN_BUDGET_S = 20.0  # the status line, hook workers and other readers
+# A page or report build reads up to this much instead, for all of its windows
+# together. Time says little there: such a build rests more than it works.
+BUILD_BYTES = 12 * 1024 * 1024 * 1024
+# A transcript that does not open may do so soon; one that nobody touched for this
+# long is not ours to read (written by another user, say) and holds no total open.
+UNREADABLE_SECONDS = 3 * 86400
+_left_30_days = None
 _PARALLEL_EVIDENCE_MIN = 256
 
 
@@ -74,10 +82,18 @@ def _percentile(values, num, den):
     return values[min(len(values) - 1, (num * len(values)) // den)]
 
 
+def reaches_model(attachment):
+    """Whether Claude Code puts this hook output into the conversation the model reads."""
+    kind = attachment.get('type')
+    return kind == 'hook_additional_context' or (kind == 'hook_success' and attachment.get('hookEvent') in _PLAIN_EVENTS)
+
+
 def _injection_text(attachment):
     """TO's own injected text, or None. Only content that starts with TO's
     exact marker counts; a quote of the marker elsewhere never does."""
-    if not isinstance(attachment, dict) or attachment.get('type') not in _EVIDENCE_TYPES:
+    if not isinstance(attachment, dict):
+        return None
+    if attachment.get('type') not in _EVIDENCE_TYPES and not reaches_model(attachment):
         return None
     content = attachment.get('content')
     parts = content if isinstance(content, list) else [content]
@@ -89,8 +105,8 @@ def scan_transcript(path):
     """One pass over a transcript for TO evidence and injected-context cost.
 
     Returns {'markers', 'injections', 'restore_tokens', 'days': {day: [injected,
-    reread]}} or None when unreadable. A parent API call is one new requestId
-    (or message id) on an assistant line; every such call re-reads the context
+    reread]}, 'billed': see own_note_price} or None when unreadable. A parent API
+    call is one new requestId (or message id) on an assistant line; every such call re-reads the context
     injections made since the last compaction, except the first call after an
     injection, which is its first read (counted as injected, not reread).
     """
@@ -99,6 +115,8 @@ def scan_transcript(path):
     except OSError:
         return None
     out = {'markers': 0, 'injections': 0, 'restore_tokens': 0, 'days': {}}
+    meter = own_note_price.Meter()
+    out['billed'] = meter.billed
     active = unseen = active_expand = unseen_expand = 0
     seen = set()
     expand_seen = set()
@@ -109,19 +127,18 @@ def scan_transcript(path):
             day = m.group(1).decode()
         if b'"compact_boundary"' in line:
             active = unseen = active_expand = unseen_expand = 0
+            meter.compacted()
             continue
         if _MARKER in line and b'"attachment"' in line:
             try:
-                text = _injection_text(json.loads(line).get('attachment'))
+                attachment = json.loads(line).get('attachment')
+                text = _injection_text(attachment)
             except (ValueError, AttributeError):
                 text = None
             if text is None:
                 continue
             out['markers'] += 1
-            obj_type = 'hook_additional_context'
-            if b'"hook_additional_context"' not in line:
-                obj_type = 'hook_system_message'
-            if obj_type != 'hook_additional_context':
+            if not reaches_model(attachment):
                 continue  # shown to the user, not sent to the model
             tokens = _tokens(text)
             if text.lstrip().startswith(_RESTORE_PREFIXES):
@@ -130,6 +147,7 @@ def scan_transcript(path):
             out['injections'] += 1
             active += tokens
             unseen += tokens
+            meter.add(tokens)
             out['days'].setdefault(day, [0, 0, 0, 0])[0] += tokens
             continue
         if _ASSISTANT_RE.search(line) and active:
@@ -137,6 +155,7 @@ def scan_transcript(path):
             key = m.group(1) if m else None
             if key is not None and key not in seen:
                 seen.add(key)
+                meter.request(day, line)
                 reread = active - unseen
                 expand_reread = active_expand - unseen_expand
                 unseen = unseen_expand = 0
@@ -162,6 +181,7 @@ def scan_transcript(path):
                     unseen += tokens
                     active_expand += tokens
                     unseen_expand += tokens
+                    meter.add(tokens, expand=True)
                     out['days'].setdefault(day, [0, 0, 0, 0])[0] += tokens
                     out['days'].setdefault(day, [0, 0, 0, 0])[2] += tokens
             except (ValueError, TypeError, AttributeError):
@@ -182,10 +202,69 @@ def _ensure_cache(conn):
         return False
 
 
-def _evidence(conn, paths, budget_s):
-    """{path: scan or None}. Cached per (size, mtime, scanner version); new or
-    changed transcripts are scanned until the budget runs out, the rest are
-    left out (the caller reports them as unknown, never as not_ran)."""
+def _transcripts(path):
+    """A session's main transcript and every subagent file beside it. A fork repeats
+    its parent's last request, but before any note of its own, so nothing is billed
+    twice (scan_transcript bills only requests that carry a note)."""
+    folder = os.path.join(os.path.splitext(path)[0], 'subagents')
+    return [path, *sorted(os.path.join(place, name) for place, _, names in os.walk(folder)
+                          for name in names if name.endswith('.jsonl'))]
+
+
+def _stored_subagents(conn):
+    """{main transcript: its subagent files with a stored scan}, for folders that are gone."""
+    out, inside = {}, os.sep + 'subagents' + os.sep
+    try:
+        for (path,) in conn.execute('SELECT jsonl_path FROM to_session_evidence'):
+            main, found, _ = path.partition(inside)
+            if found:
+                out.setdefault(main + '.jsonl', []).append(path)
+    except Exception:
+        pass
+    return out
+
+
+def _stored(row, deleted=False):
+    """A stored scan, or None. One in an older format has tokens but no models, so it
+    only stands in for a deleted transcript: a row without a model costs the average rates."""
+    try:
+        days = json.loads(row[6])
+        if row[2] == SCANNER_VERSION or (deleted and isinstance(days, list)):
+            days, billed = days
+        elif deleted:
+            billed = {}
+            for day, counts in days.items():
+                first, again, fetch, fetch_again = (*map(_int, counts), 0, 0, 0, 0)[:4]
+                billed[day] = {'': [first, 0, 0, again, fetch, 0, 0, fetch_again]}
+        else:
+            return None
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return {'markers': row[3], 'injections': row[4], 'restore_tokens': row[5], 'days': days, 'billed': billed}
+
+
+def _report_build():
+    """The page or report build this runs in, with what it has read so far, or None."""
+    from . import archive_proof, report_work
+    if report_work.building() not in archive_proof.REPORTS:
+        return None
+    work = report_work.current()
+    work.notes_read = getattr(work, 'notes_read', 0)
+    return work
+
+
+def _evidence(conn, paths, budget_s, left=None):
+    """{path: scan or None}. Cached per (size, mtime, scanner version). New
+    transcripts are scanned first, then changed ones, the latest first in both,
+    until the budget runs out: ``budget_s``, and in a report build BUILD_BYTES
+    for all its windows. The last one started is always finished, or one larger
+    than the whole budget would never be read. After that a changed one keeps its last scan; a new one is left out
+    (the caller reports it as unknown, never as not_ran) and lands in ``left``.
+    A deleted transcript keeps its stored scan: what it was billed stays billed.
+    One that cannot be read just now keeps it too and stays in ``left``, but not
+    for ever: see UNREADABLE_SECONDS. Without permission there is nothing to wait for.
+    A transcript that grows while it is scanned counts as done."""
+    left = set() if left is None else left
     cached = {}
     writable = _ensure_cache(conn)
     if writable:
@@ -195,52 +274,66 @@ def _evidence(conn, paths, budget_s):
                 cached[row[0]] = row[1:]
         except Exception:
             cached = {}
-    out, pending = {}, []
+    out, pending, last = {}, [], {}
     deadline = time.monotonic() + budget_s if budget_s is not None else None
     for path in paths:
+        row = cached.get(path)
         try:
             st = os.stat(path)
-        except (OSError, TypeError, ValueError):
+        except (OSError, TypeError, ValueError) as error:
+            scan = _stored(row, deleted=True)
+            if scan:
+                out[path] = scan
+            if isinstance(error, OSError) and not isinstance(error, (FileNotFoundError, NotADirectoryError, PermissionError)):
+                left.add(path)
             continue
-        row = cached.get(path)
-        if row and row[0] == st.st_size and row[1] == st.st_mtime and row[2] == SCANNER_VERSION and not transcript_stream.needs_resume(path):
-            try:
-                out[path] = {'markers': row[3], 'injections': row[4], 'restore_tokens': row[5],
-                             'days': json.loads(row[6] or '{}')}
-                continue
-            except ValueError:
-                pass
+        scan = _stored(row)
+        if scan:
+            last[path] = scan
+        if path in last and row[0] == st.st_size and row[1] == st.st_mtime and not transcript_stream.needs_resume(path):
+            out[path] = last[path]
+            continue
         pending.append((path, st))
-    if len(pending) >= _PARALLEL_EVIDENCE_MIN and getattr(scan_transcript, '__module__', None) == __name__:
-        from . import evidence_parallel
-        batches = evidence_parallel.batches(pending, deadline, transcript_stream.LARGE_BYTES) if evidence_parallel.safe_entrypoint() else None
-    else:
-        batches = None
-    if batches is None:
-        def serial():
-            for path, st in pending:
-                if deadline is not None and time.monotonic() > deadline:
-                    break
-                yield [((path, st), scan_transcript(path))]
-        batches = serial()
-    for batch in batches:
-        for (path, st), scan in batch:
-            if scan is None:
-                continue
-            out[path] = scan
-            if writable and not transcript_stream.needs_resume(path):
-                try:
-                    conn.execute('INSERT OR REPLACE INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)',
-                                 (path, st.st_size, st.st_mtime, SCANNER_VERSION, scan['markers'],
-                                  scan['injections'], scan['restore_tokens'], json.dumps(scan['days']),
-                                  time.strftime('%Y-%m-%dT%H:%M:%S')))
-                except Exception:
-                    writable = False
-    if writable:
-        try:
-            conn.commit()
-        except Exception:
-            pass
+    pending.sort(key=lambda item: (item[0] in last, -item[1].st_mtime))
+    from . import report_work
+    build = _report_build()
+    for i, (path, st) in enumerate(pending):
+        report_work.checkpoint()
+        if (deadline is not None and time.monotonic() > deadline) or (
+                build and build.notes_read >= BUILD_BYTES):
+            for path, _ in pending[i:]:
+                if path in last:
+                    out[path] = last[path]
+                else:
+                    left.add(path)
+            break
+        if build:
+            build.notes_read += st.st_size
+        scan = scan_transcript(path)
+        if scan is None:
+            if time.time() - st.st_mtime < UNREADABLE_SECONDS:
+                left.add(path)
+            if path in last:
+                out[path] = last[path]
+            continue
+        out[path] = scan
+        if transcript_stream.needs_resume(path):
+            # An unfinished last line or a skipped record never completes: only
+            # a whole pass still to come is work left.
+            if st.st_size - transcript_stream.status(path)['indexed_bytes'] > transcript_stream.LINE_BYTES:
+                left.add(path)
+        elif writable:
+            try:
+                after = os.stat(path)
+                if (after.st_ino, after.st_size, after.st_mtime_ns) != (st.st_ino, st.st_size, st.st_mtime_ns):
+                    continue
+                conn.execute('INSERT OR REPLACE INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)',
+                             (path, st.st_size, st.st_mtime, SCANNER_VERSION, scan['markers'],
+                              scan['injections'], scan['restore_tokens'], json.dumps([scan['days'], scan['billed']]),
+                              time.strftime('%Y-%m-%dT%H:%M:%S')))
+                conn.commit()
+            except Exception:
+                writable = False
     return out
 
 
@@ -335,22 +428,38 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             'SELECT session_uuid, jsonl_path, input_tokens, {}, {}, {} FROM session_log'.format(parent, daily, side)):
         if not su:
             continue
-        cur = sessions.setdefault(su, {'path': None, 'input': 0, 'traffic': 0, 'usd': 0.0, 'side': True})
+        cur = sessions.setdefault(su, {'path': None, 'input': 0, 'traffic': 0, 'usd': 0.0, 'side': True,
+                                       'files': [], 'dated': False})
         cur['input'] = max(cur['input'], _int(inp))
-        if is_side:
-            continue
         try:
             usage = json.loads(own if own is not None else merged or 'null')
         except (TypeError, ValueError):
             usage = None
-        tokens, usd = _day_traffic(usage, start_day, end_day, price)
+        tokens, usd = _day_traffic(usage, start_day, end_day, None if is_side else price)
+        cur['dated'] = cur['dated'] or tokens > 0
+        if path:
+            cur['files'].append(path)
+        if is_side:
+            continue
         cur['traffic'] += tokens
         cur['usd'] += usd
         cur['side'] = False
         cur['path'] = cur['path'] or path
     window = {su: v for su, v in sessions.items()
               if not v['side'] and (v['traffic'] > 0 or su in saved)}
-    evidence = _evidence(conn, [v['path'] for v in window.values() if v['path']], scan_budget_s)
+    # Our own notes are charged wherever a saving can be counted, delegated or not,
+    # and each file once: the first session that names it pays.
+    kept, payer = _stored_subagents(conn), {}
+    for su, v in sessions.items():
+        if v['dated'] or su in saved or su in logged:
+            for path in v['files']:
+                for name in _transcripts(path) + kept.get(path, []):
+                    payer.setdefault(name, su)
+    charged = {}
+    for name, su in payer.items():
+        charged.setdefault(su, []).append(name)
+    left = set()  # their cost is not in the totals yet, whatever class the session has
+    evidence = _evidence(conn, list(payer), scan_budget_s, left)
 
     def overhead(path):
         ev = evidence.get(path) or {}
@@ -363,6 +472,18 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
                     exp += _int(pair[2])
                     exp_rr += _int(pair[3])
         return inj, rr, exp, exp_rr
+
+    tier = facade.PRICING_TIERS.get(facade._load_pricing_tier(), facade.PRICING_TIERS['anthropic']) if facade else None
+    paid, fleet_paid = {}, {}
+
+    def pay(path, paid):
+        billed = (evidence.get(path) or {}).get('billed') or {}
+        note = own_note_price.cost(
+            billed, start_day, end_day,
+            lambda model, prompt, day: facade._counted_exact_card(model, tier, prompt, day) if facade else None,
+            facade._counted_oneshot_rate if facade else None)
+        for name, value in note.items():
+            paid[name] = paid.get(name, 0) + value
 
     classes = ('ledger', 'logged_no_ledger', 'ran_unlogged', 'not_ran', 'unknown')
     cov = {c: {'sessions': 0, 'traffic_tokens': 0} for c in classes}
@@ -386,11 +507,7 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             cls = 'not_ran'
         cov[cls]['sessions'] += 1
         cov[cls]['traffic_tokens'] += v['traffic']
-        inj, rr, exp, exp_rr = overhead(v['path']) if ev is not None else (0, 0, 0, 0)
-        if ev is not None:
-            oh['sessions_scanned'] += 1
-            oh['injections'] += _int(ev.get('injections'))
-            oh['restore_tokens'] += _int(ev.get('restore_tokens'))
+        inj, rr = overhead(v['path'])[:2]
         if cls in ('ledger', 'logged_no_ledger', 'ran_unlogged'):
             s = saved.get(su, [0, 0, 0.0])
             fleet['sessions'] += 1
@@ -398,25 +515,34 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             fleet['actual_usd'] += v['usd']
             fleet['saved_tokens'] += s[0] + s[1]
             fleet['saved_usd'] += s[2]
+            pay(v['path'], fleet_paid)
             fleet['overhead_tokens'] += inj
             fleet['overhead_reread_tokens'] += rr
-            oh['injected_tokens'] += inj
-            oh['reread_tokens'] += rr
-            oh['expand_tokens'] += exp
-            oh['expand_reread_tokens'] += exp_rr
         session_overhead[su] = inj + rr
-    # Per session: every session with counted rows and input, sidechains included
-    # (a sub-agent session is a session); overhead nets only where scanned.
+    for files in charged.values():
+        scans = [(path, evidence[path]) for path in files if evidence.get(path)]
+        oh['sessions_scanned'] += bool(scans)
+        for path, ev in scans:
+            oh['injections'] += _int(ev.get('injections'))
+            oh['restore_tokens'] += _int(ev.get('restore_tokens'))
+            for name, count in zip(('injected_tokens', 'reread_tokens', 'expand_tokens', 'expand_reread_tokens'),
+                                   overhead(path)):
+                oh[name] += count
+            pay(path, paid)
+    # A session can pay for an intervention without earning any credit.
     weighted = [0, 0]
     place = {'local': ([], []), 'cloud': ([], [])}
     local_ranked = []
-    for su, (tok, rr, _usd) in saved.items():
+    exposed = set(saved) | {su for su, overhead_tokens in session_overhead.items() if overhead_tokens}
+    for su in exposed:
+        tok, rr, _usd = saved.get(su, (0, 0, 0.0))
         inp = sessions.get(su, {}).get('input', 0)
-        if inp <= 0:
-            continue
         s = tok + rr
+        balance = s - session_overhead.get(su, 0)
+        if inp <= 0 or inp + balance <= 0:
+            continue
         gross.append(s / float(inp + s))
-        net.append((s - session_overhead.get(su, 0)) / float(inp + s))
+        net.append(balance / float(inp + balance))
         bucket = place['cloud' if su in cloud else 'local']
         bucket[0].append(gross[-1])
         bucket[1].append(net[-1])
@@ -438,8 +564,27 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
                          "(origin transcript_backfill: hooks ran elsewhere); local = logged on this machine")
     one_rate = rate[1] / rate[0] if rate[0] > 0 else 0.0
     rr_rate = rate[3] / rate[2] if rate[2] > 0 else 0.0
-    oh_usd = oh['injected_tokens'] * one_rate + oh['reread_tokens'] * rr_rate
-    fleet_oh_usd = fleet['overhead_tokens'] * one_rate + fleet['overhead_reread_tokens'] * rr_rate
+    if facade and (not one_rate or not rr_rate) and oh['injected_tokens']:
+        from . import limit_units
+        known = []
+        for (raw,) in conn.execute(f'SELECT COALESCE({parent},{daily}) FROM session_log WHERE {side}=0'):
+            try:
+                usage = json.loads(raw or '{}')
+            except (ValueError, TypeError):
+                continue
+            for day, models in usage.items() if isinstance(usage, dict) else ():
+                if start_day <= day <= end_day and isinstance(models, dict):
+                    for model, bucket in models.items():
+                        if isinstance(bucket, dict):
+                            card = limit_units.model_card_ratios(facade, model, as_of=day)
+                            if card:
+                                known.append(card)
+        if known:
+            one_rate = one_rate or sum(r['input_rate_per_m'] for r in known) / len(known) / 1e6
+            rr_rate = rr_rate or sum(r['cache_read_rate_per_m'] for r in known) / len(known) / 1e6
+    # Exact where the request names a priced model; the average is only for the rest.
+    oh_usd, fleet_oh_usd = (p.get('usd', 0) + p.get('first', 0) * one_rate + p.get('reread', 0) * rr_rate
+                            for p in (paid, fleet_paid))
     fleet_oh = fleet['overhead_tokens'] + fleet['overhead_reread_tokens']
     total_traffic = sum(c['traffic_tokens'] for c in cov.values())
     total_sessions = sum(c['sessions'] for c in cov.values())
@@ -479,10 +624,10 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             'actual_usd': round(fleet['actual_usd'], 4) if have_cost else None,
             'token_share': _share(fleet['saved_tokens'], fleet['traffic_tokens'] + fleet['saved_tokens']),
             'token_share_net': _share(fleet['saved_tokens'] - fleet_oh,
-                                      fleet['traffic_tokens'] + fleet['saved_tokens']),
+                                      fleet['traffic_tokens'] + fleet['saved_tokens'] - fleet_oh),
             'cost_share': _share(fleet['saved_usd'], fleet['actual_usd'] + fleet['saved_usd']) if have_cost else None,
             'cost_share_net': _share(fleet['saved_usd'] - fleet_oh_usd,
-                                     fleet['actual_usd'] + fleet['saved_usd']) if have_cost else None,
+                                     fleet['actual_usd'] + fleet['saved_usd'] - fleet_oh_usd) if have_cost else None,
             'ledger_token_share': _share(ledger_saved, ledger_traffic + ledger_saved),
             'ledger_token_share_session_input': _share(weighted[0], weighted[1]),
             'token_tier': 'measured', 'cost_tier': 'estimated',
@@ -491,40 +636,56 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
         },
         'overhead': {
             'injections': oh['injections'], 'injected_tokens': oh['injected_tokens'],
-            'reread_tokens': oh['reread_tokens'], 'usd': round(oh_usd, 4),
+            'reread_tokens': oh['reread_tokens'], 'usd': round(oh_usd, 6),
+            'unpriced_tokens': (0 if one_rate else paid.get('first', 0)) + (0 if rr_rate else paid.get('reread', 0)),
             'expand_tokens': oh['expand_tokens'], 'expand_reread_tokens': oh['expand_reread_tokens'],
-            'expand_usd': round(oh['expand_tokens'] * one_rate + oh['expand_reread_tokens'] * rr_rate, 6),
+            'expand_usd': round(paid.get('expand_usd', 0) + paid.get('expand_first', 0) * one_rate
+                                + paid.get('expand_reread', 0) * rr_rate, 6),
             'restore_tokens_not_netted': oh['restore_tokens'],
             'sessions_scanned': oh['sessions_scanned'], 'tier': 'estimated',
-            'basis': 'hook additionalContext starting with "[Token Optimizer", priced at the counted '
-                     "ledger's own average one-shot and reread rates",
+            'pending_sessions': sum(1 for files in charged.values() if not left.isdisjoint(files)),
+            'basis': 'hook additionalContext starting with "[Token Optimizer", priced request by request on the '
+                     "model's own card like removed context; the ledger's average rates only without a card",
         },
     }
 
 
-def summary(days):
+def summary(days, since=None):
     """Facade entry: the window ending now, priced on the exact model cards."""
+    global _left_30_days
     facade = _compat.facade()
+    _left_30_days = 0
     if facade.detect_runtime() != 'claude' or not facade.TRENDS_DB.exists():
         return {'available': False, 'reason': 'counted ledger is Claude Code only'}
     now = facade.datetime.now()
-    start = (now - facade.timedelta(days=max(1, int(days or 30)))).isoformat()
+    start = since or (now - facade.timedelta(days=max(1, int(days or 30)))).isoformat()
+    budget = None if _report_build() else DEFAULT_SCAN_BUDGET_S
     try:
-        budget = float(os.environ.get('TOKEN_OPTIMIZER_EFFECT_SCAN_BUDGET_S', DEFAULT_SCAN_BUDGET_S))
-    except ValueError:
-        budget = DEFAULT_SCAN_BUDGET_S
+        budget = float(os.environ['TOKEN_OPTIMIZER_EFFECT_SCAN_BUDGET_S'])
+    except (KeyError, ValueError):
+        pass
 
     def price(models):
         return facade._cost_from_model_breakdown(models)
     conn = facade._init_trends_db()
     try:
-        return compute(conn, start, now.isoformat(), scan_budget_s=budget, price=price, facade=facade)
+        result = compute(conn, start, now.isoformat(), scan_budget_s=budget, price=price, facade=facade)
+        if not since:
+            _left_30_days = (result.get('overhead') or {}).get('pending_sessions', 0)
+        return result
     finally:
         conn.close()
 
 
+def take_left():
+    """Sessions the page built just now could not read, or None when none was built."""
+    global _left_30_days
+    left, _left_30_days = _left_30_days, None
+    return left
+
+
 def _pct(x):
-    return '{:.1f}%'.format(100 * x) if isinstance(x, (int, float)) else 'n/a'
+    return '{:.1f}%'.format(100 * max(0, x)) if isinstance(x, (int, float)) else 'n/a'
 
 
 def cli_lines(effect):

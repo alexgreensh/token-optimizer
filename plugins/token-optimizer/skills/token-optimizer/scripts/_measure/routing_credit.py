@@ -28,6 +28,16 @@ def window_net(routing):
     return round(float(r['standardized_baseline_cost_usd']) - float(r.get('standardized_actual_cost_usd') or 0), 4)
 
 
+def not_counted(routing, days):
+    """The sentence for a mix that costs more than the starting one, or ''."""
+    net = window_net(routing)
+    if net is None or round(net, 2) >= 0:
+        return ''
+    return ('The models you run now cost about $%s more in the last %s than your starting mix would have. '
+            'That is your choice of model, so it is not counted here.'
+            % (format(-net, ',.2f'), 'day' if days == 1 else '%d days' % (days or 30)))
+
+
 def comparison(routing):
     """What a window was compared on. Two windows subtract only when these match."""
     r = routing or {}

@@ -151,7 +151,7 @@ CONSUMED:            ~43,000 tokens (4.3% of 1M)
 ```
 
 **Difference**: ~19,500 tokens consumed per message = 1.8x overhead vs optimized
-**Note**: Before Tool Search, MCP alone could add 40-80K tokens; Tool Search (on by default) reduced this by ~85%. This "unaudited" baseline is a power user who has been adding to their config for 3+ months without auditing. When auto-compact is enabled (the default), Claude Code reserves extra headroom inside the compact window, so the true unavailable figure is higher still; on 1M models compaction fires at about 967K tokens by default.
+**Note**: Before Tool Search, MCP alone could add 40-80K tokens; Tool Search (on by default) reduced this by ~85%. This "unaudited" baseline is a power user who has been adding to their config for 3+ months without auditing. When auto-compact is enabled (the default), Claude Code reserves extra headroom inside the compact window, so the true unavailable figure is higher still; on 1M models compaction fires at about 367K tokens by default.
 
 ---
 
@@ -282,7 +282,7 @@ Message 3: 35,000 previous + new message + response = ~50,000 total
     |
 ...context grows...
     |
-AUTO-COMPACT fires at the model's compact window: about 967K tokens by
+AUTO-COMPACT fires at the model's compact window: about 367K tokens by
     default on 1M models, near the context limit on 200K models
     |
 Context compressed (lossy)
@@ -301,7 +301,7 @@ Token Optimizer's quality score follows a published long-context retrieval curve
 | 50-70% | 88 to 80 |
 | 70-100% | 80 to 76 |
 
-**Recommendation**: Compact manually at phase boundaries instead of waiting. Auto-compact on 1M models fires at about 967K tokens by default, well past where quality has dropped, so set a lower per-model window with `/autocompact <n>` (100K-1M, saved per model; `/autocompact auto` restores the tuned window) or the `autoCompactWindow` setting. `measure.py compact-advice` estimates from the user's own history whether an earlier window pays off.
+**Recommendation**: Compact manually at phase boundaries instead of waiting. Auto-compact on 1M models fires at about 367K tokens by default. For an earlier point, set a lower per-model window with `/autocompact <n>` (100K-1M, saved per model; `/autocompact auto` restores the tuned window) or the `autoCompactWindow` setting. `measure.py compact-advice` estimates from the user's own history whether an earlier window pays off.
 
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` sets the percent of the compact window used when auto-compaction fires (lower compacts earlier; it cannot raise the threshold). Token Optimizer reports it and never changes it.
 

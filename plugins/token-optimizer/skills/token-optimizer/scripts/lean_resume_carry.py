@@ -20,10 +20,11 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from _measure import lean_resume_threshold, run_memo
+from _measure import lean_resume_receivers, lean_resume_threshold, run_memo, session_effect
 
 _EVENT_TYPE = "resume_lean"
 _TURN_CAP = 20000
+_asked = None  # while a score is stored: the compaction settings it was given
 
 
 def _m():
@@ -118,11 +119,30 @@ def _prompt_tokens(m, usage):
         return 0
 
 
+def _cache_class(usage):
+    """(written, 1h share, 5m share, read) of one request, as the counted pass keeps it."""
+    def number(value):
+        return int(value) if isinstance(value, (int, float)) and value > 0 else 0
+    written = number(usage.get("cache_creation_input_tokens"))
+    split = usage.get("cache_creation")
+    hour = min(written, number(split.get("ephemeral_1h_input_tokens"))) if isinstance(split, dict) else 0
+    return written, hour, written - hour, number(usage.get("cache_read_input_tokens"))
+
+
+def _carry_rate(m, card, turn, first):
+    """What the avoided context would have cost in one request after the first: a
+    cache read, or a write where this request wrote the conversation again (a
+    pause over the cache lifetime, a model switch). Same rule as shortened results."""
+    from _measure import counted_pricing_v5
+    rewritten = max(1, first[2] - turn[3][3])  # the avoided part is as old as the first request
+    return counted_pricing_v5.reread_turn_rate(card, turn[3], rewritten, m._counted_oneshot_rate, turn[2], first[2])[0]
+
+
 def _walk(path, ev_floor, avoided, m, threshold):
     """Post-event turns until real or counterfactual compaction or the growth cap.
 
     Returns (turns, stopped_by) where turns is a list of
-    (utc-naive datetime, raw model, context tokens). Never raises; returns
+    (utc-naive datetime, raw model, context tokens, cache class). Never raises; returns
     (None, 'unreadable') when the file cannot be opened.
     """
     turns = []
@@ -172,7 +192,7 @@ def _walk(path, ev_floor, avoided, m, threshold):
                             del turns[index:]
                             stopped_by = "counterfactual_compaction"
                             break
-                        turns[index] = (dt, model or turns[index][1], ctx)
+                        turns[index] = (dt, model or turns[index][1], ctx, _cache_class(usage))
                     continue
                 if ctx + avoided >= threshold:
                     stopped_by = "counterfactual_compaction"
@@ -182,7 +202,7 @@ def _walk(path, ev_floor, avoided, m, threshold):
                 elif ctx - first_prompt > avoided:
                     stopped_by = "growth_cap"
                     break
-                turns.append((dt, model, ctx))
+                turns.append((dt, model, ctx, _cache_class(usage)))
                 if rid is not None:
                     seen[rid] = len(turns) - 1
                 if len(turns) >= _TURN_CAP:
@@ -208,6 +228,10 @@ def _resolver(m):
             # The session itself proves a larger window than the model table knows.
             out = dict(out, model_window=1_000_000,
                        tokens=out["tokens"] if out.get("user_override") else m._COMPACT_WINDOW_1M_DEFAULT)
+        if not out.get("user_override") and int(out.get("model_window") or 0) >= 1_000_000 and largest > int(out.get("tokens") or 0):
+            out = dict(out, tokens=967_000)  # it grew past the default: /autocompact 1m, or a Claude Code before 2.1.334
+        if _asked is not None:
+            _asked.append([model, largest, out.get("tokens"), out.get("model_window")])
         return out
     return resolve
 
@@ -272,7 +296,7 @@ def _score_event(row, m, tier_data):
     out["stopped_by"] = stopped_by or "eof"
     fallback_key = row.get("model")
     cost = 0.0
-    for dt, model, ctx in turns:
+    for dt, model, ctx, _class in turns:
         card = _card_for(m, model, ctx, tier_data, fallback_key, dt)
         cost += avoided * _cache_read_rate(card) / 1_000_000.0
     out["turns"] = len(turns)
@@ -386,6 +410,15 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
+def _older_size(last, delivered, ev, m):
+    """(tokens avoided, rate key) of a resume logged by 5.11.4 to 5.13.0. Those rows hold every
+    cache write the old session ever made; reopening it would have loaded its last context.
+    Same rule as rows logged today: that context less what every session loads, less the note."""
+    warm = (ev - last[0]).total_seconds() < m._RESUME_LEAN_WARM_WINDOW_SECONDS
+    note = m._estimate_tokens(session_effect._injection_text(delivered) or '')
+    return last[2] - m._RESUME_LEAN_SHARED_PREFIX_TOKENS - note, 'cache_read' if warm else 'cache_write_1h'
+
+
 def _score_verified_event(row, m, tier_data, compactions=None):
     """Score a delivered lean block only if the old session stayed stopped.
 
@@ -424,23 +457,28 @@ def _score_verified_event(row, m, tier_data, compactions=None):
                 if old_latest is None or stamp > old_latest[0]:
                     msg = obj['message']
                     old_latest = (stamp, msg.get('model'), _prompt_tokens(m, msg['usage']))
-        marker = 'Cold-resume lean (session ' + target[:8]
+        older = lean_resume_receivers.is_older(row.get('detail'))
+        prefix = target[:8].lower()
         with new_path.open(encoding='utf-8', errors='replace') as f:
             for line in f:
-                if marker not in line:
+                if not any(note in line for note in lean_resume_receivers.NOTES):
                     continue
                 try: obj = json.loads(line)
                 except ValueError: continue
                 stamp = _parse_ts(obj.get('timestamp'))
                 attachment = obj.get('attachment') or {}
-                if obj.get('type') == 'attachment' and attachment.get('type') == 'hook_additional_context' and stamp and abs((stamp - ev).total_seconds()) <= 180 and re.search(re.escape(marker) + r'(?=[, )])', json.dumps(attachment)):
-                    delivered = True
+                if obj.get('type') == 'attachment' and session_effect.reaches_model(attachment) and stamp and abs((stamp - ev).total_seconds()) <= 180 and any(
+                        found.group(1).lower() == prefix for found in lean_resume_receivers._MARK.finditer(json.dumps(attachment))):
+                    delivered = attachment
                     break
     except OSError:
-        return result
+        return dict(result, unread=True)
     if not old_seen or not delivered:
         return result
-    avoided = int(row.get('tokens_saved') or 0)
+    from _measure import counted_pricing_v5
+    avoided, key = int(row.get('tokens_saved') or 0), counted_pricing_v5.resume_rate_key(row.get('detail'))
+    if older:
+        avoided, key = _older_size(old_latest, delivered, ev, m)
     if avoided <= 0:
         return result
     from _measure import compaction_survival
@@ -461,27 +499,29 @@ def _score_verified_event(row, m, tier_data, compactions=None):
         threshold = lean_resume_threshold.compaction_window(max(avoided, old_largest), old_model, _resolver(m))
         source = 'effective_compact_window'
     if threshold is None:
-        return result
+        return dict(result, unread=True)
     turns, stopped = _walk(new_path, ev.replace(microsecond=0), avoided, m, threshold)
+    if stopped == 'unreadable':
+        return dict(result, unread=True)
     if not turns and (stopped != 'counterfactual_compaction' or not (_walk(new_path, ev.replace(microsecond=0), 0, m, 2**63)[0] or [])):
         return result
-    from _measure import counted_pricing_v5
-    key = counted_pricing_v5.resume_rate_key(row.get('detail'))
     old_card = m._counted_exact_card(old_latest[1], tier_data, old_latest[2], ev) if old_latest and old_latest[1] else None
     if not key or not old_card or not isinstance(old_card.get(key), (int, float)):
         return result
-    cards = [m._counted_exact_card(model, tier_data, ctx, dt) if model else None for dt, model, ctx in turns]
+    cards = [m._counted_exact_card(model, tier_data, ctx, dt) if model else None for dt, model, ctx, _class in turns]
     if any(not card or not isinstance(card.get('cache_read'), (int, float)) for card in cards):
         return result
     try:
         if (old_path.stat().st_mtime_ns, old_path.stat().st_size) != (old_stat.st_mtime_ns, old_stat.st_size) or (new_path.stat().st_mtime_ns, new_path.stat().st_size) != (new_stat.st_mtime_ns, new_stat.st_size):
-            return result
+            return dict(result, unread=True)
     except OSError:
-        return result
-    weights = [survival.weight(ctx) if survival.usable else 1.0 for _dt, _model, ctx in turns]
-    result.update(eligible=True, receiver=receiver, oneshot_usd=round(avoided * old_card[key] / 1e6, 6), turns=len(turns),
+        return dict(result, unread=True)
+    # The first request is the avoided reload, already in oneshot_usd; carry starts with the second.
+    weights = [survival.weight(turn[2]) if survival.usable else 1.0 for turn in turns[1:]]
+    rates = [_carry_rate(m, card, turn, turns[0]) for card, turn in zip(cards[1:], turns[1:])]
+    result.update(eligible=True, receiver=receiver, avoided_tokens=avoided, oneshot_usd=round(avoided * old_card[key] / 1e6, 6), turns=len(turns),
                   carry_tokens=int(round(sum(avoided * w for w in weights))),
-                  carry_cost_usd=round(sum(avoided * w * card['cache_read'] / 1e6 for w, card in zip(weights, cards)), 6),
+                  carry_cost_usd=round(sum(avoided * w * rate / 1e6 for w, rate in zip(weights, rates)), 6),
                   weighted_turns=round(sum(weights), 4), compactions_above=survival.above,
                   stopped_by=stopped, threshold_source=source)
     return result
@@ -499,7 +539,31 @@ def _run_score(row, m, tier_data, compactions):
     # The scorer reads only the compactions in the window before its own event.
     seen = compaction_survival.for_event(compactions, when, 0).sizes
     key = (tuple(sorted((k, repr(v)) for k, v in row.items())), signs, repr(tier_data), tuple(seen))
-    return copy.deepcopy(run_memo.memo('lean_score', key, lambda: _score_verified_event(row, m, tier_data, compactions)))
+    return copy.deepcopy(run_memo.memo('lean_score', key, lambda: _stored_score(row, m, tier_data, compactions, paths[-1] if paths else None, key)))
+
+
+def _stored_score(row, m, tier_data, compactions, receiver, key):
+    """The score, kept between report commands until a transcript, a price, an
+    earlier compaction or one of the compaction settings it used changes.
+    A score made without reading a file (``unread``) says nothing and is not kept."""
+    import hashlib
+    from _measure import report_work
+    resolve = _resolver(m)
+
+    def compute():
+        global _asked
+        outer, _asked = _asked, []
+        try:
+            return {'score': _score_verified_event(row, m, tier_data, compactions), 'asked': _asked}
+        finally:
+            _asked = outer
+
+    def same_settings(value):
+        return not value['score'].get('unread') and all([out.get('tokens'), out.get('model_window')] == [tokens, window]
+                   for model, largest, tokens, window in value['asked'] for out in (resolve(model, largest),))
+
+    return report_work.cached('lean-score:%s' % row.get('id'), receiver, compute, priced=True, valid=same_settings, extra=(
+        getattr(m, 'TOKEN_OPTIMIZER_VERSION', None), 'carry starts with the second request', hashlib.sha256(repr(key).encode()).hexdigest()))['score']
 
 
 def _score_paths(row, m):
@@ -515,9 +579,8 @@ def verified_summary(days=30, since=None, db_path=None):
     tier_data = m.PRICING_TIERS.get(m._load_pricing_tier(), m.PRICING_TIERS['anthropic'])
     out = {'events': 0, 'tokens_saved': 0, 'cost_saved_usd': 0.0, 'evidence': 'estimated'}
     try:
-        from _measure import lean_resume_receivers
         conn = _connect(db_path, m)
-        try: links = lean_resume_receivers.resolved(conn)
+        try: links = run_memo.for_a_minute('lean_links', str(db_path), lambda: lean_resume_receivers.resolved(conn))
         finally: conn.close()
     except Exception:
         links = {}
@@ -525,7 +588,8 @@ def verified_summary(days=30, since=None, db_path=None):
     compactions = None
     for row in _events(days=days, since=since, db_path=db_path):
         if compactions is None:
-            compactions = compaction_survival.user_history(m, _event_dt(m, row.get('timestamp')))
+            first = _event_dt(m, row.get('timestamp'))
+            compactions = run_memo.memo('compactions', first, lambda: compaction_survival.user_history(m, first))
         if 'receiver=' not in (row.get('detail') or ''):
             receiver = links.get(row.get('id'))
             if not receiver:
@@ -535,7 +599,7 @@ def verified_summary(days=30, since=None, db_path=None):
         if not score['eligible']:
             continue
         out['events'] += 1
-        out['tokens_saved'] += max(0, int(row.get('tokens_saved') or 0)) + score['carry_tokens']
+        out['tokens_saved'] += max(0, int(score.get('avoided_tokens', row.get('tokens_saved')) or 0)) + score['carry_tokens']
         out['cost_saved_usd'] += score['oneshot_usd'] + score['carry_cost_usd']
     out['cost_saved_usd'] = round(out['cost_saved_usd'], 6)
     return out

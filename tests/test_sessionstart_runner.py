@@ -239,6 +239,7 @@ def test_compact_subcommands_run_in_one_process_without_fresh_hint(monkeypatch, 
 
     payload = {
         "session_id": "sess-ss-compact",
+        "cwd": str(tmp_path),
         "transcript_path": "/tmp/t.jsonl",
         "source": "compact",
         "hook_event_name": "SessionStart",
@@ -261,7 +262,7 @@ def test_compact_subcommands_run_in_one_process_without_fresh_hint(monkeypatch, 
         "pure_time_throttle": False, "session_id": "sess-ss-compact", "warn": False,
     }
     assert calls["compact_restore_compact"][0] == {
-        "session_id": "sess-ss-compact", "is_compact": True,
+        "session_id": "sess-ss-compact", "is_compact": True, "cwd": str(tmp_path),
     }
     assert calls["clear_compacted"][0][1] is True, "--quiet must be preserved"
 

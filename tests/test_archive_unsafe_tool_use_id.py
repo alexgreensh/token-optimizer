@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-BODY = "payload\n" * 1000  # > _ARCHIVE_THRESHOLD
+BODY = "payload\n" * 1024  # MCP threshold
 SID = "11111111-1111-1111-1111-111111111111"
 
 
@@ -77,9 +77,11 @@ def test_no_path_can_escape_the_archive_dir(tmp_path, tid):
             p.name in (".locks", SID), p
 
 
-def test_safe_id_is_unchanged(tmp_path):
+def test_safe_host_id_is_preserved_in_the_qualified_key(tmp_path):
     _archive(tmp_path, "tuid0001")
-    assert (_archive_dir(tmp_path) / "tuid0001.json").is_file()
+    path, = _archive_dir(tmp_path).glob("*.json")
+    assert re.fullmatch(r"tuid0001_mcp_[0-9a-f]{24}", path.stem)
+    assert json.loads(path.read_text())["host_key"] == "tuid0001"
 
 
 def test_same_unsafe_id_maps_to_the_same_key(tmp_path):

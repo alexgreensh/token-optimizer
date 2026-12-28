@@ -686,6 +686,39 @@ def diagnose(repo, todo, done, frozen):
     return reasons
 
 
+def _packet_diagnostics(repo, git_repo, lock, lane, frozen_source, pristine):
+    """Report source drift as well as packet drift, without accepting either.
+
+    Shared registration metadata can evolve after the move. Reconstruct the
+    expected output only from verified original inputs, never the changed
+    packet. A diagnostic must not fetch history or reuse a user's scratch dir.
+    """
+    import tempfile
+
+    try:
+        if pristine is not None and os.path.isdir(str(pristine)):
+            pristine = Path(pristine)
+        required = []
+        if not isinstance(pristine, Path):
+            required.append(str(pristine or lock['pre_lane_commit']))
+        if frozen_source is None:
+            required.append(lock['frozen_base_commit'])
+        for sha in required:
+            if not _SHA.fullmatch(sha) or _git(git_repo, 'cat-file', '-e', sha + '^{commit}').returncode:
+                return '\nIndependent comparison unavailable without local pinned history.'
+        inputs = pristine_inputs(lane, lock, pristine, git_repo)
+        original = json.loads(inputs[PACKET_FILES[0]])['lanes'][str(LANE)]
+        if original != lane:
+            return '\nThe audit lane itself differs from the pinned packet.'
+        frozen = frozen_source_text(git_repo, lock, frozen_source)
+        with tempfile.TemporaryDirectory(dir=repo, prefix='.scratch-u5-') as folder:
+            expected = clean_room(Path(folder), original, frozen, inputs)
+        compare_with_clean_room({path: (repo / path).read_bytes() for path in expected}, expected)
+    except Exception as exc:
+        return f'\nIndependent comparison: {exc}'
+    return '\nLane output matches the pinned rebuild.'
+
+
 def run(repo, *, check_only=False, frozen_source=None, pristine=None, git_repo=None, _frozen=None, _oracle=False):
     repo = Path(repo).resolve()
     git_repo = Path(git_repo).resolve() if git_repo else repo
@@ -696,7 +729,8 @@ def run(repo, *, check_only=False, frozen_source=None, pristine=None, git_repo=N
         # The packet this run reads must be the pinned one, and name the pinned BASE.
         for relpath in PACKET_FILES:
             if hashlib.sha256((repo / relpath).read_bytes()).hexdigest() != lock['pre_lane_sha256'][relpath]:
-                raise Refusal(f'{relpath} differs from the sha256 pinned in {LOCK}; re-pin only on purpose (--pin)')
+                raise Refusal(f'{relpath} differs from the sha256 pinned in {LOCK}; re-pin only on purpose (--pin)'
+                              + _packet_diagnostics(repo, git_repo, lock, lane, frozen_source, pristine))
         manifest = json.loads(_read(repo / 'scripts/measure_split_manifest.json'))
         if (manifest['base'], manifest['source_sha256']) != (lock['frozen_base_commit'], lock['frozen_base_sha256']):
             raise Refusal(f'the manifest names a BASE other than the one pinned in {LOCK}')

@@ -59,6 +59,8 @@ test('an old fallback digest without the marker is rebuilt and leaves the cache 
   fs.writeFileSync(cacheFile, JSON.stringify({ files: { [pathKey(file)]: entryFor(file), [pathKey(other)]: entryFor(other) } }));
 
   const event = { agentId: 'main', sessionId: 's9', toolInput: { file_path: file } };
+  assert.equal(cache.handleReadBefore(event), null, 'legacy metadata alone cannot prove delivery');
+  cache.handleReadAfter({ ...event, result: text });
   const result = cache.handleReadBefore(event);
   assert.ok(result && result.block, 'expected the redundant read to be blocked from the cache entry');
   for (const line of BODY.slice(1)) assert.ok(!result.message.includes(line), result.message);
@@ -69,6 +71,8 @@ test('an old fallback digest without the marker is rebuilt and leaves the cache 
 
   // Rebuilt once: the marked digest is served as stored on the read after.
   const saved = JSON.parse(stored).files[pathKey(file)];
+  assert.equal(cache.handleReadBefore(event), null, 'the next full retry must pass');
+  cache.handleReadAfter({ ...event, result: text });
   const again = cache.handleReadBefore(event);
   assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).files[pathKey(file)].digest, saved.digest);
   assert.ok(again.message.includes(saved.digest), again.message);
@@ -83,6 +87,7 @@ test('a file over 64 KB gets its line count only, with no redaction pass', () =>
   assert.ok(fs.statSync(file).size > 64 * 1024);
   const event = { agentId: 'main', sessionId: 'big1', toolInput: { file_path: file } };
   assert.equal(cache.handleReadBefore(event), null);
+  cache.handleReadAfter({ ...event, result: lines.join('\n') });
   const { message } = cache.handleReadBefore(event);
   assert.ok(message.includes('\n7 lines'), message);
   assert.ok(!message.includes('opening marker') && !message.includes('http://u:'), message);

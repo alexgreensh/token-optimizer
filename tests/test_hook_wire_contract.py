@@ -110,7 +110,7 @@ class Entry:
         if self.harness == "copilot":
             return ("copilot", self.command.rsplit(" ", 1)[-1])
         scripts = [s for s in re.findall(r"((?:hooks|skills)/[A-Za-z0-9_./-]+\.py)", self.command)
-                   if not s.endswith("hooks/run.py")]
+                   if not s.endswith(("hooks/run.py", "hooks/fast_dispatch.py"))]
         assert scripts, f"cannot find the dispatched script in {self.command[:200]!r}"
         return ("module", Path(scripts[0]).stem)
 
@@ -218,14 +218,14 @@ class Run:
         self.procs = trace
 
     def ran(self, kind, name):
+        if kind == "module" and name == "refetch_guard" and not self.procs:
+            return self.out.strip() == '{"hookSpecificOutput": {"hookEventName": "PreToolUse"}}'
         for p in self.procs:
             argv = p.get("argv") or []
-            if kind == "module":
-                if len(argv) >= 3 and str(argv[0]).endswith("module_runner.py") and argv[2] == name:
-                    return True
-            elif kind == "copilot":
-                if argv and str(argv[0]).endswith("copilot_hook_bridge.py") and name in argv[1:2]:
-                    return True
+            if kind == "module" and len(argv) >= 3 and str(argv[0]).endswith("module_runner.py") and argv[2] == name:
+                return True
+            if kind == "copilot" and argv and str(argv[0]).endswith("copilot_hook_bridge.py") and name in argv[1:2]:
+                return True
         return False
 
     def __repr__(self):
@@ -338,7 +338,8 @@ class Sandbox:
     def env(self, *, plugin_root=None, extra=None, path=None):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("CLAUDE", "CODEX", "COPILOT", "AI_AGENT", "PYTHONPYCACHEPREFIX"))
-               and not (k.startswith("TOKEN_OPTIMIZER") and k != "TOKEN_OPTIMIZER_TEST_SCHEDULER_LOG")}
+               and not (k.startswith("TOKEN_OPTIMIZER") and k not in (
+                       "TOKEN_OPTIMIZER_TEST_SCHEDULER_LOG", "TOKEN_OPTIMIZER_HOOK_WORKER"))}
         env.update({
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -359,9 +360,9 @@ class Sandbox:
                 "permission_mode": "default", "hook_event_name": event}
         m = matcher if isinstance(matcher, str) else ""
         if event == "PreToolUse":
-            if m.startswith("Read"):
+            if m.startswith("Read") or m == "^(Read)$":
                 base.update(tool_name="Read", tool_input={"file_path": str(self.proj / "app.py")})
-            elif m.startswith("Agent"):
+            elif m.startswith("Agent") or m == "^(Agent|Task)$":
                 base.update(tool_name="Agent", tool_input={"description": "scan", "prompt": "scan repo",
                                                            "subagent_type": "general-purpose"})
             elif m.startswith("mcp"):
@@ -369,6 +370,9 @@ class Sandbox:
             else:
                 base.update(tool_name="Bash", tool_input={"command": "find . -name '*.py'",
                                                           "description": "list files"})
+        elif event == "PostToolUse" and m == "^mcp__.*":
+            base.update(tool_name="mcp__docs__search", tool_input={"query": "hooks"},
+                        tool_use_id="wire_docs", tool_response="versioned document\n" * 700)
         elif event in ("PostToolUse", "PostToolUseFailure"):
             listing = "\n".join(f"./src/pkg{i % 9}/module_{i}.py" for i in range(700))
             base.update(tool_name="Bash", tool_input={"command": "find . -name '*.py'"})
@@ -460,11 +464,11 @@ def harness_env(harness, sb: Sandbox, **kw):
     if harness == "claude":
         return sb.env(plugin_root=REPO, **kw)
     if harness == "codex-plugin":
-        # What Codex gives a plugin hook: CLAUDE_PLUGIN_ROOT, no CODEX_HOME,
-        # no runtime hint (tests/test_codex_sessionstart_json_contract.py).
+        # Codex supplies CLAUDE_PLUGIN_ROOT without CODEX_HOME or a runtime hint.
         return sb.env(plugin_root=CODEX_PLUGIN_ROOT, **kw)
     if harness == "cowork":
         extra = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_CONTAINER_ID": "wire-container",
+                 "TOKEN_OPTIMIZER_IMMUTABLE_MCP_TOOLS": "mcp__docs__search",
                  **(kw.pop("extra", None) or {})}
         return sb.env(plugin_root=COWORK_ROOT, extra=extra, **kw)
     if harness == "cloud-kit":
@@ -648,10 +652,7 @@ def scheduler_shim_dirs():
 
 @pytest.mark.parametrize("harness", ["claude", "codex-plugin", "cowork"])
 def test_plugin_manifest_without_plugin_root_exits_clean(harness, sandbox):
-    """A plugin manifest cannot locate itself without CLAUDE_PLUGIN_ROOT (cloud
-    VMs leave it unset). It must then do nothing at all: exit 0, no stdout the
-    host would parse, no stderr a host would surface. The cloud route is the
-    kit (next test)."""
+    """Without CLAUDE_PLUGIN_ROOT the plugin must exit 0 with no output."""
     failures = []
     for e in harness_entries(harness, sandbox):
         env = harness_env(harness, sandbox)
@@ -687,16 +688,13 @@ def test_settings_level_hooks_run_without_plugin_root(harness, sandbox):
 
 @pytest.mark.parametrize("harness", ["claude", "codex-plugin", "cowork", "cloud-kit", "codex-global"])
 def test_hooks_run_when_path_has_no_bash(harness, sandbox):
-    """#80: the hook runner's PATH can be stripped. `/bin/sh: bash: No such file`
-    exit 127 then fired on nearly every tool call. With a PATH holding nothing
-    but the scheduler shims the hook must still find bash and Python by
-    absolute path and run its handler."""
+    """#80: a PATH with only scheduler shims must still run bash and Python."""
     warm(sandbox, harness)
     path = scheduler_shim_dirs()
     entries = harness_entries(harness, sandbox)
     failures = []
     # Codex global exposes Bash-only PreToolUse; plugin manifests expose Read.
-    pre_matcher = "Bash" if harness == "codex-global" else "Read"
+    pre_matcher = {"codex-global": "Bash", "cowork": "^(Read)$"}.get(harness, "Read")
     required = [("UserPromptSubmit", None), ("PreToolUse", pre_matcher), ("PostToolUse", None)]
     for event, mp in required:
         e = pick(entries, event, matcher_prefix=mp)
@@ -784,10 +782,8 @@ def test_codex_global_hooks_survive_an_upgrade(sandbox):
 
 
 def test_claude_plugin_hooks_survive_an_upgrade_mid_session(sandbox):
-    """Claude Code hands every hook the CLAUDE_PLUGIN_ROOT of the version the
-    session loaded. When an update replaces .../token-optimizer/5.13.50/ with
-    5.13.51/ under a running session, every entry must find the newest sibling
-    and really run its handler there (not exit 0 having done nothing)."""
+    """When an update replaces 5.13.50 with 5.13.51 under a running session,
+    every entry must find the newest sibling and run its handler there."""
     base, old, new = _version_cache(sandbox, REPO, host_dir=".claude")
     new.symlink_to(REPO, target_is_directory=True)
     # A stray non-version sibling must never be picked over the real one.
@@ -799,7 +795,8 @@ def test_claude_plugin_hooks_survive_an_upgrade_mid_session(sandbox):
         env["CLAUDE_PLUGIN_ROOT"] = str(old)  # deleted by the update
         r = fire_entry(sandbox, e, env)
         problem = stdout_problem("claude", e.event, r.out)
-        ran_from_new = any(str(new) in " ".join(map(str, p.get("argv") or [])) for p in r.procs)
+        ran_from_new = (any(str(new) in " ".join(map(str, p.get("argv") or [])) for p in r.procs)
+                        or (e.event == "PreToolUse" and e.matcher == "mcp__.*" and r.ran(*e.expected_handler())))
         if r.rc != 0 or r.err.strip() or problem or not r.ran(*e.expected_handler()) or not ran_from_new:
             failures.append(f"{e.id} {problem or ''}\n{r}")
     assert not failures, "\n\n".join(failures)
@@ -1016,8 +1013,7 @@ def test_posttooluse_bash_compresses_and_archives_on_the_wire(sandbox):
 
 
 def test_reread_of_an_unchanged_file_is_answered_on_the_wire(sandbox):
-    """The PreToolUse:Read entry's claim: a second Read of an unchanged file in
-    the same session is intercepted with a PreToolUse decision the host accepts."""
+    """A confirmed Read allows a distinct, unchanged reread to be intercepted."""
     warm(sandbox, "claude")
     entries = harness_entries("claude", sandbox)
     pre = pick(entries, "PreToolUse", matcher_prefix="Read")
@@ -1025,20 +1021,20 @@ def test_reread_of_an_unchanged_file_is_answered_on_the_wire(sandbox):
     env = harness_env("claude", sandbox)
     app = sandbox.proj / "app.py"
     content = app.read_text(encoding="utf-8")
-    read_response = {"type": "text", "file": {"filePath": str(app), "content": content,
-                                              "numLines": content.count("\n"), "startLine": 1,
-                                              "totalLines": content.count("\n")}}
-    first = fire_entry(sandbox, pre, env)
-    after = fire_entry(sandbox, post, env, tool_name="Read", tool_input={"file_path": str(app)},
-                       tool_response=read_response)
-    second = fire_entry(sandbox, pre, env)
+    read_response = {"type": "text", "file": {"filePath": str(app), "content": content, "startLine": 1,
+                                              "numLines": content.count("\n"), "totalLines": content.count("\n")}}
+    first = fire_entry(sandbox, pre, env, tool_use_id="toolu_first")
+    after = fire_entry(sandbox, post, env, tool_name="Read", tool_use_id="toolu_first",
+                       tool_input={"file_path": str(app)}, tool_response=read_response)
+    second = fire_entry(sandbox, pre, env, tool_use_id="toolu_second")
     assert after.rc == 0, after
     for r in (first, second):
         assert r.rc == 0 and not stdout_problem("claude", "PreToolUse", r.out), r
+    assert (json.loads(first.out or "{}").get("hookSpecificOutput") or {}).get("permissionDecision") != "deny"
     assert second.out.strip(), f"second Read of an unchanged file was not intercepted\n{second}"
     hso = json.loads(second.out)["hookSpecificOutput"]
     assert hso["hookEventName"] == "PreToolUse"
-    assert hso.get("permissionDecision") or hso.get("additionalContext") or hso.get("updatedInput"), hso
+    assert hso.get("permissionDecision") == "deny", hso
 
 
 # --------------------------------------------------------------------------- #
@@ -1080,6 +1076,9 @@ def test_resume_prompt_injects_context_under_the_userpromptsubmit_event(harness,
     warm(sandbox, harness)
     _prior_session(sandbox, harness)
     e = pick(harness_entries(harness, sandbox), "UserPromptSubmit")
+    # A new session: "continue" can only mean the prior one (own work: test_hook_wire_continue).
+    path = sandbox.transcript_for(harness, SID)
+    path.write_text("".join(line for line in path.read_text(encoding="utf-8").splitlines(True)[:1]), encoding="utf-8")
     r = fire_entry(sandbox, e, harness_env(harness, sandbox),
                    prompt="continue where we left off on the wire contract bug in app.py")
     assert r.rc == 0, r
@@ -1095,23 +1094,21 @@ def test_session_start_speaks_valid_json_under_its_own_event(harness, source, sa
     """#162: in a remote/container session SessionStart (source compact/fork)
     stamped 'UserPromptSubmit' and was rejected. #81: Codex SessionStart printed
     plain '[Token Optimizer] ...' text and failed 'invalid session start JSON'.
-    After a compaction the restore must speak; on a fresh start with a prior
-    session on disk the pointer must speak; both as ONE JSON object under
-    SessionStart."""
+    Restore and fresh-start pointer must speak as ONE JSON object under their event.
+    Claude Code writes its summary later, so there the restore waits for the next hook."""
     if harness == "cowork":
         pytest.skip("the Cowork build wires no SessionStart (Cowork does not fire it)")
     warm(sandbox, harness)
-    if source == "compact":
-        _this_session_checkpoint(sandbox, harness)
-    else:
-        _prior_session(sandbox, harness)
-    e = pick(harness_entries(harness, sandbox), "SessionStart")
-    r = fire_entry(sandbox, e, harness_env(harness, sandbox), source=source)
-    assert r.rc == 0, r
-    assert r.out.strip(), f"SessionStart({source}) with a checkpoint on disk said nothing\n{r}"
-    problem = stdout_problem(harness, "SessionStart", r.out)
-    assert problem is None, f"{problem}\n{r}"
-    assert r.out.strip().startswith("{"), f"SessionStart output must be the JSON envelope\n{r}"
+    (_this_session_checkpoint if source == "compact" else _prior_session)(sandbox, harness)
+    event, entries, env = "SessionStart", harness_entries(harness, sandbox), harness_env(harness, sandbox)
+    r = fire_entry(sandbox, pick(entries, event), env, source=source)
+    if source == "compact" and harness in ("claude", "cloud-kit"):
+        assert r.rc == 0 and not r.out.strip(), r
+        event = "UserPromptSubmit"  # postcompact_note
+        r = fire_entry(sandbox, pick(entries, event), env, prompt="now add the tests")
+        assert "Post-compact recovery" in additional_context(r.out), f"no note after the compaction\n{r}"
+    assert r.rc == 0 and r.out.strip().startswith("{"), f"{event} after {source} gave no JSON envelope\n{r}"
+    assert stdout_problem(harness, event, r.out) is None, r
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex-plugin", "codex-global"])

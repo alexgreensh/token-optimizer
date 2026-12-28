@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, project_md_walk
+from . import _compat
 
 
 def _read_codex_config() -> dict:
@@ -208,6 +208,7 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
     cwd = _measure_facade.Path.cwd() if cwd is None else _measure_facade.Path(cwd)
 
     seen_names = set()
+    declared, ambiguous = set(), set()
     server_names = []
     server_scopes = {}   # name -> "user" | "project" | "plugin"
     server_sources = {}  # name -> "<file>:<key>" that first declared it
@@ -219,6 +220,10 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
 
     def _add(name, scope, source):
         _measure_facade = _compat.facade()
+        key = _measure_facade.re.sub(r'[^A-Za-z0-9_-]', '_', name)
+        if key in declared:
+            ambiguous.add(key)
+        declared.add(key)
         if name in seen_names:
             return
         seen_names.add(name)
@@ -410,31 +415,21 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
 
     server_count = len(server_names)
 
-    # Count tools using known-server table, fall back to average for unknown
-    tool_count_estimate = 0
-    for name in server_names:
-        tool_count_estimate += _measure_facade._KNOWN_SERVER_TOOL_COUNTS.get(name, _measure_facade.AVG_TOOLS_PER_SERVER)
-
-    # Detect deferred (lazy) vs eager loading
-    # Modern Claude Code (2.0+) uses deferred loading by default.
-    # Deferred: ~15 tokens/tool (just name in ToolSearch menu)
-    # Eager: ~150 tokens/tool (full JSON schema in system prompt)
-    deferred = True
-    if _measure_facade.os.environ.get("CLAUDE_CODE_DISABLE_MCP_DEFERRED") == "1":
-        deferred = False
-
-    if deferred:
-        tokens_per_tool = _measure_facade.TOKENS_PER_DEFERRED_TOOL
-        loading_mode = "deferred"
-    else:
-        tokens_per_tool = _measure_facade.TOKENS_PER_EAGER_TOOL
-        loading_mode = "eager"
-
+    # Static compatibility estimate only. Never feed this into a savings claim.
+    tool_count_estimate = sum(_measure_facade._KNOWN_SERVER_TOOL_COUNTS.get(
+        n, _measure_facade.AVG_TOOLS_PER_SERVER) for n in server_names)
+    env = _measure_facade.os.environ
+    deferred = (env.get("CLAUDE_CODE_DISABLE_MCP_DEFERRED") != "1"
+                and env.get("ENABLE_TOOL_SEARCH", "").lower() != "false")
+    loading_mode = "deferred" if deferred else "eager"
+    tokens_per_tool = (_measure_facade.TOKENS_PER_DEFERRED_TOOL if deferred
+                       else _measure_facade.TOKENS_PER_EAGER_TOOL)
     tokens = tool_count_estimate * tokens_per_tool
 
     return {
         "server_count": server_count,
         "server_names": server_names,
+        "ambiguous_servers": sorted(ambiguous),
         "server_scopes": server_scopes,
         "server_sources": server_sources,
         "disabled_for_project": disabled_for_project,
@@ -455,7 +450,7 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
         "tokens": tokens,
         "loading_mode": loading_mode,
         "note": (
-            f"~{tokens_per_tool} tokens/tool ({loading_mode} loading), tool surface only; "
+            f"Static fallback, {loading_mode} tool surface only; no measured schemas. "
             "server instructions and account connectors NOT MEASURED; local config only"
         ),
     }
@@ -577,6 +572,7 @@ def _scan_plugin_skills_and_commands():
     registry = _measure_facade.CLAUDE_DIR / "plugins" / "installed_plugins.json"
     result = {
         "plugin_skill_count": 0, "plugin_skill_tokens": 0, "plugin_skill_names": [],
+        "plugin_skill_aliases": {},
         "plugin_cmd_count": 0, "plugin_cmd_tokens": 0, "plugin_cmd_names": [],
         "plugins_found": [], "plugins_skipped_disabled": [],
     }
@@ -650,6 +646,19 @@ def _scan_plugin_skills_and_commands():
                             result["plugin_skill_names"].append(skill_key)
                             result["plugin_skill_tokens"] += _measure_facade.estimate_tokens_from_frontmatter(skill_md)
                             skill_sources.setdefault(skill_key, []).append(path_str)
+                            try:
+                                _phead = skill_md.read_text(encoding="utf-8", errors="ignore")[:2000]
+                                if _phead.startswith("---"):
+                                    _pend = _phead.find("---", 3)
+                                    if _pend > 0:
+                                        for _pline in _phead[3:_pend].splitlines():
+                                            _ps = _pline.strip()
+                                            if _ps.startswith("name:"):
+                                                _pfm = _ps[5:].strip().strip('"').strip("'")
+                                                if _pfm:
+                                                    result["plugin_skill_aliases"].setdefault(_pfm, []).append(skill_key)
+                            except OSError:
+                                pass
 
                 # Commands
                 cmds_dir = install_path / "commands"
@@ -710,6 +719,7 @@ def measure_components():
         }
 
     # Project CLAUDE.md files in cwd and parents: <project>/CLAUDE.md and <project>/.claude/CLAUDE.md
+    from . import project_md_walk
     cwd, homes = _measure_facade.Path.cwd(), project_md_walk.homes(_measure_facade)
     for parent in [cwd] + list(cwd.parents)[:3]:
         if project_md_walk.is_home(_measure_facade, parent, homes):
@@ -798,8 +808,9 @@ def measure_components():
     skill_names = []
     verbose_skills = []
     skills_detail = {}
-    skill_name_to_dir = {}   # SKILL.md name -> directory name (for usage matching)
+    skill_name_to_dir = {}   # SKILL.md name -> first (global-preferred) directory name
     skill_dir_to_name = {}   # directory name -> SKILL.md name
+    skill_alias_to_dirs = {}  # SKILL.md name/alias -> list of all matching dir names (global + project)
     # Claude Code injects PROJECT-scoped skills (<cwd>/.claude/skills) into
     # the skill listing for every session in that cwd, exactly like the global
     # ones. Scanning only CLAUDE_DIR under-reported any project that uses them --
@@ -857,10 +868,31 @@ def measure_components():
                                 stripped = line.strip()
                                 if stripped.startswith("name:"):
                                     fm_name = stripped[5:].strip().strip('"').strip("'")
+                                    if fm_name:
+                                        skill_alias_to_dirs.setdefault(fm_name, [])
+                                        if item.name not in skill_alias_to_dirs[fm_name]:
+                                            skill_alias_to_dirs[fm_name].append(item.name)
                                     if fm_name and fm_name != item.name:
                                         detail["skill_name"] = fm_name
-                                        skill_name_to_dir[fm_name] = item.name
-                                        skill_dir_to_name[item.name] = fm_name
+                                        skill_name_to_dir.setdefault(fm_name, item.name)
+                                        skill_dir_to_name.setdefault(item.name, fm_name)
+                                elif stripped.startswith(("aliases:", "previous_names:", "former_names:")):
+                                    raw_aliases = stripped.split(":", 1)[1].strip().strip("[]")
+                                    alias_vals = [a.strip().strip('"').strip("'") for a in raw_aliases.split(",") if a.strip()] if raw_aliases else []
+                                    if not alias_vals:
+                                        fm_lines = fm_block.split("\n")
+                                        idx_line = fm_lines.index(line)
+                                        for al_line in fm_lines[idx_line + 1:]:
+                                            al_s = al_line.strip()
+                                            if al_s.startswith("- "):
+                                                alias_vals.append(al_s[2:].strip().strip('"').strip("'"))
+                                            elif al_s and not al_s.startswith("#"):
+                                                break
+                                    for _al in alias_vals:
+                                        if _al:
+                                            skill_alias_to_dirs.setdefault(_al, [])
+                                            if item.name not in skill_alias_to_dirs[_al]:
+                                                skill_alias_to_dirs[_al].append(item.name)
                                 elif stripped.startswith("description:"):
                                     desc_text = stripped[12:].strip().strip("|").strip(">").strip()
                                     if not desc_text:
@@ -882,13 +914,14 @@ def measure_components():
                                 break
                 except (OSError, UnicodeDecodeError):
                     pass
-                skills_detail[item.name] = detail
+                skills_detail.setdefault(item.name, detail)
     components["skills"] = {
         "count": skill_count,
         "tokens": skill_tokens,
         "names": skill_names,
         "name_to_dir": skill_name_to_dir,
         "dir_to_name": skill_dir_to_name,
+        "alias_to_dirs": skill_alias_to_dirs,
     }
     components["skills_detail"] = skills_detail
 
@@ -946,6 +979,7 @@ def measure_components():
         "count": plugin_data["plugin_skill_count"],
         "tokens": plugin_data["plugin_skill_tokens"],
         "names": plugin_data["plugin_skill_names"],
+        "alias_to_qualified": plugin_data.get("plugin_skill_aliases", {}),
         "plugins": plugin_data["plugins_found"],
         "disabled_plugins": plugin_data["plugins_skipped_disabled"],
         "duplicate_skills": plugin_data.get("duplicate_skills", {}),
@@ -959,22 +993,7 @@ def measure_components():
 
     # MCP servers and deferred tools
     mcp = _measure_facade.count_mcp_tools_and_servers()
-    components["mcp_tools"] = {
-        "server_count": mcp["server_count"],
-        "server_names": mcp["server_names"],
-        "server_scopes": mcp["server_scopes"],
-        "server_sources": mcp["server_sources"],
-        "disabled_for_project": mcp["disabled_for_project"],
-        "pending_project_approval": mcp["pending_project_approval"],
-        "sources_read": mcp["sources_read"],
-        "sources_skipped": mcp["sources_skipped"],
-        "account_connectors": mcp["account_connectors"],
-        "server_instructions": mcp["server_instructions"],
-        "tool_count_estimate": mcp["tool_count_estimate"],
-        "tokens": mcp["tokens"],
-        "loading_mode": mcp["loading_mode"],
-        "note": mcp["note"],
-    }
+    components["mcp_tools"] = dict(mcp)
 
     # File exclusion rules (permissions.deny with Read() patterns)
     def _extract_deny_read_rules(settings_obj):
@@ -2054,6 +2073,8 @@ def _compact_window_env():
                 out[var] = val
     except Exception:
         pass
+    if _measure_facade.os.environ.get("AI_AGENT"):
+        out["AI_AGENT"] = _measure_facade.os.environ["AI_AGENT"]  # names the Claude Code version
     return out
 
 
@@ -2081,7 +2102,7 @@ def _resolve_compact_window(model, env=None, settings=None):
     if _measure_facade.detect_runtime() == "codex":
         # Codex: the Claude table and Claude's autocompact settings do not
         # apply. A GPT id fell through to the Claude 1M default, so a 475K
-        # model reported a 967K compaction point (issue #276). Use Codex's
+        # model reported a Claude compaction point (issue #276). Use Codex's
         # own catalog window, then the runtime's detected window.
         window = None
         try:
@@ -2110,10 +2131,13 @@ def _resolve_compact_window(model, env=None, settings=None):
         except Exception:
             model_window = 1_000_000
 
-    default_tokens = (_measure_facade._COMPACT_WINDOW_1M_DEFAULT if model_window >= 1_000_000
-                      else model_window)
+    # An unknown Claude Code version counts as current.
+    from . import lean_resume_threshold as limits
+    pct = limits.percent(_measure_facade, env)
+    default_tokens = (limits.default_window(_measure_facade, model, env, pct)
+                      if model_window >= 1_000_000 else model_window)
     default_source = (
-        "default (~967K for 1M-native models)" if model_window >= 1_000_000
+        f"default (~{default_tokens // 1000}K for 1M-native models)" if model_window >= 1_000_000
         else f"default (model window {model_window})"
     )
 
@@ -2123,12 +2147,12 @@ def _resolve_compact_window(model, env=None, settings=None):
 
     # 1. env var wins over every settings source.
     raw_env = env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-    parsed = _measure_facade._parse_compact_window_value(raw_env)
+    parsed = limits.env_window(_measure_facade, raw_env, env)
     if parsed is not None:
         tokens = _measure_facade._clamp_compact_window(parsed)
         source = f"env CLAUDE_CODE_AUTO_COMPACT_WINDOW={raw_env}"
         if str(raw_env).strip() != str(tokens):
-            # The host's own reading ("500k" is 500, floored) is not the number
+            # The host's own reading ("500" is 500, floored) is not the number
             # the user typed: say so instead of presenting it as their override.
             if tokens == parsed:
                 source += f" (read as {parsed})"
@@ -2178,16 +2202,7 @@ def _resolve_compact_window(model, env=None, settings=None):
     # to: it is the USED percentage at which compaction runs, so a lower value
     # compacts earlier. Values outside 1..100 cannot raise the threshold and
     # are ignored.
-    pct = None
-    raw_pct = env.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
-    if raw_pct is not None:
-        # The host reads it with parseFloat: a float prefix, "50.5" and "50%" count.
-        m_pct = _measure_facade._HOST_FLOAT_PREFIX_RE.match(str(raw_pct).strip())
-        try:
-            pct = float(m_pct.group(0)) if m_pct else None
-        except ValueError:
-            pct = None
-    if pct is not None and _measure_facade.math.isfinite(pct) and 1 <= pct < 100:
+    if pct is not None:
         tokens = int(tokens * pct / 100)
         source += f" x CLAUDE_AUTOCOMPACT_PCT_OVERRIDE={pct:g}%"
         user_override = True
@@ -2240,31 +2255,9 @@ def _latest_codex_logged_context_window() -> tuple[int | None, str | None]:
     for path, _mtime, _project in files[:25]:
         try:
             p = _measure_facade.Path(path)
-            with p.open("rb") as handle:
-                try:
-                    size = handle.seek(0, _measure_facade.os.SEEK_END)
-                    handle.seek(max(0, size - 1_000_000))
-                except OSError:
-                    handle.seek(0)
-                raw = handle.read()
-            for line in reversed(raw.decode("utf-8", errors="replace").splitlines()[-2000:]):
-                try:
-                    record = _measure_facade.json.loads(line)
-                except _measure_facade.json.JSONDecodeError:
-                    continue
-                payload = record.get("payload")
-                if not isinstance(payload, dict) or payload.get("type") != "token_count":
-                    continue
-                info = payload.get("info")
-                if not isinstance(info, dict):
-                    continue
-                value = info.get("model_context_window")
-                try:
-                    parsed = int(value)
-                except (TypeError, ValueError):
-                    continue
-                if parsed > 0:
-                    return parsed, p.name
+            parsed = _measure_facade._report_work.cached("context", p, lambda: _measure_facade._report_work.codex_context(p))
+            if parsed:
+                return parsed, p.name
         except OSError:
             continue
     return None, None
@@ -2492,7 +2485,7 @@ def _estimate_messages_until_compact(ctx_window, overhead, avg_msg_tokens=None, 
     """Estimate how many messages fit before auto-compact fires.
 
     Uses the resolved effective compact window (env > /autocompact >
-    autoCompactWindow > ~967K-on-1M / model-limit default), not a fixed
+    autoCompactWindow > ~367K-on-1M / model-limit default), not a fixed
     fraction of the model window.
     """
     _measure_facade = _compat.facade()
@@ -2518,7 +2511,7 @@ def _auto_snapshot(components, totals, ctx_window):
             "fixed_tokens": totals["fixed_tokens"],
             "skill_count": components.get("skills", {}).get("count", 0),
             "skill_tokens": components.get("skills", {}).get("tokens", 0),
-            "mcp_server_count": components.get("mcp_tools", {}).get("count", 0),
+            "mcp_server_count": components.get("mcp_tools", {}).get("server_count", 0),
             "mcp_tokens": components.get("mcp_tools", {}).get("tokens", 0),
             "claude_md_tokens": sum(
                 components[k].get("tokens", 0)
@@ -2545,7 +2538,9 @@ def _auto_snapshot(components, totals, ctx_window):
 def quick_scan(as_json=None):
     """Fast overview: overhead, degradation risk, top offenders, coaching insight."""
     _measure_facade = _compat.facade()
-    components = _measure_facade.measure_components()
+    from . import schema_cost
+    product_check = _measure_facade._transcript_product.from_facade(_measure_facade) if _measure_facade.detect_runtime() == 'claude' else None
+    components = schema_cost.observed_components(_measure_facade.measure_components(), product_check)
     totals = _measure_facade.calculate_totals(components)
     ctx_window, ctx_source = _measure_facade.detect_context_window()
     ctx_window = max(int(ctx_window or 0), 1)  # every division below needs >0
@@ -2598,9 +2593,7 @@ def quick_scan(as_json=None):
         offenders.append(("skills", skills.get("count", 0), skills.get("tokens", 0),
                          f"{skills.get('count', 0)} skill metadata entries"))
     mcp = components.get("mcp_tools", {})
-    mcp_count = mcp.get("count", 0)
-    if _measure_facade.detect_runtime() == "codex":
-        mcp_count = mcp.get("server_count", 0)
+    mcp_count = mcp.get("server_count", mcp.get("count", 0))
     if mcp_count > 0:
         eager = mcp.get("eager_tool_count", 0)
         detail = f"{mcp_count} MCP servers"
@@ -2652,7 +2645,7 @@ def quick_scan(as_json=None):
     offenders.sort(key=lambda x: ((_measure_facade := _compat.facade()), -x[2])[1])
     top_offenders = offenders[:3]
 
-    product_check = _measure_facade._transcript_product.from_facade(_measure_facade) if _rt == 'claude' else None
+
     quick_win = _measure_facade._transcript_product.quick_win(_measure_facade, components, skills, product_check) if product_check else None
 
     # If no trends-based win, suggest instruction-file trimming
@@ -2770,6 +2763,8 @@ def quick_scan(as_json=None):
     if product_check:
         print("  " + _measure_facade._transcript_product.listing_message(product_check))
         print("  " + _measure_facade._transcript_product.connector_message(product_check))
+        if mcp_count:
+            print("  " + schema_cost.advice(mcp, product_check, _measure_facade))
 
     print("\n  DEGRADATION RISK")
     print(f"    Current startup fill:  {fill_pct * 100:.0f}% ({overhead:,}) -- {band_name}")
@@ -3380,7 +3375,7 @@ def drift_check(as_json=None):
         "total_overhead": totals["estimated_total"],
         "skill_count": components.get("skills", {}).get("count", 0),
         "skill_tokens": components.get("skills", {}).get("tokens", 0),
-        "mcp_server_count": components.get("mcp_tools", {}).get("count", 0),
+        "mcp_server_count": components.get("mcp_tools", {}).get("server_count", 0),
         "mcp_tokens": components.get("mcp_tools", {}).get("tokens", 0),
         "claude_md_tokens": sum(
             components[k].get("tokens", 0)
@@ -3661,6 +3656,8 @@ def print_snapshot_summary(snapshot):
     pending_appr = mcp.get("pending_project_approval") or []
     pending_suffix = f", {len(pending_appr)} pending approval" if pending_appr else ""
     print(f"  {mcp_label:<35s} {mcp_tokens:>6,} tokens  [{srv_count} servers, ~{tool_est} tools{disabled_suffix}{pending_suffix}]")
+    if mcp.get("unknown_servers"):
+        print(f"    {mcp['unknown_servers']} servers without attributable samples excluded.")
     connectors = mcp.get("account_connectors") or {}
     if connectors.get("status") == "NOT MEASURED":
         print(f"    {'+ Account connectors':<33s} {'NOT MEASURED':>12s}  [server-side at claude.ai, no local config]")
@@ -3964,7 +3961,12 @@ def compare_snapshots():
 def full_report():
     """Print a standalone full report."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("audit", "full_report")
     components = _measure_facade.measure_components()
+    if _measure_facade.detect_runtime() == 'claude' and components.get("mcp_tools", {}).get("server_count"):
+        from . import schema_cost
+        components = schema_cost.observed_components(components, _measure_facade._transcript_product.from_facade(_measure_facade))
     baselines = _measure_facade.get_session_baselines(10)
     totals = _measure_facade.calculate_totals(components)
 
@@ -4265,9 +4267,9 @@ def _generate_foreign_auto_recommendations(components, trends=None, days=None):
 def _is_own_tool_skill(name) -> bool:
     """True if `name` is one of Token Optimizer's own skills (never recommend cutting it)."""
     _measure_facade = _compat.facade()
-    if not name:
-        return False
-    n = str(name).strip().lower()
+    n = str(name or "").strip().lower().replace("\\", "/").rstrip("/")
+    if n.endswith("/skill.md"):
+        n = n.rsplit("/", 1)[0]
     base = n.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
     return (
         n in _measure_facade._OWN_TOOL_SKILLS
@@ -4490,25 +4492,25 @@ def generate_auto_recommendations(components, trends=None, days=None):
             f"~{est_waste:,} tokens recoverable."
         )
 
-    # --- Rule 6: High command count ---
+    # --- Rule 6: High command count (command usage is not tracked; never claim unused) ---
     cmds = components.get("commands", {})
     cmd_count = cmds.get("count", 0)
     cmd_tokens = cmds.get("tokens", 0)
     if cmd_count > 30:
         quick.append(
-            f"**Archive unused commands ({cmd_count} commands, {cmd_tokens:,} tokens)**: "
+            f"**Review command menu overhead ({cmd_count} commands, {cmd_tokens:,} tokens)**: "
             f"You have {cmd_count} custom commands. Each adds ~50 tokens to the command menu, every session. "
-            f"Review the list and archive rarely-used commands to ~/.claude/commands/_archived/.\n"
-            f"  Good archive candidates: one-time setup commands, project-specific commands for finished projects, "
+            f"Command-level usage is not measured here, so verify before removing any command.\n"
+            f"  Candidates to review manually: one-time setup commands, project-specific commands for finished projects, "
             f"and commands superseded by skills. Keep: daily-use commands, automation triggers, "
             f"and anything referenced in hooks or scripts. "
-            f"~{cmd_tokens:,} tokens recoverable."
+            f"~{cmd_tokens:,} tokens in menu overhead."
         )
     elif cmd_count > 20:
         medium.append(
             f"**Review {cmd_count} commands ({cmd_tokens:,} tokens)**: "
-            f"Consider archiving rarely-used commands to ~/.claude/commands/_archived/ to reduce menu overhead. "
-            f"~{cmd_tokens:,} tokens recoverable."
+            f"Command-level usage is not measured here; review whether any old commands are no longer needed to reduce menu overhead. "
+            f"~{cmd_tokens:,} tokens in menu overhead."
         )
 
     # --- Rule 7: Model mix imbalance (requires trends) ---
@@ -4561,21 +4563,9 @@ def generate_auto_recommendations(components, trends=None, days=None):
             "(~2 seconds, no background process)."
         )
 
-    # --- Rule 9: Broken skill symlinks ---
-    skills_dir = _measure_facade.CLAUDE_DIR / "skills"
-    broken_links = []
-    if skills_dir.exists():
-        for item in skills_dir.iterdir():
-            if item.is_symlink() and not item.exists():
-                broken_links.append(item.name)
-    if broken_links:
-        quick.append(
-            f"**Remove {len(broken_links)} broken skill symlinks**: "
-            f"These skill directories are broken symlinks pointing to deleted targets: "
-            f"{', '.join(broken_links)}. "
-            f"Claude Code still tries to parse them at startup, generating errors. "
-            f"Safe to delete: rm {' '.join(str(skills_dir / b) for b in broken_links)}"
-        )
+    if _runtime == 'claude':
+        from . import cleanup_targets
+        quick.extend(cleanup_targets.link_advice(_measure_facade))
 
     # --- Rule 9b: Duplicate plugin skills (worktrees / node_modules) ---
     plugin_dupes = components.get("plugin_skills", {}).get("duplicate_skills", {})
@@ -4583,22 +4573,15 @@ def generate_auto_recommendations(components, trends=None, days=None):
     if plugin_dupes:
         dupe_count = sum(len(v) - 1 for v in plugin_dupes.values())
         dupe_names = [_measure_facade._strip_ansi(str(n)) for n in plugin_dupes.keys()]
-        # Estimate wasted tokens: each duplicate copy loads the same skill frontmatter again
+        ps_data = components["plugin_skills"]
         avg_tokens = _measure_facade.TOKENS_PER_SKILL_APPROX
-        ps_data = components.get("plugin_skills", {})
         if ps_data.get("count", 0) > 0:
-            avg_tokens = ps_data.get("tokens", 0) // ps_data.get("count", 1)
-        wasted = dupe_count * avg_tokens
-        paths_example = list(plugin_dupes.values())[0][:2]
+            avg_tokens = ps_data.get("tokens", 0) // ps_data["count"]
         quick.append(
-            f"**Remove {dupe_count} duplicate plugin skills (likely from worktrees)**: "
-            f"These skills are loaded {len(paths_example)}+ times each because the plugin registry "
-            f"has multiple install paths: {', '.join(dupe_names[:5])}.\n"
-            f"  Claude Code loads skills from EVERY registered install path, so duplicates "
-            f"genuinely consume extra context tokens (a Claude Code bug).\n"
-            f"  Fix: `{_measure_facade._measure_cli()} plugin-cleanup` (or `--dry-run` to preview). "
-            f"Run `--dry-run` first to preview changes. "
-            f"~{wasted:,} tokens recoverable."
+            f"**Review {dupe_count} duplicate plugin skill registrations**\n"
+            f"  The plugin registry lists multiple install paths for {', '.join(dupe_names[:5])}. "
+            f"If every copy loads, the extra listings may use ~{dupe_count * avg_tokens:,} tokens. "
+            "Check which installations are intentional in the plugin manager before changing any registration."
         )
     if plugin_suspicious:
         node_mod = [s for s in plugin_suspicious if s["reason"] == "node_modules"]
@@ -4609,18 +4592,13 @@ def generate_auto_recommendations(components, trends=None, days=None):
                 f"Plugin '{node_mod[0]['plugin']}' has an install path inside node_modules. "
                 f"This is likely unintentional and may load skills from dependency internals.\n"
                 f"  Path: {node_mod[0]['path']}\n"
-                f"  Fix: `{_measure_facade._measure_cli()} plugin-cleanup` removes stale/suspicious paths."
+                "  Check the plugin registry and confirm this is the intended installation."
             )
         if worktree and not plugin_dupes:
             quick.append(
                 f"**Plugin loaded from worktree directory ({len(worktree)} path{'s' if len(worktree) > 1 else ''})**: "
                 f"Plugin '{worktree[0]['plugin']}' has install paths inside worktree directories. "
-                f"These accumulate as you create worktrees and may cause duplicate skill loading "
-                f"(a Claude Code bug).\n"
-                f"  Fix: 1) Remove old manual worktrees: `git worktree list` then `git worktree remove <name>` "
-                f"for unused ones. 2) Use `claude -w` instead of `git worktree add` going forward, "
-                f"the built-in flag avoids the duplication bug. "
-                f"3) `{_measure_facade._measure_cli()} plugin-cleanup` removes stale cache dirs."
+                "Check the plugin registry for outdated registrations. Keep the checkouts intact."
             )
 
     # --- Rule 10: Rules directory overhead ---
@@ -4655,21 +4633,9 @@ def generate_auto_recommendations(components, trends=None, days=None):
             f"~{imports_tokens:,} tokens recoverable."
         )
 
-    # --- Rule 12: Large number of MCP tools ---
-    mcp = components.get("mcp_tools", {})
-    mcp_tokens = mcp.get("tokens", 0)
-    mcp_servers = mcp.get("server_count", 0)
-    if mcp_tokens > 2000:
-        medium.append(
-            f"**Review MCP server overhead ({mcp_servers} servers, ~{mcp_tokens:,} tokens)**: "
-            f"MCP tools add up. Each deferred tool costs ~15 tokens in the Tool Search menu, "
-            f"plus server instructions.\n"
-            f"  Review your MCP servers in settings.json. Disable servers you rarely use "
-            f"(you can re-enable anytime). Check for duplicate tools across servers. "
-            f"Note: ask yourself which servers you actually use in conversation before disabling. "
-            f"Some servers are used interactively even if they have no code references. "
-            f"~{mcp_tokens:,} tokens recoverable."
-        )
+    if _runtime == 'claude' and components.get("mcp_tools", {}).get("server_count"):
+        from . import schema_cost
+        medium.append(schema_cost.advice(components["mcp_tools"], _product, _measure_facade))
 
     # --- Rule 14: Git instructions in system prompt ---
     settings_local = components.get("settings_local", {})
@@ -4776,6 +4742,7 @@ def _deterministic_candidates_data(days=None, budget_s=None,
         runtime = _measure_facade.detect_runtime()
         if runtime not in ("claude", "codex"):
             return _measure_facade.deterministic_candidates.run(runtime, [], lambda *a: ((_measure_facade := _compat.facade()), 0.0)[1], days=days)
+        from . import dated_cards
         tier = _measure_facade._load_pricing_tier()
 
         def price(model, fresh, out, cache_read, cache_create, cc_1h, cc_5m, when=None):
@@ -4944,7 +4911,10 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
     if product_check:
         patterns_bad.extend(_measure_facade._transcript_product.coach_patterns(product_check))
     unused_ratio = unused_count / skill_count if skill_count > 0 else 0
-    if unused_count > 20 and skill_pct > 2 and unused_ratio > 0.8:
+    _trends_days = int((trends or {}).get("period_days") or 30)
+    _window_label = f"{_trends_days} days"
+    _coverage_ok = not bool((trends or {}).get("coverage_incomplete"))
+    if _coverage_ok and _trends_days >= 30 and unused_count > 20 and skill_pct > 2 and unused_ratio > 0.8:
         skill_fix = (
             "Review unused Codex skills and plugins. Disable truly stale user skills with "
             "`measure.py codex-skill disable --path ...`; do not edit plugin cache directories directly."
@@ -4955,17 +4925,17 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         patterns_bad.append({
             "name": "Unused Skill Overhead",
             "severity": "high",
-            "detail": f"{unused_count} of {skill_count} skills unused in 30 days ({skill_tokens:,} tokens, {skill_pct:.1f}% of context)",
+            "detail": f"{unused_count} of {skill_count} skills not invoked in {_window_label} ({skill_tokens:,} tokens, {skill_pct:.1f}% of context)",
             "fix": skill_fix,
             "savings": unused_savings,
         })
         score -= 7
-    elif unused_count > 15 and unused_ratio > 0.6:
+    elif _coverage_ok and _trends_days >= 30 and unused_count > 15 and unused_ratio > 0.6:
         # Moderate: many unused but could be seasonal
         patterns_bad.append({
             "name": "Many Unused Skills",
             "severity": "low",
-            "detail": f"{unused_count} of {skill_count} skills unused in 30 days. Some may be seasonal.",
+            "detail": f"{unused_count} of {skill_count} skills not invoked in {_window_label}. Some may be seasonal.",
             "fix": "Review for skills you've truly abandoned vs. ones you use occasionally",
             "savings": unused_savings,
         })
@@ -5046,11 +5016,11 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         })
         score -= 3
 
-    # Check MCP servers
-    mcp = components.get("mcp_tools", {})
+    from . import schema_cost
+    mcp = schema_cost.observed_components(components, product_check).get("mcp_tools", {})
     mcp_servers = mcp.get("server_count", 0)
     mcp_tokens = mcp.get("tokens", 0)
-    # MCP servers: with Tool Search, deferred tools cost ~15 tokens each.
+
     # Only flag when token overhead is genuinely significant (>3% of context).
     mcp_pct = mcp_tokens / context_window * 100 if context_window else 0
     if mcp_servers > 20 and mcp_pct > 3:
@@ -5058,10 +5028,8 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
             "name": "MCP Sprawl",
             "severity": "medium",
             "detail": f"{mcp_servers} MCP servers ({mcp_tokens:,} tokens, {mcp_pct:.1f}% of context)",
-            "fix": ("Disable unused servers in ~/.codex/config.toml ([mcp_servers] sections)"
-                    if is_codex else
-                    "Disable unused servers in settings.json"),
-            "savings": "~50-100 tokens per disabled server",
+            "fix": ("Review unused Codex MCP servers" if is_codex else "Review observed schemas and lookups"),
+            "savings": "Requires an observed before/after change",
         })
         score -= 5
     elif mcp_servers > 0:
@@ -5233,7 +5201,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
     # Session-level detectors (run on recent sessions, aggregate findings)
     try:
         from detectors.registry import run_all_detectors, triage
-        recent_files = _measure_facade._find_all_jsonl_files(days=7)[:10]  # cap at 10 sessions
+        recent_files = _measure_facade._report_work.settled(_measure_facade._find_all_jsonl_files(days=7))[:10]  # cap at 10 sessions
         all_findings = []
 
         # Inject CLAUDE.md content once for cache_instability detector
@@ -5266,7 +5234,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
                 except Exception:
                     parsed["turns"] = []
                 total_messages_scanned += parsed.get("message_count", 0)
-                session_findings = run_all_detectors(parsed)
+                session_findings = _measure_facade._report_work.detectors(jf, parsed, run_all_detectors)
                 all_findings.extend(session_findings)
 
         best_by_name = {}
@@ -5568,12 +5536,12 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
 
     # Build result
     overhead_pct = (totals["estimated_total"] / context_window * 100) if context_window else 0
-    # Room ends where auto-compact fires: the window minus the ~33K buffer by
-    # default, or the user's own compact window when they set a smaller one.
+    # Room ends where auto-compact fires: the window minus the ~33K buffer, or
+    # the compact window (the user's own, or the default) when that is smaller.
     compact_ceiling = context_window - 33000
     try:
         _cw = _measure_facade._resolve_compact_window(None)
-        if _cw.get("user_override") and 0 < _cw["tokens"] < compact_ceiling:
+        if 0 < _cw["tokens"] < compact_ceiling:
             compact_ceiling = _cw["tokens"]
     except Exception:
         pass
@@ -5672,7 +5640,8 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         total_subagent_cost += sub_total
         all_subagent_costs.extend(sub_costs)
 
-        prompts = _measure_facade._extract_costly_prompts(str(jf), tier=tier, top_n=3)
+        prompts = _measure_facade._report_work.cached("costly-prompts", jf, lambda: _measure_facade._extract_costly_prompts(
+            str(jf), tier=tier, top_n=3), priced=True)
         all_costly_prompts.extend(prompts)
 
     all_subagent_costs.sort(key=lambda x: ((_measure_facade := _compat.facade()), x["cost_usd"])[1], reverse=True)

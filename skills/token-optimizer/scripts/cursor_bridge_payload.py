@@ -9,12 +9,22 @@ bridge.decode_payload and friends keep working.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
 _MAX_STDIN_BYTES = 4 * 1024 * 1024  # refuse absurd payloads (amplification)
-_SESSION_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
+_SAFE_SID_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+class _SessionIdFilter:
+    @staticmethod
+    def sub(repl: str, text: str) -> str:
+        if repl == "":
+            return "".join(c for c in text if c in _SAFE_SID_CHARS)
+        return "".join(c if c in _SAFE_SID_CHARS else repl for c in text)
+
+
+_SESSION_ID_RE = _SessionIdFilter()
 
 
 def _sanitize_session_id(sid):
@@ -26,7 +36,7 @@ def _sanitize_session_id(sid):
     """
     if not sid:
         return "unknown"
-    cleaned = _SESSION_ID_RE.sub("", sid)[:64]
+    cleaned = "".join(c for c in sid if c in _SAFE_SID_CHARS)[:64]
     return cleaned if len(cleaned) >= 6 else "unknown"
 
 

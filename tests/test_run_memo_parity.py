@@ -19,7 +19,13 @@ from pathlib import Path
 
 import pytest
 
+from _archive_fixtures import confirm_archive
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from _measure.usage_coverage import read_collect_coverage  # noqa: E402
+
 NOW = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
 INSTALL = NOW - timedelta(days=60)
 UUID = "{:08d}-1111-4222-8333-444444444444".format
@@ -43,7 +49,7 @@ class Frozen(Real, metaclass=Meta):
     def utcnow(cls): return Real.fromtimestamp(now, dt.timezone.utc).replace(tzinfo=None)
     @classmethod
     def today(cls): return Real.fromtimestamp(now)
-Frozen.__name__ = "datetime"
+Frozen.__name__ = Frozen.__qualname__ = Frozen.__module__ = "datetime"  # the page build pickles dates by that name
 dt.datetime = Frozen
 sys.path.insert(0, scripts)
 sys.argv = [scripts + "/measure.py"] + sys.argv[5:]
@@ -116,7 +122,7 @@ def _env(home, runtime):
             "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC"}
 
 
-def _run(home, runtime, mode, *command):
+def _run(home, runtime, mode, *command, errors=None):
     report = home.parent / "report.json"
     done = subprocess.run(
         [sys.executable, "-c", CHILD, str(SCRIPTS), mode, str(NOW.timestamp()), str(report), *command],
@@ -124,7 +130,28 @@ def _run(home, runtime, mode, *command):
     assert report.is_file(), done.stderr.decode("utf-8", "replace")[-2000:]
     result = json.loads(report.read_text())
     report.unlink()
+    if errors is not None:
+        errors.append(done.stderr.decode("utf-8", "replace")[-500:])
     return done.stdout, result
+
+
+def _collect_all(home, projects, runs=5):
+    """A collect can stop early on a slow machine, for one after 15 s of reading, and the next goes on from there.
+
+    Every session has to arrive within a few runs. If not, the message says how each run ended."""
+    written = {str(path) for path in projects.glob("*.jsonl")}
+    ended = []
+    for _ in range(runs):
+        errors = []
+        _, result = _run(home, "claude", "off", "collect", "--days", "120", "--quiet", errors=errors)
+        conn = sqlite3.connect(home / "snap" / "trends.db")
+        missing = written - {row[0] for row in conn.execute("SELECT jsonl_path FROM session_log")}
+        coverage = read_collect_coverage(conn)
+        conn.close()
+        if not missing:
+            return
+        ended.append(f"{len(missing)} missing, exit {result['code']}, {coverage['reason']}, stderr {errors[0]!r}")
+    raise AssertionError(f"not all of {len(written)} sessions are collected after {runs} runs: " + "; ".join(ended))
 
 
 def _seed(home):
@@ -154,14 +181,16 @@ def _seed(home):
     parent, start, model = sessions[-2]
     agent = projects / parent / "subagents" / "agent-a1b2c3d4.jsonl"
     _transcript(agent, start + timedelta(minutes=2), 90_000, model, turns=5, sidechain=True, archived=True)
-    _run(home, "claude", "off", "collect", "--days", "120", "--quiet")
+    _collect_all(home, projects)
     conn = sqlite3.connect(home / "snap" / "trends.db")
     with conn:
         for i, (sid, start, model) in enumerate(sessions[4:]):
             stamp = _iso(start + timedelta(minutes=3))
-            conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
-                         " session_uuid, detail, model) VALUES (?,'tool_archive',?,?,?,?,?,?)",
-                         (stamp, 900_000 + i, 4.5, sid, sid, "replaced mcp__github__search (9,000 chars -> 400 chars)", model))
+            event = conn.execute(
+                "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
+                " session_uuid, detail, model) VALUES (?,'tool_archive',?,?,?,?,?,?)",
+                (stamp, 900_000 + i, 4.5, sid, sid, "replaced mcp__github__search (9,000 chars -> 400 chars)", model))
+            confirm_archive(conn, event.lastrowid, sid)
             conn.execute("INSERT INTO compression_events (timestamp, session_id, feature, command_pattern, original_tokens,"
                          " compressed_tokens, verified, tier, model) VALUES (?,?,'bash_compress_git','git log',?,100,1,'measured',?)",
                          (stamp, sid, 4_000 + i, model))
@@ -197,10 +226,12 @@ def _seed(home):
     _transcript(projects / f"{late}.jsonl", opened, 900_000, CLAUDE_NEW)
     conn = sqlite3.connect(home / "snap" / "trends.db")
     with conn:
-        conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
-                     " session_uuid, detail, model) VALUES (?,'tool_archive',880000,4.4,?,?,?,?)",
-                     (_iso(opened + timedelta(minutes=3)), late, late,
-                      "replaced mcp__github__search (9,000 chars -> 400 chars)", CLAUDE_NEW))
+        event = conn.execute(
+            "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
+            " session_uuid, detail, model) VALUES (?,'tool_archive',880000,4.4,?,?,?,?)",
+            (_iso(opened + timedelta(minutes=3)), late, late,
+             "replaced mcp__github__search (9,000 chars -> 400 chars)", CLAUDE_NEW))
+        confirm_archive(conn, event.lastrowid, late)
         days = [r[0] for r in conn.execute("SELECT day FROM counted_day_close ORDER BY day LIMIT 2")]
         for day in days:
             conn.execute("UPDATE counted_day_close SET usd = usd + 50 WHERE day = ?", (day,))
@@ -217,9 +248,9 @@ def _seed(home):
 # What each command must have kept for "identical" to say anything about it. The
 # requests and lean_score memos are the large ones.
 USED = {
-    "savings": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score"},
-    "pilot-report": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk"},
-    "dashboard": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk",
+    "savings": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score"},
+    "pilot-report": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk"},
+    "dashboard": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk",
                   "results", "projects"},
 }
 COMMANDS = {

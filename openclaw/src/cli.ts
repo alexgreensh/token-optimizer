@@ -54,7 +54,7 @@ Usage:
   token-optimizer drift        [--snapshot]            Config drift detection
   token-optimizer validate     [--days N] [--strategy auto|halves] [--json]  Before/after impact comparison
   token-optimizer detect                               Check if OpenClaw is installed
-  token-optimizer doctor       [--json]               Check checkpoint health and plugin status
+  token-optimizer doctor       [--json] [--strict]    Require recent checkpoint activity in strict mode
   token-optimizer checkpoint-stats [--days N] [--json]  Summarize local checkpoint telemetry
   token-optimizer v5 status    [--json]               Show v5 Active Compression status
   token-optimizer v5 info FEAT                         Describe a v5 feature
@@ -238,6 +238,9 @@ function cmdDetect(json: boolean): void {
 
 function cmdDoctor(json: boolean): void {
   const report = runDoctor();
+  const complete = report.ok === true && Number(report.recentCheckpointEvents) > 0;
+  report.status = report.ok !== true ? "failed" : complete ? "healthy" : "incomplete";
+  if (!complete && process.argv.includes("--strict")) process.exitCode = 1;
   if (json) {
     console.log(JSON.stringify(report, null, 2));
     return;
@@ -245,7 +248,7 @@ function cmdDoctor(json: boolean): void {
 
   console.log(`\nCheckpoint Doctor`);
   console.log("=".repeat(50));
-  console.log(`Status: ${(report as { ok?: boolean }).ok ? "healthy" : "needs attention"}`);
+  console.log(`Status: ${report.status}`);
   console.log(`Checkpoint root: ${(report as { checkpointRoot?: string }).checkpointRoot ?? "unknown"}`);
   console.log(`Sessions: ${(report as { sessionCount?: number }).sessionCount ?? 0}`);
   console.log(`Checkpoint files: ${(report as { checkpointCount?: number }).checkpointCount ?? 0}`);

@@ -23,6 +23,7 @@ def fresh(m, monkeypatch):
     monkeypatch.setattr(facade, '_remote_lean_profile', lambda: False)
     facade.CONFIG_PATH.unlink(missing_ok=True)
     sys.modules['_measure.config_cache'].clear()
+    facade._write_config_flag('keepwarm_headless', True)
     assert facade.keepwarm_consent() == 'unasked'
     for name in budget.DOLLAR_ENV:
         monkeypatch.delenv(name, raising=False)
@@ -242,11 +243,15 @@ def test_the_default_is_off_in_a_cloud_session(fresh, monkeypatch):
 # 4: an existing answer is unchanged.
 
 @pytest.mark.parametrize('seen', [False, True])
-def test_an_existing_yes_needs_no_notice_and_keeps_its_scope(fresh, seen):
+def test_an_existing_yes_of_either_kind_needs_no_notice(fresh, seen):
     if seen:
         told(fresh.f)
+    # The older yes covered only the resumed-copy ping, which is off now. It covers the open session.
     fresh.f._keepwarm_set_consent('enabled')
-    assert paths(fresh.f) == (False, True)
+    assert paths(fresh.f) == (True, True)
+    fresh.f._write_config_flag('keepwarm_headless', None)
+    assert paths(fresh.f) == (True, False)
+    fresh.f._write_config_flag('keepwarm_headless', True)
     fresh.f._write_config_flag('v5_keepwarm', None)
     fresh.f._write_config_flag('keepwarm_auto', True)
     assert paths(fresh.f) == (True, True)
@@ -779,7 +784,7 @@ def test_the_forecast_obeys_the_daily_limit(fresh, monkeypatch):
 def test_status_says_the_state_and_the_money(fresh, capsys):
     assert auto.main(fresh.f, ['status']) == 0
     before = capsys.readouterr().out
-    assert 'Nothing pings before that' in before and 'Daily limit $3.00, $0.00 of pings' in before
+    assert 'Nothing pings before that' in before and 'Daily limit $3.00, 0% used in the last 24 hours' in before
     told(fresh.f)
     auto.main(fresh.f, ['status'])
     after = capsys.readouterr().out

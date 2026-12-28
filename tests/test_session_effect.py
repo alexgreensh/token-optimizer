@@ -3,6 +3,7 @@
 Synthetic fixtures only: a tiny trends.db plus hand-written transcripts.
 """
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -125,18 +126,21 @@ def test_coverage_is_keyed_on_evidence_not_directory(tmp_path):
 
 def test_overhead_rereads_until_compaction_and_restores_not_netted(tmp_path):
     big = '[Token Optimizer] ' + 'x' * 400
+    checkpoint = '[Token Optimizer] Post-compact recovery (auto checkpoint): ' + 'y' * 400
+    lean = '[Token Optimizer] Cold-resume lean ' + 'z' * 400
     path = _write(tmp_path / 't.jsonl', [
         _inject(big), _assistant('a'), _assistant('a'), _assistant('b'), _assistant('c'),
         _line({'type': 'system', 'subtype': 'compact_boundary'}), _assistant('d'),
-        _inject('[Token Optimizer] Post-compact recovery (auto checkpoint): ' + 'y' * 400),
+        _inject(checkpoint), _inject(lean),
         _assistant('e'),
         _inject('[Token Optimizer] WARNING: 202+ tool calls', kind='hook_system_message'),
         _assistant('f')])
     scan = se.scan_transcript(str(path))
     t = se._tokens(big)
-    assert scan['injections'] == 1 and scan['markers'] == 3
-    assert scan['days']['2026-10-05'] == [t, 2 * t, 0, 0]  # a is the first read; b, c re-read; d after compaction
-    assert scan['restore_tokens'] > 0
+    assert scan['injections'] == 2 and scan['markers'] == 4
+    restore = se._tokens(checkpoint)
+    assert scan['days']['2026-10-05'] == [t + restore, 2 * t + restore, 0, 0]
+    assert scan['restore_tokens'] == se._tokens(lean) > 0
 
 
 def test_fleet_shares_and_net_of_overhead(tmp_path):
@@ -172,6 +176,117 @@ def test_scan_cache_and_budget(tmp_path):
     r = se.compute(db, START, END, scan_budget_s=-1)  # budget spent: cached a, unscanned b
     assert r['coverage']['classes']['ran_unlogged']['sessions'] == 1
     assert r['coverage']['unknown_sessions'] == 1
+
+
+def test_unscanned_sessions_are_pending_whatever_their_class(tmp_path):
+    db = _db(tmp_path)
+    lines = [_inject('[Token Optimizer] ' + 'x' * 400), _assistant('a'), _assistant('b')]
+    for su in ('saved', 'plain'):
+        _session(db, su, _write(tmp_path / (su + '.jsonl'), lines), 9000, 9000)
+    _counted(db, 'saved', 400, 600, usd=1.0)
+    _session(db, 'gone', tmp_path / 'gone.jsonl', 0, 100)
+    first = se.compute(db, START, END, scan_budget_s=-1)
+    assert first['overhead']['usd'] == 0 and first['coverage']['classes']['ledger']['sessions'] == 1
+    assert first['overhead']['pending_sessions'] == 2  # a deleted transcript never holds the count open
+    done = se.compute(db, START, END, scan_budget_s=None)
+    assert done['overhead']['usd'] > 0 and done['overhead']['pending_sessions'] == 0
+    again = se.compute(db, START, END, scan_budget_s=20)
+    assert again['overhead'] == done['overhead']
+
+
+def test_a_session_that_keeps_growing_does_not_hold_the_count_open(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    lines = [_inject('[Token Optimizer] ' + 'x' * 400), _assistant('a'), _assistant('b')]
+    live = _write(tmp_path / 'live.jsonl', lines)
+    _session(db, 'live', live, 9000, 9000)
+    _counted(db, 'live', 400, 600, usd=1.0)
+    real = se.scan_transcript
+
+    def grows(path):
+        scan = real(path)
+        with open(path, 'a') as handle:
+            handle.write(_assistant('during') + '\n')
+        return scan
+    monkeypatch.setattr(se, 'scan_transcript', grows)
+    assert se.compute(db, START, END, scan_budget_s=20)['overhead']['pending_sessions'] == 0
+    monkeypatch.setattr(se, 'scan_transcript', real)
+    counted = se.compute(db, START, END, scan_budget_s=20)['overhead']
+    with live.open('a') as handle:
+        handle.write(_assistant('later') + '\n')
+    # No time left for it: the last count stays, not zero.
+    busy = se.compute(db, START, END, scan_budget_s=-1)['overhead']
+    assert busy['usd'] == counted['usd'] > 0 and busy['pending_sessions'] == 0
+
+
+def test_new_transcripts_are_scanned_before_changed_ones(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    old = _write(tmp_path / 'old.jsonl', [_inject('[Token Optimizer] hi'), _assistant('a')])
+    _session(db, 'old', old, 0, 100)
+    se.compute(db, START, END, scan_budget_s=None)
+    with old.open('a') as handle:
+        handle.write(_assistant('b') + '\n')
+    new = _write(tmp_path / 'new.jsonl', [_inject('[Token Optimizer] hi'), _assistant('a')])
+    _session(db, 'new', new, 0, 100)
+    order, real = [], se.scan_transcript
+    monkeypatch.setattr(se, 'scan_transcript', lambda path: (order.append(path), real(path))[1])
+    se.compute(db, START, END, scan_budget_s=None)
+    assert order == [str(new), str(old)]
+
+
+@pytest.mark.parametrize('indexed,left', [(0, 1), (99_999_000, 0)])
+def test_only_a_whole_pass_still_to_come_keeps_a_huge_transcript_pending(tmp_path, monkeypatch, indexed, left):
+    db = _db(tmp_path)
+    path = _write(tmp_path / 'huge.jsonl', [_inject('[Token Optimizer] hi'), _assistant('a')])
+    _session(db, 'huge', path, 0, 100)
+    real = se.os.stat
+    # needs_resume stays true for good after one skipped record.
+    monkeypatch.setattr(se.transcript_stream, 'needs_resume', lambda p: True)
+    monkeypatch.setattr(se.transcript_stream, 'status', lambda p: {'indexed_bytes': indexed})
+
+    class Big:
+        st_size, st_mtime, st_mtime_ns, st_ino = 100_000_000, 1.0, 1, 1
+    monkeypatch.setattr(se.os, 'stat', lambda p, *a, **k: Big if str(p) == str(path) else real(p, *a, **k))
+    assert se.compute(db, START, END, scan_budget_s=None)['overhead']['pending_sessions'] == left
+
+
+def test_reading_in_slices_counts_the_same_as_one_pass(tmp_path, monkeypatch):
+    """Cut a transcript everywhere it can hurt; every cut ends at the single-pass count."""
+    from _measure import transcript_stream as stream
+    monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
+    lines = [_inject('[Token Optimizer] ' + 'x' * 400), _assistant('a'), _assistant('b'), _assistant('b'),
+             _inject('[Token Optimizer] ' + 'y' * 800, day='2026-10-06'), _assistant('c', '2026-10-06'),
+             _line({'type': 'assistant', 'requestId': 'd', 'timestamp': '2026-10-06T10:00:00Z', 'message': {
+                 'id': 'md', 'content': [{'type': 'tool_use', 'id': 't1', 'name': 'Bash', 'input': {
+                     'command': 'python3 measure.py expand abc123'}}]}}), _assistant('e', '2026-10-06'), _assistant('e2', '2026-10-06'),
+             _line({'type': 'system', 'subtype': 'compact_boundary', 'timestamp': '2026-10-07T10:00:00Z'}),
+             _assistant('f', '2026-10-07'), _inject('[Token Optimizer] ' + 'z' * 200, day='2026-10-07'),
+             _assistant('g', '2026-10-07'), _assistant('h', '2026-10-07')]
+    whole = ('\n'.join(lines) + '\n').encode()
+    single = se.scan_transcript(_write(tmp_path / 'single.jsonl', lines))
+    assert sum(d[0] for d in single['days'].values()) > 0 and sum(d[1] for d in single['days'].values()) > 0
+    assert sum(d[3] for d in single['days'].values()) > 0
+
+    monkeypatch.setattr(stream, 'LARGE_BYTES', 0)
+    # One line per pass: a boundary between any two records.
+    monkeypatch.setattr(stream, 'PASS_BYTES', 1)
+    path = _write(tmp_path / 'sliced.jsonl', lines)
+    passes = 0
+    while passes == 0 or stream.needs_resume(path):
+        scan, passes = se.scan_transcript(path), passes + 1
+        assert passes <= len(lines)
+    assert passes == len(lines) and scan == single
+    assert se.scan_transcript(path) == single
+    # The file ends at the cut and grows later: line ends, one byte off them, and the middle of each line.
+    monkeypatch.setattr(stream, 'PASS_BYTES', 64 * 1024 * 1024)
+    ends = [i + 1 for i, byte in enumerate(whole) if byte == 10]
+    cuts = sorted({c + d for c in ends[:-1] for d in (-1, 0, 1)} | {(a + b) // 2 for a, b in zip([0] + ends, ends)})
+    for cut in cuts:
+        path = tmp_path / ('cut%d.jsonl' % cut)
+        path.write_bytes(whole[:cut])
+        se.scan_transcript(path)
+        with path.open('ab') as handle:
+            handle.write(whole[cut:])
+        assert se.scan_transcript(path) == single, cut
 
 
 def test_missing_tables_unavailable(tmp_path):
@@ -286,3 +401,50 @@ def test_expand_overhead_is_separately_priced_in_session_summary(tmp_path):
     assert overhead['expand_tokens'] == se._tokens(command)
     assert overhead['expand_reread_tokens'] == se._tokens(command)
     assert 0 < overhead['expand_usd'] <= overhead['usd']
+
+
+def _plain(text, event, kind='hook_success'):
+    return _line({'type': 'attachment', 'timestamp': '2026-10-05T10:00:00Z',
+                  'attachment': {'type': kind, 'hookEvent': event, 'content': text, 'stdout': text}})
+
+
+@pytest.mark.parametrize('event,charged', [('SessionStart', True), ('UserPromptSubmit', True), ('Stop', False), ('PostToolUse', False)])
+def test_a_note_printed_as_plain_text_costs_where_the_model_reads_it(tmp_path, event, charged):
+    note = '[Token Optimizer] ' + 'n' * 400
+    scan = se.scan_transcript(str(_write(tmp_path / 't.jsonl', [_plain(note, event), _assistant('a'), _assistant('b')])))
+    t = se._tokens(note) if charged else 0
+    assert scan['days'].get('2026-10-05', [0, 0, 0, 0]) == [t, t, 0, 0]
+    assert scan['injections'] == scan['markers'] == int(charged)
+
+
+def test_a_hook_answer_in_json_is_charged_once(tmp_path):
+    note = '[Token Optimizer] ' + 'n' * 400
+    answer = _line({'type': 'attachment', 'timestamp': '2026-10-05T10:00:00Z', 'attachment': {
+        'type': 'hook_success', 'hookEvent': 'UserPromptSubmit', 'content': '',
+        'stdout': json.dumps({'hookSpecificOutput': {'additionalContext': note}})}})
+    scan = se.scan_transcript(str(_write(tmp_path / 't.jsonl', [answer, _inject(note), _assistant('a')])))
+    assert scan['injections'] == 1 and scan['days']['2026-10-05'][0] == se._tokens(note)
+
+
+def test_plain_text_of_somebody_else_that_quotes_our_mark_is_not_ours(tmp_path):
+    scan = se.scan_transcript(str(_write(tmp_path / 't.jsonl', [_plain('see [Token Optimizer] ' + 'n' * 400, 'SessionStart'), _assistant('a')])))
+    assert scan['injections'] == 0
+
+
+def test_a_transcript_scanned_before_plain_notes_counted_is_read_again(tmp_path):
+    note = '[Token Optimizer] ' + 'n' * 400
+    path = str(_write(tmp_path / 't.jsonl', [_plain(note, 'SessionStart'), _assistant('a')]))
+    db = _db(tmp_path)
+    se._ensure_cache(db)
+    st = os.stat(path)
+    db.execute('INSERT INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)', (path, st.st_size, st.st_mtime, 6, 0, 0, 0, '[{}, {}]', 'x'))
+    assert se._evidence(db, [path], None)[path]['injections'] == 1
+
+
+def test_a_scan_of_the_last_format_stands_in_for_a_deleted_transcript(tmp_path):
+    db = _db(tmp_path)
+    se._ensure_cache(db)
+    gone = str(tmp_path / 'gone.jsonl')
+    days = {'2026-10-05': [7, 7, 0, 0]}
+    db.execute('INSERT INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)', (gone, 1, 1.0, 6, 1, 1, 0, json.dumps([days, {}]), 'x'))
+    assert se._evidence(db, [gone], None)[gone]['days'] == days

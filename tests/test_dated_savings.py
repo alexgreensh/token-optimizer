@@ -164,8 +164,8 @@ def test_event_reprice(m, same, by_day):
 def compression(m, rows):
     conn = m._init_trends_db()
     for ts, uid, model in rows:
-        conn.execute("INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model)"
-                     " VALUES (?,?,?,?,?,?,?,?)", (ts, uid, uid, "bash_compress_git", 1_000_000, 0, "measured", model))
+        conn.execute("INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model,verified)"
+                     " VALUES (?,?,?,?,?,?,?,?,1)", (ts, uid, uid, "bash_compress_git", 1_000_000, 0, "measured", model))
     conn.commit()
     return conn
 
@@ -202,16 +202,6 @@ def test_rate_helpers(m, same):
     same(lambda: m._compression_row_rate(ARGON, 0, tier(m)), 2)
 
 
-def test_output_waste_has_no_day(m, same, monkeypatch):
-    monkeypatch.setattr(m, "_sum_tool_calls", lambda days=None: {"Write": 100, "Edit": 1})
-    monkeypatch.setattr(m, "_resolve_session_model", lambda *a: ARGON)
-    out = m._estimate_output_waste(days=30)
-    same(lambda: m._estimate_output_waste(days=30)["cost_saved_usd"], round(out["tokens_saved"] * 10 / 1e6, 4))
-    assert "cheaper" in out["price_basis"]
-    monkeypatch.setattr(m, "_resolve_session_model", lambda *a: OPUS)
-    assert "price_basis" not in m._estimate_output_waste(days=30)
-
-
 def test_structural_value(m, same):
     from _measure import structural_value as sv
     card = lambda: sv.card_resolver(m)  # noqa: E731
@@ -224,8 +214,8 @@ def test_structural_value(m, same):
 @pytest.mark.parametrize("projected,want", [(False, 0.3), (True, 0.4)])
 def test_structural_trims_use_the_request_day_and_projections_the_current_card(m, monkeypatch, projected, want):
     from _measure import structural_value as sv
-    rows = [("o", day, ARGON, 1, 1, 0, 0, 0, 0) for day in ("2026-11-30", "2026-12-01")]
-    monkeypatch.setattr(sv, "load_requests", lambda *a: rows)
+    groups = [("o", day, ARGON, 1, 1, 1) for day in ("2026-11-30", "2026-12-01")]
+    monkeypatch.setattr(sv, "load_groups", lambda *a: groups)
     monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-12-01")
     trim = {"id": "t", "scope": "global", "tokens": 1_000_000, "ts_epoch": 0.0, "closed_at": None}
     out = sv.value_trims(None, [trim], "2026-11-30", "2026-12-01", sv.card_resolver(m), "/h", projected=projected,
@@ -368,15 +358,15 @@ def test_a_logged_event_is_priced_at_the_card_of_the_day_it_is_logged(m, monkeyp
 
 
 def test_auto_compact_booking(m, same):
-    from _measure import autocompact_advice as aa
-    event = {"before": 400_000, "after": 100_000, "window": 400_000, "previous_window": 800_000, "stamp": NOV_DT}
-    prior = {"model": ARGON, "stamp": NOV_DT, "cache_creation_1h": 1}
-    later = [{"model": ARGON, "stamp": NOV_DT, "cache_read": 300_000, "context": 1000, "cache_creation_1h": 0}]
-    out = lambda: aa.estimate_compaction(m, event, prior, later, 1)  # noqa: E731
-    # read 300K at 0.1 = 0.03; request 400K at 0.1 = 0.04; output 100K at 10 = 1.0; rebuild write rate is the card's.
+    from _measure import earlier_compaction as ec
+    event = {"before": 400_000, "after": 100_000, "old_fires_at": 767_000, "stamp": NOV_DT, "boundary_id": "b", "summary_chars": 30_000}
+    turns = [{"model": ARGON, "stamp": NOV_DT + timedelta(seconds=n), "cache_read": c, "context": c, "cache_creation_1h": 0}
+             for n, c in ((-1, 400_000), (1, 100_000), (2, 100_000))]
+    out = lambda: ec.replay(m, turns, [event])["b"]  # noqa: E731
     write = m._counted_exact_card(ARGON, tier(m), None, NOV)["cache_write"] if "cache_write" in m._counted_exact_card(
         ARGON, tier(m), None, NOV) else 2 * 1.25
-    same(lambda: out()["cost_saved_usd"], 0.03 - 0.04 - 1.0 - 100_000 * write / 1e6)
+    # one later request reads 240K less; charged: 400K read, a 20K summary, 60K back in, 4 x 160K extra requests.
+    same(lambda: out()["cost_saved_usd"], (240_000 * 0.1 - 400_000 * 0.1 - 20_000 * 10 - 60_000 * write - 640_000 * 0.1) / 1e6)
 
 
 def test_subagent_cache_payoff(m, same, monkeypatch):
@@ -415,8 +405,9 @@ def test_every_exact_card_lookup_names_its_day():
 
 EXPECTED_DAYS = {
     "cold_guard.py": {"when"}, "continuity.py": {"dated_cards.today(_measure_facade)"},  # logged as it happens
-    "lean_resume_carry.py": {"when", "ev", "dt"}, "mod_compaction_booking.py": {"turn[0]"}, "mod_fresh_booking.py": {"cutoff"},
-    "output_reread.py": {"turn[0]"}, "savings.py": {"turns[i][0]", "day"}, "structural_value.py": {"day"}, "transcript_backfill.py": {"day"},
+    "lean_resume_carry.py": {"when", "ev", "dt"}, "lever_savings.py": {"as_of"},
+    "mod_compaction_booking.py": {"turn[0]"}, "mod_fresh_booking.py": {"cutoff"},
+    "output_reread.py": {"turn[0]"}, "postcompact_reread_savings.py": {"as_of"}, "postcompact_savings.py": {"as_of"}, "savings.py": {"turns[i][0]", "day"}, "session_effect.py": {"day"}, "structural_value.py": {"day"}, "transcript_backfill.py": {"day"},
 }
 
 
@@ -434,6 +425,16 @@ def test_which_day_each_exact_card_lookup_passes():
     assert "as_of=dated_cards.pricing_day(facade, model, timestamp))" in src
     src = (SCRIPTS / "lean_resume_carry.py").read_text(encoding="utf-8")
     assert "_card_for(m, model, ctx, tier_data, fallback_key, dt)" in src
+    # Every _card_for() call in lever_savings.py must pass an explicit non-None as_of date.
+    ls_tree = ast.parse((SCRIPTS / "_measure" / "lever_savings.py").read_text(encoding="utf-8"))
+    ls_calls = [
+        n for n in ast.walk(ls_tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_card_for"
+    ]
+    assert ls_calls, "expected _card_for calls in lever_savings.py"
+    for call in ls_calls:
+        kw = [k.value for k in call.keywords if k.arg == "as_of"]
+        assert kw and ast.unparse(kw[0]) != "None", f"lever_savings.py:{call.lineno} missing dated as_of"
 
 
 def test_no_claude_or_gpt_figure_depends_on_a_day(m, monkeypatch):

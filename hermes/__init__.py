@@ -280,7 +280,7 @@ def _add_pending(session_id: str, note: str) -> None:
 
 
 def _take_pending(session_id: str) -> list[str]:
-    """Pop every note waiting for this session, resolving a due restore first."""
+    """Scope recovery to the receiver even if its checkpoint predates rotation."""
     if not session_id:
         return []
     with _LOCK:
@@ -291,7 +291,8 @@ def _take_pending(session_id: str) -> list[str]:
             try:
                 text = bridge.run_measure_context(
                     ["compact-restore", "--compact"],
-                    {"session_id": restore_sid, "hook_event_name": "SessionStart", "source": "compact"},
+                    {"session_id": session_id, "restore_session_id": restore_sid,
+                     "hook_event_name": "SessionStart", "source": "compact"},
                     timeout=_CONTEXT_TIMEOUT_S,
                 )
             except Exception:
@@ -955,19 +956,15 @@ def on_pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
 
     - read_file: the Claude Code read cache. An unchanged re-read is answered
       with a structure map, a re-read after an edit with only the diff.
-    - mcp__*: an exact repeat of an archived MCP call is redirected to the
-      saved copy.
-    - delegate_task: checkpoint once before the first subagent fan-out.
+    - Only explicitly immutable MCP tools can redirect after two identical results.
 
-    Returns {"action": "block", "message": ...} to answer from cache, else
-    None. Fails OPEN: any problem returns None and the tool runs normally.
+    Returns a block message for cache hits. On error the tool runs normally.
     """
     try:
         tool_name = str(kwargs.get("tool_name") or "")
         session_id = str(kwargs.get("session_id") or "")
         task_id = str(kwargs.get("task_id") or "")
         call_id = str(kwargs.get("tool_call_id") or "")
-        args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
         if not session_id:
             return None
         _note_session(session_id)
@@ -975,6 +972,9 @@ def on_pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
             _bounded_set(_TASK_SESSION, task_id, session_id)
         if tool_name == "delegate_task":
             _maybe_checkpoint(session_id, "milestone-pre-fanout", once=True)
+            return None
+        args = kwargs.get("args")
+        if not isinstance(args, dict):
             return None
         if tool_name == "read_file":
             if not _enabled("READ_CACHE"):
@@ -1066,12 +1066,8 @@ def on_transform_terminal_output(**kwargs: Any) -> str | None:
 def on_transform_tool_result(**kwargs: Any) -> str | None:
     """Archive / trim large tool results and attach pending notes.
 
-    Same engines as Claude Code's PostToolUse runner for every non-terminal
-    tool: large MCP results become a preview plus an expand pointer (the full
-    result is archived), reads/searches/agent results are archived for
-    recovery, activity and decisions are tracked, and the read cache is
-    refreshed after write_file / patch. Notes waiting for the session (a read
-    that came with extra context, a post-compaction restore) ride along.
+    Use the shared PostToolUse engines for non-terminal tools and attach
+    pending notes even when the result passes through unchanged.
     """
     try:
         tool_name = str(kwargs.get("tool_name") or "")
@@ -1088,9 +1084,8 @@ def on_transform_tool_result(**kwargs: Any) -> str | None:
         status = str(kwargs.get("status") or "").lower()
         if session_id and status not in _FAILED_STATUSES and _enabled("TOOL_RESULTS"):
             bridge = _import_bridge()
-            args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
             payloads = bridge.to_claude_payload(
-                tool_name, args, session_id=session_id, tool_call_id=call_id, result=result,
+                tool_name, kwargs.get("args"), session_id=session_id, tool_call_id=call_id, result=result,
             ) if bridge is not None else []
             for payload in payloads:
                 cc_name = payload.get("tool_name") or ""
@@ -1164,11 +1159,9 @@ def on_pre_auxiliary_call(**kwargs: Any) -> None:
 def on_post_compaction(**kwargs: Any) -> None:
     """After Hermes compacts: forget pre-compaction reads, queue a restore.
 
-    The model no longer holds the files it read before the compaction, so the
-    read cache must not answer the next read with "unchanged". The checkpoint
-    restore (decisions, files, todos, next step) is delivered with the next
-    tool result or user turn. When compaction rotated the session id, the
-    restore reads the old session's checkpoints.
+    The model lost its reads. The next read must return the full file. The
+    restore arrives with the next tool result or user turn. On rotation
+    the old session owns the checkpoints and the new one owns the project.
     """
     try:
         session_id = str(kwargs.get("session_id") or "")

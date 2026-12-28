@@ -36,7 +36,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -100,7 +99,7 @@ except ImportError:  # pragma: no cover - broken install
 _MAX_STDIN_BYTES = 4 * 1024 * 1024  # refuse absurd payloads (amplification)
 # Snapshot at import: the installed payload is static for the process lifetime,
 # so the per-hook-call exists() stat would be pure waste on the hot path.
-_COMPRESS_PATH = _SCRIPT_DIR / "bash_compress.py"
+_COMPRESS_PATH = _SCRIPT_DIR / "adapter_bash_compress.py"
 _COMPRESS_AVAILABLE = _COMPRESS_PATH.exists()
 _NUDGE_EVENTS_BYTES = (400_000, 900_000)  # events.jsonl size thresholds (proxy for context growth)
 _INFLIGHT_STALE_SECS = 7 * 24 * 3600
@@ -466,23 +465,17 @@ def handle_pre_tool_use(payload):
     command = fields["tool_args"].get("command", "")
     if not isinstance(command, str) or not command:
         return
-    if _bash_hook._has_dangerous_chars(command):
+    if len(command) > 16000 or _bash_hook._has_dangerous_chars(command):
         return
     if not _bash_hook._is_whitelisted(command):
         return
 
     if not _COMPRESS_AVAILABLE:
         return
-    compress_path = _COMPRESS_PATH
-    try:
-        original_tokens = shlex.split(command)
-    except ValueError:
+    from adapter_bash_compress import build_command
+    rewritten = build_command("copilot", command, fields["session_id"])
+    if not rewritten:
         return
-    rewritten = (
-        shlex.quote(sys.executable)
-        + " " + shlex.quote(str(compress_path))
-        + " " + " ".join(shlex.quote(t) for t in original_tokens)
-    )
 
     # Emit only the fields we validated/produced. Echoing the whole tool_args
     # dict would forward un-checked model-generated fields (e.g. a future

@@ -262,7 +262,7 @@ _TWO_SESSION_FIXTURE = f"""
 import json, os, pathlib, tempfile
 base = pathlib.Path(tempfile.mkdtemp())
 claude = base / ".claude"
-proj = claude / "projects" / "proj"
+proj = claude / "projects" / measure._encode_project_dir_name(base)
 proj.mkdir(parents=True)
 live = proj / ({LIVE_SID!r} + ".jsonl")
 other = proj / ({OTHER_SID!r} + ".jsonl")
@@ -289,12 +289,20 @@ def test_compact_capture_resolves_by_identity_first():
     newest transcript on disk."""
     r = _run(f"""
 {_TWO_SESSION_FIXTURE}
+foreign = proj.parent / "other-project" / live.name
+foreign.parent.mkdir()
+foreign.write_bytes(other.read_bytes())
+unrelated = base / "unrelated"
+unrelated.mkdir()
+wrong = measure.compact_capture(session_id={LIVE_SID!r}, trigger="stop", cwd=str(unrelated))
+print("UNRELATED:" + str(wrong))
 p = measure.compact_capture(session_id={LIVE_SID!r}, trigger="stop", cwd=str(base))
 print("RESULT:1")
 print("CKPT:" + str(p))
 print("BODY:" + pathlib.Path(p).read_text(encoding="utf-8"))
 """)
     assert r.returncode == 0, r.stderr
+    assert "UNRELATED:None" in r.stdout, r.stdout
     assert "CKPT:None" not in r.stdout, f"no checkpoint written: {r.stdout!r}"
     body = r.stdout.split("BODY:", 1)[1]
     assert "LIVE-ONLY-MARKER" in body, (

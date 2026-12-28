@@ -28,7 +28,7 @@ Percentages below assume a 1M-token window, the default on current Claude models
 | Built-in tools (18+) | ~12,000-15,000 | 1.2-1.5% |
 | **Total fixed floor** | **~15,000-18,000** | **1.5-1.8%** |
 
-With auto-compact enabled (the default), Claude Code reserves headroom inside the model's compact window; the reserved size is not documented and varies by build, so treat it as overhead you cannot spend. On 1M models compaction fires at about 967K tokens by default; on 200K models it fires near the context limit.
+With auto-compact enabled (the default), Claude Code reserves headroom inside the model's compact window; the reserved size is not documented and varies by build, so treat it as overhead you cannot spend. On 1M models compaction fires at about 367K tokens by default (967K before Claude Code 2.1.334, or after `/autocompact 1m`); on 200K models it fires near the context limit.
 
 ## Cache and Compaction Controls
 
@@ -43,7 +43,7 @@ What the user can set, from the official Claude Code docs. Cache writes: a 5-min
 | `experimental.cacheTtl` (agent frontmatter, v2.1.248+) | Per-subagent cache TTL, inside the `experimental:` map | unset |
 | `ENABLE_PROMPT_CACHING_1H=1` (env) | Blanket 1-hour cache | unset |
 | `FORCE_PROMPT_CACHING_5M` (env) | Force 5-minute caching; outranks everything above | unset |
-| `/autocompact <n>` | Compact window, 100K-1M, saved per model | tuned for the model (~967K on 1M models) |
+| `/autocompact <n>` | Compact window, 100K-1M, saved per model | tuned for the model (400K on 1M models, compacts at ~367K) |
 | `/autocompact auto` | Restore the tuned window | - |
 | `autoCompactWindow` (setting) | Compact window, 100000-1000000, capped at the model's limit | unset (tuned per model) |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (env) | Same range as `autoCompactWindow`; env outranks the setting | unset |

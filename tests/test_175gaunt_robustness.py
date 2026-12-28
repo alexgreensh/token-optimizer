@@ -167,27 +167,24 @@ def test_crash_rewrite_tool_input_is_nested_non_dict():
 # =========================================================================== #
 # HIGH: codex_compact_prompt — non-UTF-8 config.toml
 # =========================================================================== #
-# install() catches OSError from read_config_text but NOT UnicodeDecodeError.
-# plan_install() same. status() has NO exception handling at all.
-# uninstall() and plan_uninstall() DO catch UnicodeDecodeError — inconsistency.
 
 def test_crash_install_non_utf8_config_toml(codex_home):
-    """install() should treat non-UTF-8 config.toml as empty, not crash."""
+    """An unreadable config must survive an attempted install byte for byte."""
     config = codex_home / "config.toml"
     config.write_bytes(b'\xff\xfe# bad utf8 \x80\n')
-    # EXPECTED: 'installed' (treats corrupt config as empty).
-    # ACTUAL: UnicodeDecodeError from codex_io.read_config_text -> raw.decode()
-    assert codex_compact_prompt.install() == 'installed'
+    with pytest.raises(ValueError, match="config.toml"):
+        codex_compact_prompt.install()
+    assert config.read_bytes() == b'\xff\xfe# bad utf8 \x80\n'
+    assert not codex_compact_prompt._prompt_path().exists()
 
 
 def test_crash_plan_install_non_utf8_config_toml(codex_home):
-    """plan_install() should treat non-UTF-8 config.toml as empty, not crash."""
+    """Preview must refuse the same unreadable config as install."""
     config = codex_home / "config.toml"
     config.write_bytes(b'\xff\xfe# bad utf8 \x80\n')
-    result = codex_compact_prompt.plan_install()
-    # EXPECTED: dict with action='installed'. ACTUAL: UnicodeDecodeError
-    assert isinstance(result, dict)
-    assert result['action'] == 'installed'
+    with pytest.raises(ValueError, match="config.toml"):
+        codex_compact_prompt.plan_install()
+    assert config.read_bytes() == b'\xff\xfe# bad utf8 \x80\n'
 
 
 def test_crash_status_non_utf8_config_toml(codex_home):

@@ -9,7 +9,7 @@ These tests exercise real runtime behavior, not static config or stubs:
 
 2. Nudge delivery: the real UserPromptSubmit runner routes the
    quality-cache --warn /compact nudge to the stdout envelope as
-   additionalContext, not to the diagnostics log.
+   systemMessage, outside model context and the diagnostics log.
 
 3. Regex: a successful command whose stdout contains "Exit code 1" on
    a later line does not trigger the failure parse.
@@ -228,8 +228,7 @@ def test_codex_flag_does_not_suppress_thrash_nudge_recording():
 
 
 # --------------------------------------------------------------------------- #
-# 2. Nudge delivery: /compact nudge reaches the stdout envelope as
-#    additionalContext, not the diagnostics log
+# 2. Quality nudges belong in the user-facing systemMessage only.
 # --------------------------------------------------------------------------- #
 
 def _load_ups_runner(monkeypatch, tmp_path):
@@ -246,8 +245,7 @@ def _load_ups_runner(monkeypatch, tmp_path):
 
 
 def test_quality_cache_nudge_reaches_envelope_not_log(monkeypatch, tmp_path):
-    """The quality-cache --warn /compact nudge must appear in the stdout
-    envelope as additionalContext, not in the diagnostics log."""
+    """Show quality advice to the user once and keep it out of model context and logs."""
     runner = _load_ups_runner(monkeypatch, tmp_path)
 
     # Stub the subcommands that are NOT under test so the runner can dispatch
@@ -323,23 +321,17 @@ def test_quality_cache_nudge_reaches_envelope_not_log(monkeypatch, tmp_path):
     stdout_output = buf.getvalue()
     log_text = "\n".join(log_writes)
 
-    # The nudge must appear in the stdout envelope as additionalContext.
-    assert "/clear with checkpoint" in stdout_output or "/compact" in stdout_output, (
-        f"The quality-cache nudge must appear in the stdout envelope as "
-        f"additionalContext. stdout={stdout_output!r}"
-    )
+    expected = "[Token Optimizer] Quality 45/100 (critical). /clear with checkpoint."
+    assert stdout_output.count(expected) == 1, stdout_output
 
-    # The nudge must be in a JSON envelope (additionalContext), not raw text.
+    # The host expects a single JSON envelope.
     assert stdout_output.strip().startswith("{"), (
         f"The stdout must be a single JSON envelope, not raw text. "
         f"stdout={stdout_output!r}"
     )
     envelope = json.loads(stdout_output)
-    hso = envelope.get("hookSpecificOutput", {})
-    additional_context = hso.get("additionalContext", "")
-    assert "/clear with checkpoint" in additional_context or "/compact" in additional_context, (
-        f"The nudge must be in additionalContext. envelope={envelope!r}"
-    )
+    assert envelope["systemMessage"] == expected
+    assert not envelope.get("hookSpecificOutput", {}).get("additionalContext")
 
     # The nudge must NOT appear in the diagnostics log.
     assert "/clear with checkpoint" not in log_text and "/compact" not in log_text, (

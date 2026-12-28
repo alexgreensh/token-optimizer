@@ -27,11 +27,11 @@ def read(directory, session_id):
         return None
 
 
-def claim(directory, session_id, arm, share):
+def claim(directory, session_id, arm, share, timeout=0.25):
     root = directory / ".holdout-pending"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stripe = int(session_id.replace("-", "")[:2], 16) & 15
-    with _exclusive(root / (".guard-%x" % stripe), timeout=0.25) as held:
+    with _exclusive(root / (".guard-%x" % stripe), timeout=timeout) as held:
         if not held:
             return read(directory, session_id)
         found = read(directory, session_id)

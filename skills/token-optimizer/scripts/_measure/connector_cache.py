@@ -80,10 +80,13 @@ def _name(value):
 
 def _allowed(rows):
     """True when the rows are names, sizes, stamps and hashed call ids only."""
-    bad, listings, ops, calls = rows
-    for row in listings + ops + calls:
+    from .schema_cost import KINDS
+    bad, listings, ops, calls, surface = rows
+    for row in listings + ops + calls + surface:
         _when(row[0])
     return (type(bad) is bool
+            and all(kind in KINDS and _name(name) and _size(size) and _size(tokens)
+                    for _, kind, name, size, tokens in surface)
             and all(_size(size) and (count is None or type(count) is int) for _, size, count in listings)
             and all(kind in _KINDS and type(removed) is list and all(map(_name, removed)) and error is None
                     and type(mismatch) is bool and all(_name(name) and _size(size) for name, size in adds)
@@ -95,9 +98,10 @@ def _allowed(rows):
 def _clean(rows):
     """True when no stored name looks like a credential (the shared scrubber).
     A record with one is not stored at all."""
-    _, listings, ops, calls = rows
+    _, listings, ops, calls, surface = rows
     names = [name for op in ops for name in op[2]] + [name for op in ops for name, _ in op[5]]
     names += [server for _, _, server in calls]
+    names += [row[2] for row in surface]
     if not names:
         return True
     try:
@@ -113,7 +117,8 @@ def _pack(ev):
             [[_stamp(t), size, count] for t, size, count in ev['listings']],
             [[_stamp(t), kind, removed, error.__name__ if error else None, mismatch, adds]
              for t, kind, removed, error, mismatch, adds in ev['ops']],
-            [[_stamp(t), call, server] for t, call, server in ev['calls']]]
+            [[_stamp(t), call, server] for t, call, server in ev['calls']],
+            [[_stamp(t), k, n, b, tok] for t, k, n, b, tok in ev.get('surface', [])]]
     if not _allowed(rows) or not _clean(rows):
         raise ValueError('not names and sizes')
     return zlib.compress(json.dumps(rows).encode('ascii'), 1)
@@ -123,12 +128,13 @@ def _unpack(blob):
     rows = json.loads(zlib.decompress(blob))
     if not _allowed(rows):
         raise ValueError('not names and sizes')
-    bad, listings, ops, calls = rows
+    bad, listings, ops, calls, surface = rows
     return {'bad': bad, 'error': False,
             'listings': [(_when(t), size, count) for t, size, count in listings],
             'ops': [(_when(t), kind, removed, None, mismatch, adds)
                     for t, kind, removed, _error, mismatch, adds in ops],
-            'calls': [(_when(t), call, server) for t, call, server in calls]}
+            'calls': [(_when(t), call, server) for t, call, server in calls],
+            'surface': [(_when(t), k, n, b, tok) for t, k, n, b, tok in surface]}
 
 
 class _Foreign(OSError):

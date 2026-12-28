@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 import pytest
 from test_runway_resume_lean_addback import measure, _wire
 from _activity_fixtures import stamp_activity
+from helpers.planted_models import PRICES, REPO, newest_claude
 
 
 def _turn(rid, ts, output=10, input_tokens=1000):
@@ -57,6 +58,8 @@ def test_runway_does_not_claim_whole_workload_transformation_dollars(measure, mo
     assert wk['saved_usd'] == 37.10
     assert snap['saved_usd_context'] + snap['saved_usd_routing'] == 37.10
     assert next(w for w in snap['windows'] if w['key'] == 'five_hour')['saved_usd'] is None
+    # The dashboard draws these two as dollars, so the estimate must not reach them either.
+    assert snap['weekly_full_value'] is None and wk['full_value'] is None
 
 
 def test_activity_window_uses_grown_old_session_and_includes_child(measure, monkeypatch, tmp_path):
@@ -97,6 +100,9 @@ def test_full_week_uses_shared_baseline_and_real_activity(measure, monkeypatch, 
     #   this week (1 call) = (3000*4 + 10*20) / 1e6 = $0.0122
     #   transformation     = 0.0402 - 0.0122        = $0.028 -> $0.03
     #   shown saving is capped at actual spend       = $0.0122 -> $0.01
+    # The amounts below follow the newest Opus card, so a newer Opus does not turn this red.
+    card=json.loads((REPO/PRICES).read_text(encoding='utf-8'))['anthropic'][newest_claude('opus')[1]]
+    call=lambda fresh:(fresh*card['input']+10*card['output'])/1e6
     for i in range(2):
         c.execute('INSERT INTO session_log (jsonl_path,date,input_tokens,output_tokens,api_calls,cache_hit_rate,model_usage_json) VALUES (?,?,?,?,?,?,?)',
             (str(tmp_path/f'anchor{i}'),'2026-06-01',10000,10,1,0,'{"opus":10010}'))
@@ -109,8 +115,8 @@ def test_full_week_uses_shared_baseline_and_real_activity(measure, monkeypatch, 
     start=datetime(2026,9,3,17,tzinfo=timezone.utc)
     end=datetime(2026,9,5,tzinfo=timezone.utc)
     value=measure._weekly_full_savings(resets_at=(start+timedelta(days=7)).timestamp(),now=end.timestamp())
-    assert value['uncapped_usd']==pytest.approx(0.03)  # 0.028 rounded to cents
-    assert value['saved_usd']==pytest.approx(0.01)
+    assert value['uncapped_usd']==pytest.approx(round(call(10000)-call(3000),2))
+    assert value['saved_usd']==pytest.approx(round(call(3000),2))
     assert value['api_calls']==1
     assert datetime.fromisoformat(value['start'])==start
 

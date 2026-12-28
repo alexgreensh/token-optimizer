@@ -16,10 +16,12 @@ import sys
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any, Callable
 
-import codex_session
-import measure
+_subagent_only = __name__ == "__main__" and sys.argv[1:] in (["subagent-start"], ["subagent-stop"])
+if not _subagent_only:
+    from typing import Any, Callable
+    import codex_session
+    import measure
 from hook_io import read_stdin_hook_input
 from hook_runtime import BUDGET_CODEX_SESSION_START
 
@@ -123,20 +125,42 @@ def handle_session_start() -> None:
     finally:
         measure._clear_hook_budget(health_deadline)
 
-    if source == "resume" and _has_matching_checkpoint(session_id):
-        context = _capture_stdout(
-            measure.compact_restore,
-            session_id=session_id,
-            is_compact=True,
-        )
-    elif source == "clear":
-        context = _capture_stdout(
-            measure.compact_restore,
-            session_id=session_id,
-            new_session_only=True,
-        )
-    else:
-        context = ""
+    if source in ("clear", "compact") and session_id:
+        try:
+            measure._clear_resume_dedup_markers(session_id)
+        except Exception:
+            pass
+
+    _had = "hook_input" in vars(measure)
+    _prev = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
+    try:
+        try:
+            import context_delivery
+            context_delivery.hook_directory(measure, hook_input.get("cwd"), session_id)
+        except Exception:
+            pass
+        if source == "resume" and _has_matching_checkpoint(session_id):
+            context = _capture_stdout(
+                measure.compact_restore,
+                session_id=session_id,
+                is_compact=True,
+                cwd=hook_input.get("cwd"),
+            )
+        elif source == "clear":
+            context = _capture_stdout(
+                measure.compact_restore,
+                session_id=session_id,
+                new_session_only=True,
+                cwd=hook_input.get("cwd"),
+            )
+        else:
+            context = ""
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
 
     _emit_additional_context("SessionStart", context)
 
@@ -155,11 +179,9 @@ def handle_user_prompt_submit() -> None:
     additional_context = _collect_system_messages(raw_output)
     prompt_text = _extract_prompt_text(hook_input)
     cwd = hook_input.get("cwd")
-    if not cwd and transcript_path:
-        try:
-            cwd = str(Path(transcript_path).parent)
-        except TypeError:
-            cwd = None
+    _had = "hook_input" in vars(measure)
+    _prev = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
     try:
         hint_context = measure.codex_prompt_hints(
             prompt_text=prompt_text,
@@ -169,6 +191,11 @@ def handle_user_prompt_submit() -> None:
     except Exception as exc:
         print(f"[Token Optimizer] Codex hint helper failed: {exc}", file=sys.stderr)
         hint_context = ""
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
     if hint_context:
         additional_context = "\n\n".join(part for part in (additional_context, hint_context.strip()) if part)
 
@@ -210,8 +237,18 @@ def _subagent_log_path(session_id: str | None) -> Path:
     """
     # Cap length: a crafted oversized session_id would otherwise produce a
     # filename past the OS limit, silently disabling sprawl tracking.
-    safe = (measure.sanitize_session_id(session_id) if session_id else "")[:128]
-    base = measure.QUALITY_CACHE_DIR
+    if _subagent_only:
+        from quality_cache_gate import _resolve_quality_cache_dir, _sanitize_session_id
+        from runtime_env import detect_runtime
+        base = _resolve_quality_cache_dir()
+        safe = _sanitize_session_id(str(session_id)) if session_id else ""
+        if safe.startswith("rollout-") and detect_runtime() == "codex":
+            import codex_session
+            safe = codex_session._safe_session_id(safe)
+        safe = safe[:128]
+    else:
+        safe = (measure.sanitize_session_id(session_id) if session_id else "")[:128]
+        base = measure.QUALITY_CACHE_DIR
     base.mkdir(parents=True, exist_ok=True)
     return base / f"codex-subagents-{safe or 'unknown'}.jsonl"
 
@@ -219,26 +256,27 @@ def _subagent_log_path(session_id: str | None) -> Path:
 def _record_subagent_event(session_id: str | None, event: str) -> None:
     """Append a subagent lifecycle event.
 
-    Append-only with ``O_APPEND`` makes each small line write atomic on local
-    POSIX filesystems (the kernel holds the inode lock for the write), so
-    concurrent SubagentStart/Stop hook invocations never lose an increment the
-    way a read-modify-write counter would. (Not guaranteed on NFS/CIFS, which is
-    not a supported location for the cache dir.)
+    An append in one step (see ``append_line``) keeps every event of SubagentStart/Stop
+    hooks that run side by side, which a read-modify-write counter would lose. (Not
+    guaranteed on NFS/CIFS, which is not a supported location for the cache dir.)
     """
     path = _subagent_log_path(session_id)
     line = (json.dumps({"event": event, "ts": time.time()}) + "\n").encode("utf-8")
     try:
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.write(fd, line)
-        finally:
-            os.close(fd)
+        from hook_state_markers import append_line
+        append_line(path, line)
     except OSError as exc:
         print(f"[Token Optimizer] Codex subagent log failed: {exc}", file=sys.stderr)
 
 
 def _open_subagent_count(session_id: str | None) -> int:
     path = _subagent_log_path(session_id)
+    try:
+        import hook_state_markers
+        state_path = path.with_suffix(".state.json")
+        return hook_state_markers.subagent_count_incremental(path, state_path)
+    except Exception:
+        pass
     starts = stops = 0
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:

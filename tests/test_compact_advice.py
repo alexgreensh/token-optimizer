@@ -601,8 +601,8 @@ def test_generate_coach_data_includes_compact_advice_and_survives_failure(m, mon
 
 
 def test_usable_context_ends_at_the_users_compact_window(m, monkeypatch):
-    """"Usable Context" is the room before auto-compact fires. With a smaller
-    compact window set, it ends there, not at the model window."""
+    """"Usable Context" is the room before auto-compact fires. With no window
+    set that is Claude Code's default, else the user's own window."""
     monkeypatch.setattr(m, "measure_components", lambda: {
         "skills": {"count": 0, "tokens": 0, "names": []},
         "hooks": {"configured": False, "names": []}})
@@ -612,9 +612,10 @@ def test_usable_context_ends_at_the_users_compact_window(m, monkeypatch):
     monkeypatch.setattr(m, "detect_runtime", lambda: "claude")
     monkeypatch.setattr(m, "detect_context_window", lambda: (1_000_000, "test"))
     monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    monkeypatch.delenv("AI_AGENT", raising=False)
     snap = m.generate_coach_data()["snapshot"]
     overhead = snap["total_overhead"]
-    assert snap["usable_tokens"] == 1_000_000 - 33_000 - overhead
+    assert snap["usable_tokens"] == 367_000 - overhead
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "500000")
     snap = m.generate_coach_data()["snapshot"]
     assert snap["usable_tokens"] == 500_000 - overhead

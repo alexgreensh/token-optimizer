@@ -31,11 +31,8 @@ console to inherit them from.
 """
 from __future__ import annotations
 
-import logging
 import os
 import subprocess
-
-logger = logging.getLogger(__name__)
 
 # Set by spawn_detached to True when the CREATE_BREAKAWAY_FROM_JOB retry path
 # was taken (i.e. the first attempt failed and the fallback succeeded). Tests
@@ -97,6 +94,8 @@ def spawn_detached(argv, **popen_kwargs):
     try:
         return subprocess.Popen(argv, **kwargs)
     except OSError:
+        import logging
+        logger = logging.getLogger(__name__)
         if os.name != "nt":
             logger.warning("[spawn_utils] Popen failed (non-nt): %r", argv)
             return None

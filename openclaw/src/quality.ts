@@ -8,7 +8,7 @@
  * Score: 0-100 with color bands (Good/Fair/Needs Work/Poor).
  */
 
-import { AgentRun, totalTokens, EXPENSIVE_MODELS } from "./models";
+import { AgentRun, contextTokens, totalTokens, EXPENSIVE_MODELS } from "./models";
 import { ContextAudit } from "./context-audit";
 import { claudePricingKey, normalizeModelName, DEFAULT_PRICING, pricedPrefixKey } from "./pricing";
 
@@ -184,8 +184,8 @@ function scoreContextFill(
   if (runs.length > 0) {
     const fills = runs.map((r) => {
       const window = promoteWindowForObservedTokens(
-        r.model, contextWindowForModel(r.model), r.tokens.input);
-      return r.tokens.input / window;
+        r.model, contextWindowForModel(r.model), contextTokens(r));
+      return contextTokens(r) / window;
     });
     avgFill = fills.reduce((a, b) => a + b, 0) / fills.length;
 
@@ -700,8 +700,8 @@ export function scoreQuality(
 export function scoreSessionQuality(run: AgentRun): { score: number; grade: string; band: string } {
   // Signal 1: Context fill (25%) - lower fill = better
   const ctxWindow = promoteWindowForObservedTokens(
-    run.model, contextWindowForModel(run.model), run.tokens.input);
-  const fillRatio = ctxWindow > 0 ? run.tokens.input / ctxWindow : 0;
+    run.model, contextWindowForModel(run.model), contextTokens(run));
+  const fillRatio = ctxWindow > 0 ? contextTokens(run) / ctxWindow : 0;
   let fillScore: number;
   if (fillRatio < 0.2) fillScore = 100;
   else if (fillRatio < 0.4) fillScore = 80;

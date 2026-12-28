@@ -9,8 +9,10 @@ shipped as a no-op for
 OpenClaw: the ``crossProjectFileDrop`` logic lived in ``src/continuity.ts``
 but never made it into ``dist/continuity.js``.
 
-This test fails the build when the shipped dist drifts from src. It does not
-need tsc/bun (CI's pytest leg has neither), so it gates every push. Two bars:
+This is the quick half: it needs no tsc/bun (CI's pytest leg has neither), so it
+only sees missing files and the markers below. An old but present file passes
+here; ``scripts/check-openclaw-dist.sh`` compiles src and compares every file.
+Two bars:
 
   1. Symbol presence — the cross-project file-drop markers must appear in ``dist/continuity.js``:
        * ``crossProjectFileDrop`` (the file-filter function)

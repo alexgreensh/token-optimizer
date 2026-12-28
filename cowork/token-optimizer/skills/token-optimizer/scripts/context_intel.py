@@ -280,8 +280,9 @@ def _has_error_signals(text: str) -> bool:
     return bool(_ERROR_RE.search(sample))
 
 
-def handle_post_tool_use() -> None:
-    hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
+def handle_post_tool_use(hook_input: dict | None = None, store=None) -> None:
+    if hook_input is None:
+        hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES, allow_preview=True)
     if not hook_input:
         return
 
@@ -294,9 +295,23 @@ def handle_post_tool_use() -> None:
     if not session_id:
         return
 
+    owns_store = store is None
     try:
-        store = SessionStore(session_id)
+        if owns_store:
+            store = SessionStore(session_id, busy_timeout_ms=0) if tool_name == "Read" else SessionStore(session_id)
         try:
+            # Already on the successful PostToolUse path in both host runners.
+            if tool_name == "Read":
+                try:
+                    from read_delivery import confirm_read
+                    confirm_read(hook_input, store)
+                except Exception:
+                    pass  # No confirmation means the next Read passes through.
+                try:
+                    from carry_block_shrink import record_read_tool_output
+                    record_read_tool_output(hook_input)
+                except Exception:
+                    pass  # Fail-open: Read digests are best-effort for Bash carry shrink.
             # Activity tracking runs on every tool call, regardless of output size
             try:
                 from activity_tracker import log_tool_use
@@ -332,7 +347,8 @@ def handle_post_tool_use() -> None:
                 output_chars=len(tool_response),
             )
         finally:
-            store.close()
+            if owns_store and store is not None:
+                store.close()
     except Exception:
         pass
 

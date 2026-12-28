@@ -59,6 +59,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const session_sources_1 = require("./session-sources");
 const pricing_1 = require("./pricing");
+const context_audit_1 = require("./context-audit");
 const HOME = process.env.HOME ?? process.env.USERPROFILE ?? "";
 const OPENCLAW_DIRS = [
     path.join(HOME, ".openclaw"),
@@ -159,6 +160,26 @@ function parseLine(line) {
 function nonNeg(value) {
     const n = typeof value === "number" ? value : Number(value);
     return Number.isFinite(n) && n > 0 ? n : 0;
+}
+/** Assistant usage is shared by SQLite and JSONL, and by totals and turn views. */
+function readUsage(usage) {
+    const input = nonNeg(usage.inputTokens ?? usage.input_tokens ?? usage.input ?? 0);
+    const output = nonNeg(usage.outputTokens ?? usage.output_tokens ?? usage.output ?? 0);
+    const promptDetails = (usage.promptTokensDetails ?? usage.prompt_tokens_details ?? {});
+    const promptCached = promptDetails.cachedTokens ?? promptDetails.cached_tokens;
+    const legacyCacheRead = usage.cacheReadInputTokens ?? usage.cache_read_input_tokens;
+    const cacheRead = nonNeg(legacyCacheRead ?? usage.cacheRead ?? promptCached ?? 0);
+    // Legacy prompt-details input includes cached tokens; native OpenClaw input does not.
+    const inputForCost = legacyCacheRead === undefined && usage.cacheRead == null && promptCached !== undefined
+        ? Math.max(0, input - cacheRead) : input;
+    const cacheCreation = (usage.cacheCreation ?? usage.cache_creation ?? {});
+    const cacheWrite1h = nonNeg(cacheCreation.ephemeral_1h_input_tokens ?? usage.ephemeral_1h_input_tokens ?? usage.cacheWrite1h ?? 0);
+    const cacheWrite5m = nonNeg(cacheCreation.ephemeral_5m_input_tokens ?? usage.ephemeral_5m_input_tokens ?? usage.cacheWrite5m ?? 0);
+    const cacheWrite = nonNeg(usage.cacheCreationInputTokens ?? usage.cache_creation_input_tokens
+        ?? usage.cacheWrite ?? (cacheWrite1h + cacheWrite5m));
+    const native = usage.input != null && usage.inputTokens == null && usage.input_tokens == null;
+    const promptTokens = native ? inputForCost + cacheRead + cacheWrite : 0;
+    return { input, inputForCost, output, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m, promptTokens };
 }
 /** Common prefixes to strip before extracting a topic. */
 const TOPIC_STRIP_PREFIXES = [
@@ -316,6 +337,7 @@ function parseSessionLines(lines, sessionId, sourcePath, agentName, openclawDir)
     let exactCostUsd = 0;
     let pricedUsageSeen = false;
     let messageCount = 0;
+    let lastPromptTokens;
     const requestUsage = new Map();
     const modelUsage = new Map();
     const modelTokenBuckets = Object.create(null);
@@ -359,43 +381,10 @@ function parseSessionLines(lines, sessionId, sourcePath, agentName, openclawDir)
             const usage = msg?.usage ??
                 record.usage;
             if (usage) {
-                // Prefer explicit cache fields when present, but tolerate older logs
-                // that only expose input/output totals.
-                const inp = nonNeg(usage.inputTokens ??
-                    usage.input_tokens ??
-                    0);
-                const out = nonNeg(usage.outputTokens ??
-                    usage.output_tokens ??
-                    0);
-                const promptDetails = usage.promptTokensDetails ??
-                    usage.prompt_tokens_details ??
-                    {};
-                const promptCached = promptDetails.cachedTokens ??
-                    promptDetails.cached_tokens;
-                const explicitCacheRead = usage.cacheReadInputTokens ??
-                    usage.cache_read_input_tokens;
-                // Clamp the resolved cache-read. explicitCacheRead / promptCached stay
-                // possibly-undefined above on purpose: the inputForCost branch below
-                // relies on their `=== undefined` distinction to tell "field present"
-                // from "field absent".
-                const cacheRead = nonNeg(explicitCacheRead ??
-                    promptCached ??
-                    0);
-                const inputForCost = explicitCacheRead === undefined && promptCached !== undefined
-                    ? Math.max(0, inp - cacheRead)
-                    : inp;
-                const cacheCreation = usage.cacheCreation ??
-                    usage.cache_creation ??
-                    {};
-                const cacheWrite1h = nonNeg(cacheCreation.ephemeral_1h_input_tokens ??
-                    usage.ephemeral_1h_input_tokens ??
-                    0);
-                const cacheWrite5m = nonNeg(cacheCreation.ephemeral_5m_input_tokens ??
-                    usage.ephemeral_5m_input_tokens ??
-                    0);
-                const cacheWrite = nonNeg(usage.cacheCreationInputTokens ??
-                    usage.cache_creation_input_tokens ??
-                    (cacheWrite1h + cacheWrite5m));
+                const { inputForCost, output: out, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m, promptTokens } = readUsage(usage);
+                // A failed request records zeros and says nothing about the context.
+                if (promptTokens > 0)
+                    lastPromptTokens = promptTokens;
                 const modelId = msg?.model ?? record.model ?? "unknown";
                 // SDK and imported transcripts carry only the message id, which repeats
                 // across the streamed chunks of one reply the same way a requestId does.
@@ -425,17 +414,13 @@ function parseSessionLines(lines, sessionId, sourcePath, agentName, openclawDir)
                         previous.model = modelId;
                 }
             }
-            // Extract tool usage
             const msgContent = msg?.content;
             if (Array.isArray(msgContent)) {
                 for (const block of msgContent) {
-                    if (typeof block === "object" &&
-                        block !== null &&
-                        block.type === "tool_use") {
-                        const name = block.name;
-                        if (typeof name === "string")
-                            toolsUsed.add(name);
-                    }
+                    if (typeof block !== "object" || block === null || block.type !== "tool_use")
+                        continue;
+                    for (const tok of (0, context_audit_1.extractSkillTokensFromToolBlock)(block))
+                        toolsUsed.add(tok);
                 }
             }
         }
@@ -514,6 +499,7 @@ function parseSessionLines(lines, sessionId, sourcePath, agentName, openclawDir)
         sessionId,
         agentName,
         project: agentName, // OpenClaw scopes by agent, not project
+        ...(lastPromptTokens === undefined ? {} : { lastPromptTokens }),
         timestamp: firstTs ?? new Date(),
         durationSeconds,
         tokens,
@@ -616,7 +602,7 @@ function parseSessionTurns(filePath, openclawDir) {
     const lines = (0, session_sources_1.readLinesFromRef)(filePath);
     if (!lines)
         return [];
-    return parseSessionTurnsFromLines(lines, openclawDir);
+    return parseSessionTurnsFromLines(lines, openclawDir).map(({ freshInput: _, ...turn }) => turn);
 }
 /**
  * Parse per-turn data from already-split JSONL lines.
@@ -674,6 +660,7 @@ function parseSessionTurnsFromLines(lines, openclawDir) {
                 turnIndex: turnIndex++,
                 role: "user",
                 inputTokens: 0,
+                freshInput: 0,
                 outputTokens: 0,
                 cacheRead: 0,
                 cacheCreation: 0,
@@ -691,46 +678,7 @@ function parseSessionTurnsFromLines(lines, openclawDir) {
         const usageRaw = msg?.usage ??
             assistantRecord.usage ??
             {};
-        // --- Input tokens ---
-        const inputTokens = nonNeg(usageRaw.inputTokens ??
-            usageRaw.input_tokens ??
-            0);
-        // --- Output tokens ---
-        const outputTokens = nonNeg(usageRaw.outputTokens ??
-            usageRaw.output_tokens ??
-            0);
-        // --- Cache read ---
-        // Claude: cache_read_input_tokens
-        // OpenAI: usage.prompt_tokens_details.cached_tokens
-        const promptDetails = usageRaw.promptTokensDetails ??
-            usageRaw.prompt_tokens_details ?? {};
-        const promptCached = promptDetails.cachedTokens ??
-            promptDetails.cached_tokens;
-        const explicitCacheRead = usageRaw.cacheReadInputTokens ??
-            usageRaw.cache_read_input_tokens;
-        // Clamp the resolved cache-read; explicitCacheRead / promptCached stay
-        // possibly-undefined above so the freshInputTokens branch can still tell
-        // "field present" from "field absent".
-        const cacheRead = nonNeg(explicitCacheRead ??
-            promptCached ??
-            0);
-        const freshInputTokens = explicitCacheRead === undefined && promptCached !== undefined
-            ? Math.max(0, inputTokens - cacheRead)
-            : inputTokens;
-        // --- Cache creation (write) ---
-        // Claude: cache_creation_input_tokens or ephemeral buckets
-        const cacheCreationObj = usageRaw.cacheCreation ??
-            usageRaw.cache_creation ??
-            {};
-        const cacheWrite1h = nonNeg(cacheCreationObj.ephemeral_1h_input_tokens ??
-            usageRaw.ephemeral_1h_input_tokens ??
-            0);
-        const cacheWrite5m = nonNeg(cacheCreationObj.ephemeral_5m_input_tokens ??
-            usageRaw.ephemeral_5m_input_tokens ??
-            0);
-        const cacheCreation = nonNeg(usageRaw.cacheCreationInputTokens ??
-            usageRaw.cache_creation_input_tokens ??
-            (cacheWrite1h + cacheWrite5m));
+        const { input: inputTokens, inputForCost: freshInputTokens, output: outputTokens, cacheRead, cacheWrite: cacheCreation, cacheWrite1h, cacheWrite5m } = readUsage(usageRaw);
         // --- Model ---
         const modelRaw = msg?.model ?? assistantRecord.model ?? "unknown";
         const model = (0, pricing_1.normalizeModelName)(modelRaw) ?? modelRaw;
@@ -764,6 +712,7 @@ function parseSessionTurnsFromLines(lines, openclawDir) {
             turnIndex: turnIndex++,
             role: "assistant",
             inputTokens,
+            freshInput: freshInputTokens,
             outputTokens,
             cacheRead,
             cacheCreation,
@@ -884,14 +833,13 @@ function extractCostlyPrompts(filePath, topN = 5, openclawDir) {
             const turn = turnsByIndex.get(turnIndexCounter);
             turnIndexCounter++;
             if (turn && turn.costUsd >= 0) {
-                const freshInput = Math.max(0, turn.inputTokens - turn.cacheRead);
                 results.push({
                     text: pendingPrompt.text,
-                    tokensIn: turn.inputTokens,
+                    tokensIn: turn.freshInput + turn.cacheRead + turn.cacheCreation,
                     tokensOut: turn.outputTokens,
                     cacheRead: turn.cacheRead,
                     cacheWrite: turn.cacheCreation,
-                    freshInput,
+                    freshInput: turn.freshInput,
                     costUsd: Math.round(turn.costUsd * 10000) / 10000,
                     model: turn.model,
                     timestamp: turn.timestamp ?? pendingPrompt.timestamp,

@@ -153,7 +153,7 @@ def _scan_prefix_lines(lines, surface_label, cutoff_ratio=0.6):
                     f"Move timestamped content to the bottom of {surface_label}. "
                     f"Anthropic's prompt cache is prefix-based: everything before the first "
                     f"changing line gets cached. ~{wasted_tokens:,} tokens of stable rules "
-                    f"could get cache hits (90% cost reduction) if timestamps move to the end."
+                    f"could be read from the cache, far cheaper than new input, if timestamps move to the end."
                 ),
                 "occurrence_count": len(early_timestamps),
             })
@@ -515,4 +515,45 @@ def detect_cache_instability(session_data):
     # Signal 5: process-library prompt prefix files (cached-prefix-resident).
     findings.extend(_scan_process_prefixes(Path.cwd()))
 
+    # Signal 6: runtime within-TTL prefix cache breaks from observed session turns.
+    turns = session_data.get("turns")
+    if isinstance(turns, list) and len(turns) >= 2:
+        findings.extend(_scan_runtime_cache_breaks(turns))
+
     return findings
+
+
+def _scan_runtime_cache_breaks(turns):
+    """Signal 6: detect actual within-TTL, same-model, non-compaction prefix breaks.
+
+    Lazy-imports cache_ttl_policy only when turns are supplied so callers without
+    transcript turns pay zero import cost and receive byte-identical findings.
+    Fail-open on any import or malformed-turn error.
+    """
+    try:
+        import cache_ttl_policy
+        default_ttl = 300.0 if os.environ.get("FORCE_PROMPT_CACHING_5M", "").strip() else 3600.0
+        res = cache_ttl_policy.detect_runtime_cache_breaks(turns, default_ttl_seconds=default_ttl)
+    except Exception:
+        return []
+    breaks = int(res.get("break_events") or 0)
+    rebuilt = int(res.get("rebuilt_tokens") or 0)
+    if breaks <= 0 or rebuilt < 1024:
+        return []
+    wasted_usd = float(res.get("wasted_reference_units") or 0.0) / 1e6  # counted in millionths of a dollar
+    wasted = f"~${wasted_usd:,.2f}" if wasted_usd >= 0.01 else "under $0.01"
+    return [{
+        "name": "cache_instability",
+        "confidence": 0.8 if breaks >= 2 else 0.7,
+        "evidence": (
+            f"Observed {breaks} within-TTL same-model cache break(s) rewriting "
+            f"~{rebuilt:,} cached prefix tokens ({wasted} wasted)"
+        ),
+        "savings_tokens": rebuilt,
+        "suggestion": (
+            "Stabilize prompt prefix elements that changed mid-session (CLAUDE.md headers, "
+            "MCP server/tool list, or dynamic system reminders) so warm turns read the "
+            "cached prefix instead of rewriting it."
+        ),
+        "occurrence_count": breaks,
+    }]

@@ -61,7 +61,6 @@ from __future__ import annotations
 import io
 import os
 import sys
-import traceback
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -101,6 +100,13 @@ _MEASURE_DIR = _resolve_measure_dir()
 if _MEASURE_DIR and _MEASURE_DIR not in sys.path:
     sys.path.insert(0, _MEASURE_DIR)
 
+# Use the same lazy facade as the prompt runner. Keep direct imports eager.
+if __name__ == "__main__" and "measure" not in sys.modules:
+    try:
+        import _measure
+        _measure.HOOK_IMPORT = True
+    except ImportError:
+        pass
 import measure  # noqa: E402  (path bootstrapped above)
 import session_end  # noqa: E402
 
@@ -162,6 +168,7 @@ def _run_safely(name: str, fn, *args, **kwargs) -> None:
     except (Exception, SystemExit):
         try:
             sys.stderr.write(f"[Token Optimizer] {name} failed, continuing\n")
+            import traceback
             traceback.print_exc(file=sys.stderr)
             sys.stderr.flush()
         except (OSError, ValueError):
@@ -254,8 +261,7 @@ def _sub_compact_capture_stop(hook_input: dict) -> None:
 
     Mirrors the ``compact-capture`` dispatch (measure.py ~L42447):
       --trigger stop -> trigger="stop";
-      reads stdin for transcript_path and session_id;
-      calls compact_capture(transcript_path=..., session_id=..., trigger="stop");
+      forwards the host's transcript, session and project to capture;
       --quiet suppresses the print.
     The dispatch's own ``_install_hook_budget(8)`` is replaced by the runner's
     shared HookDeadline; the ``_HookTimeout`` / ``Exception`` catches are
@@ -266,9 +272,20 @@ def _sub_compact_capture_stop(hook_input: dict) -> None:
         return
     transcript = hook_input.get("transcript_path")
     sid = hook_input.get("session_id")
-    result = measure.compact_capture(
-        transcript_path=transcript, session_id=sid, trigger="stop"
-    )
+    project = {"cwd": hook_input["cwd"]} if hook_input.get("cwd") else {}
+    _prev = vars(measure).get("hook_input", None)
+    _had = "hook_input" in vars(measure)
+    measure.hook_input = hook_input
+    try:
+        # Ordered, so an async PreCompact save that started earlier cannot replace this one.
+        import hook_checkpoint_fast  # noqa: PLC0415
+        hook_checkpoint_fast.run_ordered_compact_capture(
+            measure, ["--ordering-generation"], transcript_path=transcript, session_id=sid, trigger="stop", **project)
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
     # --quiet: no print. The dispatch only prints when result is truthy AND
     # --quiet is NOT in args; the Stop path always has --quiet, so no print.
     # Non-quiet output (if ever needed) would go through the stdout buffer.
@@ -354,7 +371,7 @@ def _sub_session_end_flush_end(hook_input: dict) -> None:
     if budget < 0.1:
         return
     measure._dispatch_session_end_flush(
-        ["session-end-flush", "--trigger", "end", "--defer"],
+        keepwarm_safety.capture_args(["session-end-flush", "--trigger", "end", "--defer"], hook_input),
         budget_seconds=budget,
     )
 
@@ -420,6 +437,7 @@ def main() -> int:
         # which is the correct behavior (it exits 0).
         try:
             sys.stderr.write("[Token Optimizer] stop_runner top-level error, exiting 0\n")
+            import traceback
             traceback.print_exc(file=sys.stderr)
             sys.stderr.flush()
         except (OSError, ValueError):

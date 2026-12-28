@@ -13,7 +13,9 @@ RECORD_MAX_DAYS = 7
 
 # Plan item kinds -> the pool their dollars come from. Items of one pool are
 # separate components, so they add up; pools named together in OVERLAPS do not.
-KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'unused_mcp': 'mcp',
+KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'trim_skill_listing': 'skills',
+             'dedupe_instructions': 'instructions',
+             'unused_mcp': 'mcp', 'stabilize_mcp': 'mcp', 'defer_mcp': 'mcp', 'enable_tool_search': 'mcp',
              'autocompact_window': 'window', 'cold_guard': 'cold_fresh', 'keepwarm_auto': 'keepwarm'}
 
 # Pools that price the same tokens:
@@ -23,15 +25,15 @@ KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'unused_mcp'
 # - routing reprices the fresh input and output that the other two avoid
 OVERLAPS = {frozenset(pair) for pair in (
     ('skills', 'skill_list'),
-    ('skills', 'window'), ('mcp', 'window'), ('skill_list', 'window'),
-    ('skills', 'cold_fresh'), ('mcp', 'cold_fresh'), ('skill_list', 'cold_fresh'),
-    ('skills', 'keepwarm'), ('mcp', 'keepwarm'), ('skill_list', 'keepwarm'),
+    ('skills', 'window'), ('mcp', 'window'), ('skill_list', 'window'), ('instructions', 'window'),
+    ('skills', 'cold_fresh'), ('mcp', 'cold_fresh'), ('skill_list', 'cold_fresh'), ('instructions', 'cold_fresh'),
+    ('skills', 'keepwarm'), ('mcp', 'keepwarm'), ('skill_list', 'keepwarm'), ('instructions', 'keepwarm'),
     ('window', 'cold_fresh'), ('window', 'keepwarm'), ('cold_fresh', 'keepwarm'),
     ('routing', 'writes'), ('routing', 'stale_reads'),
 )}
 # The plan total, used when its items are unknown, can hold any plan pool.
 OVERLAPS |= {frozenset(('apply_safe', pool)) for pool in
-             ('skills', 'mcp', 'skill_list', 'window', 'cold_fresh', 'keepwarm')}
+             ('skills', 'mcp', 'skill_list', 'instructions', 'window', 'cold_fresh', 'keepwarm')}
 # That total may already add overlapping items, so it is shown but never counted.
 UNCOUNTED_POOLS = {'apply_safe'}
 
@@ -42,14 +44,17 @@ def _line(ident, pool, label, usd, bound, how):
 
 def _plan_lines(report):
     """One line per safe change, or None when the items do not match the plan total."""
+    if report.get('evidence_stale'):
+        return None
     items = report.get('items')
     items = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
     # An unlisted kind has no known pool: show the plan as one line, not part of it.
     if any(not item.get('label') or not isinstance(item['label'], str)
            or not isinstance(item.get('kind'), str) or item['kind'] not in KIND_POOL for item in items):
         return None
+    # A preview without an approval target stays one uncounted forecast.
     total = next((next_actions._number(row[2]) for row in report['candidates']
-                  if row[0] == 'apply_safe'), None)
+                  if row[0] == 'apply_safe' and row[3] == 'firm'), None)
     priced = [next_actions._number(item.get('net_usd_month')) for item in items]
     if not items or total is None or abs(sum(v for v in priced if v) - total) > 0.01:
         return None

@@ -21,7 +21,8 @@ def test_health_explains_negative_net_and_weekly_pings():
                                           'pings_7d': 4, 'net_usd': -0.12}}}
     code = asset.read_text() + '\nconsole.log(keepwarmHealthHtml(' + json.dumps(data) + '));'
     output = subprocess.run(['node', '-e', code], capture_output=True, text=True, check=True).stdout
-    assert 'net' in output.lower() and 'negative' in output.lower()
+    assert 'Estimated net value: $0.00' in output and '0.12' not in output
+    assert 'Also paused because it did not pay for itself in the last 30 days.' in output
     assert '4 pings' in output and '7 days' in output
 
 

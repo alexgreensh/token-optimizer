@@ -33,9 +33,8 @@ def _money(value):
     return "$" + format(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP), ",")
 
 
-def _signed_money(value, *, whole=False):
-    amount = _money(abs(value)) if whole else f"${abs(value):,.2f}"
-    return ("-" if value < 0 else "+") + amount
+def _change(value):
+    return f"${abs(value):,.2f}" + (" lower" if value < 0 else " higher")
 
 
 def _headline(balance, url, *, overall=False):
@@ -44,8 +43,8 @@ def _headline(balance, url, *, overall=False):
     correction = balance["last_correction"]
     if correction and not 0 <= (_today() - date.fromisoformat(correction["date"])).days <= 14:
         correction = None
-    if usd >= 1 or overall:
-        amount = "under $1" if 0 < usd < 1 else _money(usd)
+    if usd < 0 or usd >= 1 or overall:
+        amount = "under $1" if 0 < usd < 1 else _money(savings_headline.shown(usd))
         short_since = day.strftime("%b %Y") if day and not overall else "install"
         long_since = f"{day:%b} {day.day}, {day.year}" if day else "install"
         long_verb = "saved" if overall else "counted"
@@ -54,7 +53,6 @@ def _headline(balance, url, *, overall=False):
     else:
         display = savings_headline._display(0, None, tokens, url)
     if display and correction:
-        display["short"] += f" (corrected {_signed_money(correction['delta_usd'], whole=True)})"
         display["long"] += f". {correction['reason']}"
     return {"schema": 1, "usd": usd, "tokens": tokens, "since": since,
             "rechecking": balance["held_days"] > 0, "held_days": balance["held_days"],
@@ -85,7 +83,7 @@ def cache_value(facade, session_id):
 
 
 def correction_line(correction):
-    return f"{correction['date']}  {_signed_money(correction['delta_usd'])}  {correction['reason']}"
+    return f"{correction['date']}  {_change(correction['delta_usd'])}  {correction['reason']}"
 
 
 def main(facade, args):
@@ -100,13 +98,13 @@ def main(facade, args):
         print(json.dumps(data | {"corrections": changes}, indent=2))
         return 0
     print((data["display"] or {}).get("long") or
-          f"${data['usd']:,.2f} counted since {data['since'] or 'install'}")
+          f"${savings_headline.shown(data['usd']):,.2f} counted since {data['since'] or 'install'}")
     estimated = overall.get("estimated_usd")
     last_30d = overall.get("last_30d_usd")
     if estimated is not None:
-        print(f"Estimated on top (can move): ${estimated:,.2f}")
+        print(f"Estimated on top (can move): ${savings_headline.shown(estimated):,.2f}")
     if last_30d is not None:
-        print(f"Last 30 days (moves as days roll off): ${last_30d:,.2f}")
+        print(f"Last 30 days (moves as days roll off): ${savings_headline.shown(last_30d):,.2f}")
     for change in changes:
         print(correction_line(change))
     return 0

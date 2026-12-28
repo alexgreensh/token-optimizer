@@ -20,8 +20,7 @@ def snapshot(hint_events=2, hint_cost=32):
         "by_category": {},
         "daily_avg_usd": 100 / 30,
         "model_routing": {"realized_cost_usd": 7, "potential_cost_usd": 10000},
-        "behavioral_estimate": {"cost_saved_usd": 1},
-        "uncaptured_runtime": {"cost_saved_usd": 2},
+        "behavioral_estimate": {"cost_saved_usd": 3},
         "mcp_cap_estimated": {"cost_saved_usd": 4},
         "contamination_exit": {"cost_saved_usd": 8},
         "handover_rerun": {"cost_saved_usd": 16},
@@ -30,7 +29,6 @@ def snapshot(hint_events=2, hint_cost=32):
         "resume_lean_estimated": {"cost_saved_usd": 64},
         "verbosity_steer": {"cost_saved_usd": 128, "events": 4},
         "structural_potential": {"cost_saved_usd": 20000},
-        "output_waste": {"cost_saved_usd": 30000},
         "cache_drop": {"cost_saved_usd": 40000},
         "stale_reads_reclaimable": {"cost_usd": 50000},
         "one_time_setup": {"cost_saved_usd": 60000},
@@ -43,16 +41,16 @@ def test_attested_realized_setup_is_included_once_in_action_total(measure):
     source['structural_detail'] = {'estimated': {'cost_saved_usd': 12.5}}
     result = measure._action_savings_components(source, {'available': True, 'reread_usd': 0})
     assert result['estimates_usd']['structural_estimated'] == 12.5
-    assert result['net_total_usd'] == 100 + 1 + 2 + 8 + 16 + 32 + 12.5
+    assert result['net_total_usd'] == 100 + 3 + 8 + 16 + 32 + 12.5
     assert 'mcp_cap_estimated' not in result['estimates_usd']
 
 
 @pytest.mark.parametrize("hint_events,hint_cost,reread,expected", [
     (2, 32, 23, 182),
-    (0, 32, 23, 662),
+    (0, 0, 23, 150),
     (2, 0, 23, 150),
     (2, 32, -23, 136),
-    (2, 32, -500, 0),
+    (2, 32, -500, -341),
 ])
 def test_same_snapshot_cli_json_dashboard(
     measure, monkeypatch, capsys, hint_events, hint_cost, reread, expected,
@@ -70,15 +68,14 @@ def test_same_snapshot_cli_json_dashboard(
 
     measure.savings_report()
     cli = capsys.readouterr().out
-    assert f"= ALL IN: ~${expected:.2f}/mo" in cli
+    assert f"= ALL IN: ~${max(0, expected):.2f}/mo" in cli
     assert "+ est. concise output nudges:" not in cli
-    if hint_cost or not hint_events:
-        label = "hints" if hint_events else "retrieval"
-        assert f"+ est. avoided search ({label})" in cli
+    assert ("+ est. avoided search (hints)" in cli) == bool(hint_cost)
     if reread < 0:
-        assert f"+ repeat reads avoided: ~${reread:.2f}/mo" in cli
-    if expected == 0:
-        assert "net total of ~$-341.00/mo; the headline has a $0 floor" in cli
+        assert "+ repeat reads avoided: ~$0.00/mo" in cli
+        assert "Costs are already taken off the total." in cli
+    if expected < 0:
+        assert "Net including routing at API rates: ~$0.00/mo" in cli
 
     measure.savings_report(as_json=True)
     payload = json.loads(capsys.readouterr().out)
@@ -92,18 +89,19 @@ def test_same_snapshot_cli_json_dashboard(
     assert components["logged_usd"] == 100
     assert components["routing_usd"] == 7
     assert components["reread_usd"] == reread
-    estimated = 27 + (hint_cost if hint_events else 512)
+    estimated = 27 + hint_cost
     assert components["estimated_usd"] == estimated
     assert components["net_total_usd"] == 100 + reread + estimated
-    assert components["total_clamped"] is (expected == 0)
+    assert components["total_clamped"] is False
     assert payload["total_cost_usd"] == dashboard["total_cost_usd"] == 100
     assert dashboard["counted_cumulative"] == counted
     actions = render(dashboard).split('savings-actions')[1].split('savings-history')[0]
-    amount = f"{expected:.2f}"
-    assert f'"savings-amount">${amount}<' in actions
+    amount = f"${max(0, expected):.2f}"
+    assert f'"savings-amount">{amount}<' in actions
     assert f'Other estimates <strong>~${estimated}' in actions
-    if expected == 0:
-        assert 'net total of $-341.00; the headline has a $0 floor' in actions
+    if expected < 0:
+        assert 'headline has a $0 floor' not in actions
+        assert components["display"]["total_cents"] == -34100
 
 
 def test_component_helper_is_pure_and_counts_only_rereads(measure):
@@ -113,8 +111,7 @@ def test_component_helper_is_pure_and_counts_only_rereads(measure):
     assert source == before
     assert components["total_usd"] == 182
     assert set(components["estimates_usd"]) == {
-        "behavioral_estimate", "uncaptured_runtime",
-        "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
+        "behavioral_estimate", "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
         "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated",
         "hint_followed", "expand_overhead", "structural_estimated",
         # Added by keep-warm and the mod actions; both are $0 in this fixture,
@@ -263,3 +260,24 @@ def test_expand_call_overhead_reduces_action_total(measure):
     result = measure._action_savings_components(source, {'available': True, 'reread_usd': 3})
     assert result['total_usd'] == 8
     assert result['estimates_usd']['expand_overhead'] == -2
+
+
+def test_an_unfinished_cost_scan_marks_the_total(measure):
+    from _measure import savings_headline, savings_story
+
+    def total(effect):
+        return measure._action_savings_components({"session_effect": effect}, {"available": True, "reread_usd": 101})
+    half = total({"available": True, "overhead": {"usd": 1.0, "pending_sessions": 2}})
+    assert (half["costs_pending"], half["costs_counted"], half["total_usd"]) == (True, False, 100)
+    assert savings_story.so_far(half) == (
+        ", so far\n  i  Still counting what Token Optimizer itself added (2 sessions left). This total can still go up or down.")
+    assert savings_headline.build({"action_savings": half})["display"] is None
+    hook = total({"available": False, "reason": "deferred"})
+    assert (hook["costs_pending"], hook["costs_counted"]) == (True, False)
+    assert savings_story.so_far(hook).endswith("Token Optimizer itself added. This total can still go up or down.")
+    done = total({"available": True, "overhead": {"usd": 1.0, "pending_sessions": 0}})
+    assert (done["costs_pending"], done["costs_counted"], savings_story.so_far(done)) == (False, True, "")
+    assert savings_headline.build({"action_savings": done})["display"] is not None
+    # Hosts without this scan are complete, but never earn the one-time drop.
+    codex = total({"available": False, "reason": "counted ledger is Claude Code only"})
+    assert (codex["costs_pending"], codex["costs_counted"]) == (False, False)

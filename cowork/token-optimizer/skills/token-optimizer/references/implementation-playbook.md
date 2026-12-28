@@ -1,6 +1,6 @@
 # Implementation Playbook
 
-Detailed implementation steps for Phase 4 of the Token Optimizer. The orchestrator dispatches to these based on user choice.
+Use the profile and verified backup from [Phase 0](phase0-setup.md#backup). Stop on a runtime, profile or backup mismatch. Show the source path and diff before each change.
 
 ---
 
@@ -27,10 +27,7 @@ Detailed implementation steps for Phase 4 of the Token Optimizer. The orchestrat
 
 ## 4A: CLAUDE.md Consolidation
 
-```bash
-# Backup first
-cp ~/.claude/CLAUDE.md ~/.claude/_backups/CLAUDE.md.pre-optimization-$(date +%Y%m%d)
-```
+Compare `"$PROFILE/CLAUDE.md"` with its backup before editing.
 
 **Steps**:
 1. Read current CLAUDE.md
@@ -52,14 +49,7 @@ cp ~/.claude/CLAUDE.md ~/.claude/_backups/CLAUDE.md.pre-optimization-$(date +%Y%
 
 ## 4B: MEMORY.md Deduplication
 
-```bash
-# Backup first (handles multiple projects)
-for memfile in ~/.claude/projects/*/memory/MEMORY.md; do
-  [ -f "$memfile" ] || continue
-  projname=$(basename "$(dirname "$(dirname "$memfile")")")
-  cp "$memfile" "$HOME/.claude/_backups/MEMORY-${projname}.pre-optimization-$(date +%Y%m%d).md"
-done
-```
+Use the active project's memory file. Check it against its matching backup.
 
 **Steps**:
 1. Read current MEMORY.md
@@ -73,33 +63,17 @@ done
 
 ## 4C: Skill Archival
 
-```bash
-# Create backup location
-mkdir -p ~/.claude/_backups/skills-archived-$(date +%Y%m%d)
+Preview with `"$PY" "$MEASURE_PY" apply-safe --json`. Check the exact local source, other skills and rules that reference it, and the plugin copy if applicable. Leave linked installs and dependencies alone. Request consent for the selected IDs. Use `--only 'id,id'` on both preview and apply for a subset.
 
-# Move identified skills
-mv ~/.claude/skills/[skill-name] ~/.claude/_backups/skills-archived-$(date +%Y%m%d)/
+For an unavailable link, reconnect the volume first. If the target remains missing, preview just that link with `apply-safe --link "$name" --json`. Confirm the literal link path and target. Never remove the target.
 
-# Capture the trim immediately after archiving
-python3 scripts/structural.py tick --force
-```
-
-A subfolder such as `_archived/` inside `skills/` still loads as a namespace, so move archived skills outside `skills/` entirely.
-
-List what will be archived, ask for confirmation before moving.
-
-**DEPENDENCY CHECK (mandatory before archival)**:
-Before archiving any skill, search for references to it:
-1. `grep -r "[skill-name]" ~/.claude/CLAUDE.md ~/.claude/rules/ ~/.claude/skills/` to find @imports or instructions that reference it
-2. Check if any MCP server tools depend on the skill (e.g., a skill that configures API keys used by MCP tools)
-3. Warn the user: "Archiving [skill] may break [dependent] which references it. Archive anyway?"
-If dependencies are found, list them explicitly and get confirmation.
+After approval repeat the selection with `--yes --token "$token"`. Keep the receipt. Verify the listing change before claiming savings. Restore with `apply-safe --undo "$receipt_id"` from the original profile and project. If the destination is occupied, stop and resolve the conflict before retrying.
 
 ---
 
 ## 4D: File Exclusion Rules
 
-If missing, add `permissions.deny` rules to `.claude/settings.json` (project-level) or `~/.claude/settings.json` (global). See `examples/permissions-deny-template.json` for a starter template.
+If missing, add `permissions.deny` rules to `.claude/settings.json` (project-level) or `$PROFILE/settings.json` (global). See `examples/permissions-deny-template.json` for a starter template.
 
 Start with the **security-critical** excludes only. These are files Claude has no reason to read, so it never bumps into the rule, and they protect secrets:
 
@@ -143,7 +117,7 @@ To stay on the saving side of the line:
 Deny rules affect ALL tools in ALL sessions. Before applying:
 1. **Database deny rules** (`*.db`, `*.sqlite`): Will break any skill or MCP server that reads SQLite databases (e.g., session memory tools, local search indexes, WhatsApp MCP). Only add these at project level, never globally, unless you are certain no tools need database access.
 2. **Credential deny rules** (`.env`, `*.key`, `*.pem`): Will prevent Claude from reading these files. If any skill reads API keys from `.env` at runtime, it will fail silently. This is usually DESIRED for security, but warn the user.
-3. **Global vs project-level**: Recommend project-level (`./claude/settings.json`) over global (`~/.claude/settings.json`). Global rules affect every project and are harder to debug when something breaks.
+3. **Global vs project-level**: Recommend project-level (`./claude/settings.json`) over global (`$PROFILE/settings.json`). Global rules affect every project and are harder to debug when something breaks.
 
 Always tell the user: "These deny rules will prevent Claude from reading matching files in ALL sessions. If any of your skills or MCP servers need access to these file types, they will stop working. Apply at project level first to test."
 
@@ -151,28 +125,9 @@ Always tell the user: "These deny rules will prevent Claude from reading matchin
 
 ## 4E: MCP Server Guidance
 
-Don't auto-disable MCP servers (requires manual config edits). Instead, provide:
+Show the exact profile, project, settings file, server and scope. Check for dependencies and conversational use. Preserve ambiguous names, gateways without confirmed support and frequently used tools. Only propose changes backed by observed data. Compare actual schema, menu and lookup costs. Already deferred tools save zero from deferral.
 
-```
-To disable these MCP servers:
-
-1. Edit config file:
-   - Desktop: ~/Library/Application Support/Claude/claude_desktop_config.json
-   - Claude Code: ~/.claude/settings.json
-
-2. Remove or comment out these entries:
-   - [server1]: [reason]
-   - [server2]: [reason]
-
-3. Restart Claude
-
-Estimated savings: ~X tokens
-```
-
-**CONSEQUENCE CHECK (mandatory before suggesting MCP disabling)**:
-1. Search CLAUDE.md, skills, and rules for references to the server's tool names (e.g., `mcp__[server]__*`)
-2. If ANY skill or instruction references the server's tools, warn: "Disabling [server] will break [skill/instruction] which uses [tool_name]. Disable anyway?"
-3. For servers with deferred tool loading: even if no hardcoded references exist, the user may invoke them conversationally. Ask: "Do you ever use [server] tools directly in conversation?" before recommending removal.
+For one eligible user server preview `apply-safe --only "unused_mcp:$name" --json`. Explain that the change affects all projects on that profile. Follow the approval and undo steps in 4C. Leave unlisted entries untouched. Recheck after restart.
 
 ---
 
@@ -213,7 +168,7 @@ See `examples/claude-md-optimized.md` for the pattern.
 Scan `.claude/rules/` directory and optimize rule files.
 
 **Steps**:
-1. List all files in `~/.claude/rules/` (if directory exists)
+1. List all files in `$PROFILE/rules/` (if directory exists)
 2. For each rule file:
    - Measure token cost (lines x ~15 for prose, ~8 for YAML)
    - Check for `paths:` frontmatter (scoped vs always-loaded)
@@ -230,7 +185,7 @@ Scan `.claude/rules/` directory and optimize rule files.
    - [rule4.md]: Stale (references deprecated tool)
    ```
 4. Generate merge plan for duplicates
-5. Execute after user approval (backup originals to `~/.claude/_backups/rules-$(date +%Y%m%d)/`)
+5. Execute after user approval (backup originals to `$PROFILE/_backups/rules-$(date +%Y%m%d)/`)
 
 ---
 
@@ -239,7 +194,7 @@ Scan `.claude/rules/` directory and optimize rule files.
 Audit settings.json env block and help user tune token-relevant variables.
 
 **Steps**:
-1. Read `~/.claude/settings.json` (and `settings.local.json` if exists)
+1. Read `$PROFILE/settings.json` (and `settings.local.json` if exists)
 2. Check env block for token-relevant variables (items 23-30 from checklist)
 3. Present current vs default values with tradeoff explanations:
    ```
@@ -263,7 +218,7 @@ Flag verbose skill frontmatter and generate tighter descriptions.
 Claude Code truncates combined `description` + `when_to_use` text at 1,536 characters (since v2.1.105). Descriptions over this limit waste the overflow tokens. Descriptions under 1,536 are NOT truncated but shorter is still more efficient since they load every session.
 
 **Steps**:
-1. Scan all skill SKILL.md files in `~/.claude/skills/` and plugin-bundled skills
+1. Scan all skill SKILL.md files in `$PROFILE/skills/` and plugin-bundled skills
 2. Extract frontmatter `description:` and `when_to_use:` fields from each
 3. Flag descriptions with combined length >1,536 chars as TRUNCATED (correctness bug)
 4. Flag descriptions >200 characters as verbose (efficiency opportunity, not a bug)
@@ -398,7 +353,7 @@ Check the user's Claude Code version (`claude --version`) and apply version-spec
 | DON'T | DO |
 |-------|-----|
 | Make changes without user approval | Ask before implementing |
-| Delete files | Always archive to `~/.claude/_backups/` |
+| Delete files | Always archive to `$PROFILE/_backups/` |
 | Claim "this might save tokens" | MEASURE IT (use scripts/measure.py) |
 | Skip verification step | Run Phase 5 after every change |
 | Use opus for simple file reading | Match model to task: haiku for counting, sonnet for judgment, opus for synthesis |

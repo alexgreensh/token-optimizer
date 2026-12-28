@@ -69,7 +69,6 @@ import io
 import json
 import os
 import sys
-import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -109,6 +108,13 @@ _MEASURE_DIR = _resolve_measure_dir()
 if _MEASURE_DIR and _MEASURE_DIR not in sys.path:
     sys.path.insert(0, _MEASURE_DIR)
 
+# Use the same lazy facade as the prompt runner. Keep direct imports eager.
+if __name__ == "__main__" and "measure" not in sys.modules:
+    try:
+        import _measure
+        _measure.HOOK_IMPORT = True
+    except ImportError:
+        pass
 import measure  # noqa: E402  (path bootstrapped above)
 
 
@@ -229,6 +235,7 @@ def _run_safely(name: str, fn, *args, **kwargs) -> None:
         try:
             buf = io.StringIO()
             buf.write(f"[Token Optimizer] {name} failed, continuing\n")
+            import traceback
             traceback.print_exc(file=buf)
             _write_diagnostics(buf.getvalue())
         except Exception:
@@ -383,6 +390,37 @@ def _observe_setup_budget(hook_input: dict) -> None:
         observe_hook(hook_input, measure.TRENDS_DB)
 
 
+def _sub_skill_listing_policy(hook_input: dict) -> None:
+    """Record applied skill-listing session receipt & emit one-time notice (<=1 ms).
+
+    Skips importing `skill_listing_policy` entirely when no `policy.json` exists
+    (<0.05 ms stat-only fast path). When `TOKEN_OPTIMIZER_SKILL_LISTING_POLICY=off`
+    is set while TO-owned entries still exist in `policy.json`, runs a one-shot
+    revert so opt-out immediately restores `~/.claude/settings.json`.
+    """
+    if measure.detect_runtime() != "claude":
+        return
+    if hasattr(measure, "is_cowork") and measure.is_cowork():
+        return
+    snap = getattr(measure, "SNAPSHOT_DIR", None)
+    if snap is None:
+        return
+    policy_file = os.path.join(str(snap), "skill-listing-policy", "policy.json")
+    if not os.path.isfile(policy_file):
+        return
+    import skill_listing_policy  # noqa: PLC0415
+    res = skill_listing_policy.session_start_observe(
+        hook_input,
+        Path(snap),
+        config_path=getattr(measure, "CONFIG_PATH", None),
+        runtime="claude",
+        facade=measure,
+    )
+    notice = res.get("notice") if isinstance(res, dict) else None
+    if notice:
+        print(json.dumps({"systemMessage": notice}))
+
+
 def _sub_ensure_health(hook_input: dict) -> None:
     """``measure.py ensure-health --once-mark`` (hooks.json entry 1).
 
@@ -461,8 +499,17 @@ def _sub_compact_restore_compact(hook_input: dict, sink: list) -> None:
         return
     sid = hook_input.get("session_id")
     buf = io.StringIO()
-    with redirect_stdout(buf):
-        measure.compact_restore(session_id=sid, is_compact=True)
+    _prev = vars(measure).get("hook_input", None)
+    _had = "hook_input" in vars(measure)
+    measure.hook_input = hook_input
+    try:
+        with redirect_stdout(buf):
+            measure.compact_restore(session_id=sid, is_compact=True, cwd=hook_input.get("cwd") or "")
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
     sink.append(buf.getvalue())
 
 
@@ -505,15 +552,31 @@ def _sub_compact_restore_new_session(hook_input: dict, sink: list) -> None:
     """
     sid = hook_input.get("session_id")
     measure._mark_ran_this_session("compact-restore-new-session", sid)
-    if hook_input.get("source", "startup") != "startup" or _is_compact_start(hook_input):
-        return
-    budget = _runner_budget(measure._int_env("TOKEN_OPTIMIZER_COMPACT_RESTORE_BUDGET", 8))
-    if budget < 0.1:
-        return
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        measure.compact_restore(session_id=sid, new_session_only=True)
-    sink.append(buf.getvalue())
+    _had = "hook_input" in vars(measure)
+    _prev = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
+    try:
+        # Pin the session's launch directory once on startup/resume/clear so
+        # later tool-shell cd cannot hijack continuity scoping.
+        try:
+            import context_delivery  # noqa: PLC0415
+            context_delivery.hook_directory(measure, hook_input.get("cwd"), sid)
+        except Exception:
+            pass
+        if hook_input.get("source", "startup") != "startup" or _is_compact_start(hook_input):
+            return
+        budget = _runner_budget(measure._int_env("TOKEN_OPTIMIZER_COMPACT_RESTORE_BUDGET", 8))
+        if budget < 0.1:
+            return
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            measure.compact_restore(session_id=sid, new_session_only=True, cwd=hook_input.get("cwd"))
+        sink.append(buf.getvalue())
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
 
 
 def _sub_codemap_cleanup() -> None:
@@ -536,9 +599,8 @@ def _sub_codemap_hint(hook_input: dict) -> None:
 def _sub_routing_default(hook_input: dict) -> None:
     """Model-routing guidance on by default + first-run audit offer.
 
-    Delegates to ``_measure.routing_default.session_start``: injects the
-    byte-stable MODEL_ROUTING block into the global instruction file (once,
-    idempotent), stamps ``routing_injected_at``, honors the
+    Delegates to ``_measure.routing_default.session_start``. A detached worker
+    handles any routing writes and stamps ``routing_injected_at``. Honors the
     TOKEN_OPTIMIZER_ROUTING=0 opt-out and ``routing_removed_at``, and shows a
     one-time /token-optimizer setup-trim offer while the trim ledger is
     empty. Cheap by contract: env checks, marker reads, one instruction-file
@@ -551,7 +613,7 @@ def _sub_routing_default(hook_input: dict) -> None:
     """
     try:
         from _measure import routing_default  # noqa: PLC0415
-        for notice in routing_default.session_start():
+        for notice in routing_default.session_start(defer=True):
             print(json.dumps({"systemMessage": notice}))
     except Exception:
         pass
@@ -629,6 +691,10 @@ def _check_consent() -> bool:
         run_py = Path(__file__).resolve().parent / "run.py"
         if not run_py.is_file():
             return True
+        main_mod = sys.modules.get("__main__")
+        main_file = getattr(main_mod, "__file__", None)
+        if main_file and Path(main_file).resolve() == run_py.resolve() and hasattr(main_mod, "_check_consent"):
+            return main_mod._check_consent()
         spec = _importlib_util.spec_from_file_location("_to_run_consent_ss", run_py)
         _run_mod = _importlib_util.module_from_spec(spec)
         spec.loader.exec_module(_run_mod)
@@ -654,14 +720,8 @@ def main() -> int:
     # ONE shared HookDeadline for the entire runner (see the sizing note above).
     _install_runner_deadline()
 
-    # Raw compact-restore text destined for ONE shared additionalContext
-    # envelope (see the envelope note above). compact-restore produces the
-    # restored-state additionalContext, which is legitimately model-context
-    # (the feature, not the tax). ensure-health and quality-cache
-    # systemMessage lines are user-facing (tax-free) and also feed the
-    # envelope; their bare plain-text star pitch / nudges are model-facing
-    # additionalContext and feed the envelope too. All stderr is diagnostic
-    # and goes to the log file.
+    # Only recovered state and opted-in hints need model context. Keep
+    # quality, startup pointers and health notices in the UI envelope.
     _wrapped: list[str] = []
     from hook_late_output import OneAnswer  # noqa: PLC0415
     answer = OneAnswer(lambda: _late_answer(_wrapped, _envelope_event(hook_input)),
@@ -681,6 +741,9 @@ def main() -> int:
         # collapse into one host-valid object via _emit_session_start_stdout).
         # stderr -> log.
         if captured:
+            if name.startswith(("quality-cache", "ensure-health")):
+                from context_delivery import advisory_output
+                captured = advisory_output(measure, captured)
             _wrapped.append(captured)
         if err_captured:
             _write_diagnostics(f"--- {name} ---\n{err_captured}")
@@ -703,6 +766,7 @@ def main() -> int:
 
     _capture("ensure-health", _sub_ensure_health, hook_input)
     _capture("setup-budget-observation", _observe_setup_budget, hook_input)
+    _capture("skill-listing-policy", _sub_skill_listing_policy, hook_input)
     _capture("quality-cache --force", _sub_quality_cache_force, hook_input)
     if is_compact:
         _capture("compact-restore --compact", _sub_compact_restore_compact,

@@ -51,10 +51,10 @@ def archived(tmp_path):
     hook = _run(SCRIPTS / "archive_result.py", [], _env(home, TOKEN_OPTIMIZER_RUNTIME="codex"),
                 stdin=json.dumps(payload))
     assert hook.returncode == 0, hook.stderr
-    assert list((home / ".codex").rglob(f"{TOOL_USE_ID}.json")), "archive not under the Codex home"
+    path, = (home / ".codex").rglob(f"{TOOL_USE_ID}_mcp_*.json")
     text = json.loads(hook.stdout)["hookSpecificOutput"]["updatedMCPToolOutput"]
     pointer = next(line.strip() for line in text.splitlines()
-                   if re.search(rf"measure\.py.* expand {TOOL_USE_ID}$", line.strip()))
+                   if re.search(rf"measure\.py.* expand {path.stem} --session {SID} --lines \d+:\d+$", line.strip()))
     return home, pointer
 
 
@@ -69,7 +69,9 @@ def test_codex_pointer_retrieves_from_a_bare_codex_shell(archived):
     home, pointer = archived
     argv = pointer.split()
     assert Path(argv[1]).name == "measure.py"
-    out = _run(Path(argv[1]), argv[2:], _env(home))
+    window = _run(Path(argv[1]), argv[2:], _env(home))
+    assert window.returncode == 0 and BODY[:100] in window.stdout and len(window.stdout) < len(BODY)
+    out = _run(Path(argv[1]), argv[2:-2], _env(home))
     assert out.returncode == 0, out.stderr
     assert out.stdout.rstrip("\n") == BODY.rstrip("\n")
 
@@ -78,11 +80,12 @@ def test_bare_and_claude_pinned_expand_from_codex_shell(archived):
     """A bare expand resolves Claude Code here and only finds the Codex entry
     through the cross-runtime fallback; an explicit --runtime claude stays
     strict and misses, which is why the pointer pins codex."""
-    home, _ = archived
-    out = _run(SCRIPTS / "measure.py", ["expand", TOOL_USE_ID], _env(home))
+    home, pointer = archived
+    key = pointer.split(" expand ")[1].split()[0]
+    out = _run(SCRIPTS / "measure.py", ["expand", key], _env(home))
     assert out.returncode == 0, out.stderr
     assert out.stdout.rstrip("\n") == BODY.rstrip("\n")
-    strict = _run(SCRIPTS / "measure.py", ["--runtime", "claude", "expand", TOOL_USE_ID], _env(home))
+    strict = _run(SCRIPTS / "measure.py", ["--runtime", "claude", "expand", key], _env(home))
     assert strict.returncode != 0 and BODY.strip() not in strict.stdout
 
 

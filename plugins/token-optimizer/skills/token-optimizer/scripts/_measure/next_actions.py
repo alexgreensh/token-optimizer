@@ -29,12 +29,16 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def _read(path):
+def _read_json(path):
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError, UnicodeError):
         return {}
+
+
+def _read(path):
+    return _read_json(path)
 
 
 def _write(path, value):
@@ -45,9 +49,23 @@ def _write(path, value):
             os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(value, stream)
+            stream.flush()
+            try:
+                os.fsync(stream.fileno())
+            except OSError:
+                pass
         if not hasattr(os, 'fchmod'):
             os.chmod(name, 0o600)
         os.replace(name, path)
+        if os.name == 'posix':
+            try:
+                dfd = os.open(str(path.parent), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
     finally:
         if os.path.exists(name):
             os.unlink(name)
@@ -100,7 +118,7 @@ def _cached_summary(facade):
             summary = data.get('savings', data)
             if (-skew <= age < 86400 and isinstance(summary, dict)
                     and summary.get('period_days') == 30
-                    and any(k in summary for k in ('output_waste', 'stale_reads_reclaimable', 'model_routing'))):
+                    and any(k in summary for k in ('stale_reads_reclaimable', 'model_routing'))):
                 fresh.append((float(stamp), summary))
         except (OSError, ValueError, TypeError, OverflowError):
             continue
@@ -137,14 +155,37 @@ def _number(value):
         return None
 
 
-def _cached_plan(path, now):
+_USAGE_SENSITIVE_KINDS = frozenset(('unused_skill', 'duplicate_skill', 'unused_mcp'))
+
+
+def _has_usage_sensitive_items(items):
+    return any(
+        isinstance(i, dict) and isinstance(i.get('kind'), str) and i['kind'] in _USAGE_SENSITIVE_KINDS
+        for i in (items or ())
+    )
+
+
+def _evidence_stamp(facade):
+    try:
+        from . import usage_coverage
+        return usage_coverage.evidence_fingerprint(facade)
+    except Exception:
+        return None
+
+
+def _cached_plan(path, now, facade=None):
     cached = _read(path)
     try:
         stamp = datetime.fromisoformat(cached['computed_at'])
         age = (now - stamp).total_seconds()
         # A plan without its item list is an older record: its total cannot be split by overlap.
         if 0 <= age < 3600 and isinstance(cached['plan'], dict) and isinstance(cached['plan'].get('items'), list):
-            return cached['plan'], stamp.isoformat()
+            plan = cached['plan']
+            if _has_usage_sensitive_items(plan.get('items')) and facade is not None:
+                expected = _evidence_stamp(facade)
+                if expected is not None and cached.get('evidence_stamp') != expected:
+                    return None, None
+            return plan, stamp.isoformat()
     except (KeyError, TypeError, ValueError):
         pass
     return None, None
@@ -165,11 +206,16 @@ def _report(summary, as_of, plan, pool):
         return value if isinstance(value, dict) else {}
     count = len(items)
     apply_label = 'Apply safe savings ({} {}, one approval)'.format(count, 'change' if count == 1 else 'changes')
+    # Only actionable estimates may trigger a "ready" status notice.
+    preview = plan.get('preview_only')
+    if preview:
+        apply_label = 'Preview potential savings'
     candidates = [
-        ('apply_safe', apply_label, plan.get('total_net_usd_month'), 'firm', 'Based on your last 30 days, after each change’s own costs.', 'Run /token-optimizer:apply-safe.'),
+        ('apply_safe', apply_label, plan.get('total_net_usd_month'), 'upper' if preview else 'firm',
+         'Based on your last 30 days, after each change’s own costs.',
+         plan.get('advice') if preview else 'Run /token-optimizer:apply-safe.'),
         ('skill_list', 'Trim the skill list', listing.get('cost_usd') if listing.get('available') else None, 'firm', 'Based on skill list growth and your calls in the last 30 days.', 'Review the skill list in the dashboard and choose what to archive.'),
         ('cold_fresh', 'Start fresh on cold big sessions', pool.get('cost_saved_usd', pool.get('cost_usd')), 'upper', 'Based on cold sessions in your last 30 days.', 'Start fresh when you return after an hour: /clear, then your message'),
-        ('writes', 'Use targeted edits', part('output_waste').get('cost_saved_usd'), 'upper', 'Based on full-file writes in your last 30 days.', 'Use targeted edits instead of rewriting whole files.'),
         ('stale_reads', 'Avoid stale re-reads', part('stale_reads_reclaimable').get('cost_usd'), 'upper', 'Based on stale re-reads in your last 30 days.', 'Avoid re-reading unchanged files or use .contextignore.'),
         ('routing', 'Review model routing', part('model_routing').get('potential_cost_usd'), 'upper', 'Based on your model usage in the last 30 days.', 'Open the routing section of the dashboard.'),
     ]
@@ -281,6 +327,9 @@ def _refresh(facade):
     if not isinstance(pool, dict):
         return 1
     report = _report(summary, _now().isoformat(), plan, pool)
+    stamp = _evidence_stamp(facade)
+    if stamp:
+        report['evidence_stamp'] = stamp
     _write(Path(facade.SNAPSHOT_DIR) / REPORT_NAME, report)
     return 0
 
@@ -316,9 +365,13 @@ def _foreground_report(facade):
     # Reports stored before their item list was kept are rebuilt like a missing one.
     complete = (report.get('schema') == 1 and isinstance(report.get('candidates'), list)
                 and isinstance(report.get('items'), list))
+    if complete and _has_usage_sensitive_items(report.get('items')):
+        expected = _evidence_stamp(facade)
+        if not expected or report.get('evidence_stamp') != expected:
+            complete = False
     if not complete:
         summary, as_of = _cached_summary(facade)
-        plan, plan_as_of = _cached_plan(directory / PLAN_NAME, _now())
+        plan, plan_as_of = _cached_plan(directory / PLAN_NAME, _now(), facade=facade)
         if plan is None:
             # Skill and cold recommendations can overlap a plan still being built.
             summary.pop('skill_listing_budget', None)
@@ -355,13 +408,19 @@ def main(facade, args):
         if len(args) != 2 or args[1] not in IDS:
             print('Unknown action. Run measure.py next --all.')
             return 2
-        path = Path(facade.SNAPSHOT_DIR) / 'next_declined.json'
-        declined = _read(path)
-        if args[0] == 'decline':
-            declined[args[1]] = _now().date().isoformat()
-        else:
-            declined.pop(args[1], None)
-        _write(path, declined)
+        directory = Path(facade.SNAPSHOT_DIR)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / 'next_declined.json'
+        _read(path)
+        with _exclusive(directory / '.next_declined.lock', timeout=5.0) as held:
+            if not held:
+                return 1
+            declined = _read_json(path)
+            if args[0] == 'decline':
+                declined[args[1]] = _now().date().isoformat()
+            else:
+                declined.pop(args[1], None)
+            _write(path, declined)
         print('{} {}.'.format('Hidden' if args[0] == 'decline' else 'Restored', args[1]))
         return 0
     if any(arg not in ('--json', '--all') for arg in args):
@@ -410,29 +469,33 @@ def on_savings_refresh(facade, summary):
     result = _build(facade, summary, now.isoformat(), True, plan=plan)
     action = next((item for item in result['actions'] if item['bound'] == 'firm' and item['net_usd_month'] is not None), None)
     directory = Path(facade.SNAPSHOT_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
     history_path = directory / 'next_action_history.json'
-    history = _read(history_path)
-    output = {}
-    if action and action['net_usd_month'] >= 5:
-        ident, amount = action['id'], action['net_usd_month']
-        record = history.get(ident, {})
-        try:
-            first = datetime.fromisoformat(record['first_seen'])
-            age = (now - first).total_seconds() / 86400
-            old_amount = float(record['net_usd_month'])
-        except (KeyError, ValueError, TypeError):
-            age, old_amount = 0, amount
-            record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
-        if amount >= 2 * old_amount or age >= 37:
-            record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
-            age = 0
-        history[ident] = record
-        if age < 7:
-            short = '+${:,.0f}/mo ready: /token-optimizer:next'.format(amount)
-            output = {'id': ident, 'short': short[:40], 'net_usd_month': amount,
-                      'first_seen': record['first_seen'], 'computed_at': now.isoformat()}
-    _write(history_path, history)
-    _write(directory / 'next_action.json', output)
+    with _exclusive(directory / '.next_action_history.lock', timeout=5.0) as held:
+        if not held:
+            return
+        history = _read_json(history_path)
+        output = {}
+        if action and action['net_usd_month'] >= 5:
+            ident, amount = action['id'], action['net_usd_month']
+            record = history.get(ident, {})
+            try:
+                first = datetime.fromisoformat(record['first_seen'])
+                age = (now - first).total_seconds() / 86400
+                old_amount = float(record['net_usd_month'])
+            except (KeyError, ValueError, TypeError):
+                age, old_amount = 0, amount
+                record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
+            if amount >= 2 * old_amount or age >= 37:
+                record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
+                age = 0
+            history[ident] = record
+            if age < 7:
+                short = '+${:,.0f}/mo ready: /token-optimizer:next'.format(amount)
+                output = {'id': ident, 'short': short[:40], 'net_usd_month': amount,
+                          'first_seen': record['first_seen'], 'computed_at': now.isoformat()}
+        _write(history_path, history)
+        _write(directory / 'next_action.json', output)
 
 
 def status_action(facade, session_id):

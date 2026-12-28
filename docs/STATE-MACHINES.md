@@ -44,6 +44,27 @@ Inventoried in full (states, invariants, transitions below):
 | 18 | Usage accounting | `_measure/sessions.py` | trends.db request map, rebuild flags |
 | 19 | Facade initialization | `_measure/_compat.py`, `measure.py` | `sys.modules['measure']`, provider bindings |
 | 20 | Desktop cache clock | `desktop/token-optimizer-desktop/src/clock.ts` | in-memory `ClockState` |
+| 20a | Tools loaded on demand | `_measure/tool_loading.py`, `desktop/token-optimizer-desktop/src/tool-loading.ts` | `tool-loading.json`, `tool-loading-receipts/`, trends.db `tool_loading_sessions` + savings rows |
+| 20b | Shared session listings | `desktop/token-optimizer-desktop/src/prefix.ts`, `_measure/shared_prefix_savings.py` | module store `shared-prefix`, savings rows |
+| 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
+| 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
+| 20e | Shell startup errors | `shell_noise.py` | `shell-noise/<hash>.json`, savings rows |
+| 20f | Lines already shown | `carry_result_shrink.py`, `carry_block_shrink.py`, `shown_lines.py` | one index file per context |
+| 20g | Bash saving check | `compression_verify.py` | trends.db `compression_deliveries` |
+| 20h | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
+| 20i | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
+| 20j | Shorter MCP guides | `_measure/listing_trim.py`, `desktop/token-optimizer-desktop/src/listing-trim.ts` | `listing-trim.json`, `listing-trim-receipts/`, trends.db `listing_trim_sessions` + savings rows |
+| 20k | Lean restore after a compaction | `postcompact_restore.py`, `postcompact_savings.py` | `<SNAPSHOT_DIR>/postcompact-restore/<hash>.json` |
+| 20k-2 | Short note after a compaction (Claude Code) | `postcompact_note.py` | `<SNAPSHOT_DIR>/postcompact-note/<session>.pending`, `.claimed` |
+| 20l | Re-read ranges after a compaction | `postcompact_reread.py` | `<SNAPSHOT_DIR>/postcompact-reread/<hash>.json` |
+| 20m | Queue that books session savings | `_measure/lever_materialize.py` | `session-store/lever-materialize.queue/`, trends.db `lever_materialize_receipts` |
+| 20n | Cache lifetime per kind of session | `cache_ttl_cohorts.py`, `cache_ttl_launch.py` | `cache-ttl-cohorts/state.json`, `cache-ttl-cohorts/launches.json` |
+| 20o | MCP cache stability | `mcp_cache_stability.py` | `mcp_stability_state.json`, savings rows |
+| 20p | Setup trims | `_measure/structural_ledger.py`, `_measure/trim_truth.py` | `structural_trims.jsonl`, `prefix_history.jsonl`, `structural_baseline.json` |
+| 20q | Duplicate-rule offers | `prefix_instruction_levers.py`, `instruction_audit.py`, `_measure/apply_safe.py` | `apply_safe_receipts.jsonl`, `apply-safe-backups/`, `structural_trims.jsonl` |
+| 20r | Warm hook worker | `hooks/hook_client.pl`, `hooks/hook_worker.py` | `~/.cache/token-optimizer/hook-worker/`: socket, `.lock`, `.try`, `off` |
+| 20s | Rows already sent | `desktop/token-optimizer-desktop/hooks/sent-rows.ts` | in memory, read from the conversation |
+| 20u | Resumes logged by 5.11.4 to 5.13.0 | `_measure/lean_resume_receivers.py`, `lean_resume_carry.py` | `trends.db`: `lean_receiver_candidates`, `lean_receiver_scans`, `lean_receiver_generations` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -265,8 +286,30 @@ token estimate; older checkpoints merge in via `_merge_earlier_checkpoint_contex
 * I7.2 A checkpoint's identity (sid + local timestamp + trigger) is unique per capture;
   concurrent captures for one session cannot overwrite each other (second-granularity
   stamp + trigger suffix; atomic write).
+* I7.2a What was left out for size is announced (older rules, open items), never dropped silently.
+* I7.2b "Finished" and "fixed" come from recorded results, never from wording: an agent without a
+  result is `[no result yet]`, an error whose fix was not proved is `tried, not confirmed`.
+* I7.2c Another session's save is offered to a session with work of its own only when it is asked for.
+* I7.2d A prompt that does not ask for earlier work brings no note about it, on both hook routes, unless
+  `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1`. Asking for it never needs that switch.
 * I7.3 `_trusted_transcript` (internal callers only) is the only bypass of hook-path
   confinement.
+
+---
+
+**Which save wins.** Hooks save under a generation (`hook_state_markers.claim_capture_generation`),
+on both launcher routes and with the same full `compact_capture`:
+
+| From | Event | To |
+|---|---|---|
+| `none` | hook claims generation N | `claimed(N)` |
+| `claimed(N)` | a newer generation is already committed | `dropped`: nothing written, or the files removed again |
+| `claimed(N)` | save finished, nothing newer committed | `committed(N)` |
+| `claimed(N)` | process killed | stays `claimed`; the next hook claims N+1 |
+
+* I7.4 A save that started earlier never replaces one that started later (an async PreCompact against a Stop).
+* I7.5 The launcher's two routes make the same saves and say the same (`tests/test_hook_routes_agree.py`).
+  Invalid state: a route with a save or refresh of its own.
 
 ---
 
@@ -324,7 +367,10 @@ Modes (`READ_CACHE_MODES`): `shadow -> warn -> soft_block (default) -> block`, f
 | PreToolUse:Read, no entry | allow; record entry with `tool_use_id` |
 | same `tool_use_id` again (double-fired hook) | allow (F1b idempotency: double registration must not deny the user's first actual read) |
 | entry present, unchanged, eligible code file | soft_block: deny + inject structure map |
-| `record_file_edit` / PostToolUse invalidate | entry removed; next read is fresh |
+| `record_file_edit` / PostToolUse invalidate | the stored copy moves on only when the edit alone explains the file on disk; otherwise it is dropped and the next read is whole |
+| first full read of a large code file | the file comes whole and alone; maps of related files only with `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=1`. An outline for a cohort the user promoted stays on unless that is `0` |
+| picture, PDF or office file | allow, recorded, no note to the model |
+| the turn that held the read was removed by /rewind | same reset as a compaction; the read is allowed |
 | compaction scan positive | machine #8 reset |
 
 ---
@@ -341,6 +387,10 @@ manifest, newest-first.
 | match within window, entry file renderable | deny + hand back the exact `expand` command; savings logged once |
 | match within window, entry not renderable | keep scanning older entries |
 | any error | allow (fail open; the guard can only ever *add* a deny for a proven exact duplicate) |
+
+**Invariant:** the short repeat pointer goes only to the agent whose own earlier call is in the
+manifest (`agent` field). An entry of another agent, or one written before the field existed,
+is no match.
 
 ---
 
@@ -384,6 +434,20 @@ answers the common case with one `stat()` and no measure.py import.
 Long-lived artifacts (`.qlease` tombstones etc.) are reclaimed by machine #3 under the
 24h `_QLEASE_SWEEP_MARKER` throttle.
 
+**Where the computation starts reading** (`_measure/quality_resume.py`, `quality-resume-<sid>.json`
+beside the cache, written only under the cache's lease):
+
+| State | Event | Guard | To |
+|---|---|---|---|
+| `none` | scan reaches the end, or its time bound stops it | position is a line end | `stored(offset)` |
+| `stored(offset)` | refresh | version, device, inode, size and the 4 KB before `offset` match | reads on from `offset`; stored again after 64 KB of new lines |
+| `stored(offset)` | refresh | any of them differs, or the file is damaged | `none`: scan from the start |
+| any | cleanup of old session files | age | `none` |
+
+* I13.1 A resumed scan returns what a scan from the start returns.
+* I13.2 `offset` is never inside a line. Invalid state: a stored half line, whose rest would be misread.
+* Known limit: an edit in place further back than those 4 KB is not noticed. Hosts only append.
+
 ---
 
 ## 14. Keep-warm consent (`_measure/cache_policy.py`)
@@ -403,13 +467,19 @@ switch -> `TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=off` or `keepwarm_auto` false -> de
 `settings-unknown` (saved value or environment switch) -> `budget-off` (daily limit 0) -> then consent `enabled` or `keepwarm_auto` true. The
 environment is never a yes. Otherwise the default: `platform-gap` outside Claude Code or in a cloud session,
 `notice-needed` until `keepwarm_notice_usd` is saved (by the
-session-start runner, after the line went out), else on. `_enabled` applies the same rules in session, except
-that an older `enabled` consent stays headless only. Any refusal: no ping, no pause record, no watcher.
+session-start runner, after the line went out), else on. `_enabled` applies the same rules in session, and
+either yes covers it. The headless path starts with one more guard: `in-session-only` unless the user's own
+`config.json` holds `keepwarm_headless` true. Any refusal: no ping, no pause record, no watcher.
 `decide` then spends only what is left of `keepwarm_daily_usd` in 24 hours (`cap-money`), on both paths: the
 worst case must fit unless a subscription is proven (`bills_dollars`). A receipt above its reservation in
 the last 24 hours stops paid pings first (`cap-overrun`): the limit is checked before each ping and one
 long reply can pass it once. A paid ping then waits for the receipt of another paid ping, at most 10 minutes
 (`paid-in-flight`).
+
+Caps: at most 2 per pause, 4 per session and 8 per day. A miss is a ping that wrote the cache, or a ping that
+held while the person's next request (same model, within the kept hour) wrote it anyway: booked as a loss,
+`failed-proof` for that session from then on, and `model-stopped` while two sessions of the last 7 days hold a
+miss on that model. `MODELS_OFF` (`model-off`) is the one list that switches a model off; it is empty.
 
 The pitch is shown exactly once (`should_ask` only when api + unasked). `_keepwarm_set_consent`
 rejects unknown values so a typo can never read back as `unasked` and re-trigger the ask.
@@ -555,6 +625,626 @@ working, warming, lapsed}`; `reduceClock(state, event, now?)` is pure.
 | keep-warm refused | within 15s of expiry (`KEEP_WARM_MARGIN_MS`) | `canKeepWarm` false |
 
 (Recorded from public source; no desktop fixes in this workstream.)
+
+---
+
+## 20a. Tools loaded on demand (`_measure/tool_loading.py` + `desktop/.../tool-loading.ts`)
+
+Python decides and counts, off the hook hot path; the hooks module only acts on the
+decision. The policy file goes one way, the receipts go the other.
+
+**Tool, in the policy:** `FRONT <-> MOVED`
+
+| From | Guard | Next |
+|---|---|---|
+| FRONT | used in at most 5% of 20 or more sessions that carried it, or in none of 10 or more | MOVED |
+| MOVED | used in more than 10% of them, or under 10 such sessions left in the 30-day window | FRONT |
+| either | in `KEEP`, or an MCP tool | FRONT, always |
+
+**Hooks module, per process:** `IDLE -> (OFF | ARMED -> MOVED)`, never backwards
+
+| From | Guard | Next |
+|---|---|---|
+| IDLE | switched off, or the policy is absent, malformed, older than 45 days or has nothing to do | OFF: no hook registered |
+| IDLE | valid policy, read once at the first start event | ARMED: policy frozen for the process |
+| ARMED | a tool was moved or a name list shortened | MOVED: the receipt says which |
+
+**Saving, per session and per subagent:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+
+| Guard | Effect |
+|---|---|
+| no receipt, or no recorded request without the moved schemas | stays NONE |
+| both halves present | RECORDED once; replaying the queue adds nothing |
+| shorter name list, but the recorded sent text lacks the grouped names | that list earns nothing |
+| a request wrote the list again, and the one before had the same list and model | the moved schemas count at the write price, no charge for the cold list |
+| a tool loaded later, then a compaction | its charge ends there; loaded again, it is charged again |
+| a request found the list cold in any other case | read price, and the whole rewrite is charged |
+| subagent: its own waiting list does not name the tool the parent's receipt moved | stays NONE: it may never have had the tool |
+| request copied from another transcript (a fork) | counted only for the first session that claims it |
+
+**Invariants:** a tool is moved behind ToolSearch, never removed; every moved tool is
+announced by name; grouping drops no name; both `KEEP` sets are equal; any failure to read,
+parse or write leaves Claude Code's own behaviour.
+**Kill switch:** `TOKEN_OPTIMIZER_TOOL_LOADING=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
+
+---
+
+## 20b. Shared session listings (`desktop/.../prefix.ts`)
+
+The skill, agent and MCP listings ride in the system prompt, where the next session can
+read them from the cache.
+
+**Conversation, keyed by session id:** `UNDECIDED -> (SHARED | PLAIN)`. PLAIN is final, SHARED too once
+the section went out.
+
+| From | Guard | Next |
+|---|---|---|
+| UNDECIDED | first compose of an empty conversation whose setup was seen before | SHARED |
+| UNDECIDED | first compose of a resumed conversation recorded as SHARED, all its texts still held | SHARED |
+| UNDECIDED | anything else: unseen setup, switch off, damaged store, any error | PLAIN |
+| SHARED, section not sent yet | under 250 ms of hook time left | PLAIN |
+| SHARED, section sent, or conversation resumed | any amount of hook time left | SHARED, the section goes out again |
+
+**Saving, per session:** `NONE -> RECORDED`, always `[estimated]`, one row per first request
+
+| First request | Effect |
+|---|---|
+| no section in the prompt | stays NONE |
+| system prompt read from the cache | credited: write price minus read price |
+| system prompt written, or unclear | credited nothing |
+| a listing went out whole although the section held an older copy | charged, so the row can be negative |
+
+**Invariants:** a listing row is left out only after the section went out, and only when its text equals the section's, character
+for character; subagent rows are never touched; one conversation always sends the same section.
+**For every meter that reads listings:** in a SHARED conversation the transcript's `skill_listing`
+row says "(no content)", and the text is in the `prompt_snapshot` row that follows. Read the
+records through `shared_prefix_savings.shared_skills`, or the list looks as if it shrank to nothing.
+**Kill switch:** `TOKEN_OPTIMIZER_SHARED_PREFIX=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
+
+---
+
+## 20c. Prompt-guess pause (`desktop/.../suggestions.ts`)
+
+**Person:** `LEARNING <-> PAUSED`
+
+| From | Guard | Next |
+|---|---|---|
+| LEARNING | 40 guesses in a row on show while the person typed their own prompt | PAUSED |
+| PAUSED | every 20th offer | stays PAUSED, that guess is made |
+| any | a guess was used, or nearly so | LEARNING, count back to 0 |
+
+**Skipped guess:** `OWED -> BOOKED`, always `[estimated]`. The module forgets a skip only after
+the meter answers ok; one row per session and moment, so a repeated receipt adds nothing.
+
+**Invariants:** unanswered sessions are not evidence; a pause always probes; the store is
+edited by compare and swap; a damaged book reads as LEARNING at 0.
+**Kill switch:** `TOKEN_OPTIMIZER_SUGGESTION_PAUSE=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
+
+---
+
+## 20d. Skill-list hold (`desktop/.../skill-hold.ts`)
+
+Claude Code refills the room that name-only skills free. The hold cuts that regrown text back.
+
+**Person:** `EMPTY -> LEARNED`
+
+| From | Guard | Next |
+|---|---|---|
+| EMPTY | a listing arrives while no name-only entry of ours is in force | LEARNED: size and fingerprint per skill |
+| LEARNED | such a listing, at least as long, or any full one after 14 days | LEARNED again |
+
+**Invariants:** a sent entry is the host's own text or, byte for byte, what the book saw; a
+skill used lately is never cut; cutting twice changes nothing; a changed list size, a
+rewritten description or a damaged book leaves the host's text alone. It books nothing
+itself: the skill-list meter reads the shorter text Claude Code recorded.
+**Kill switch:** `TOKEN_OPTIMIZER_SKILL_HOLD=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
+
+---
+
+## 20e. Shell startup errors (`shell_noise.py`)
+
+A broken line in a shell startup file prints the same error above every Bash result. The first
+copy is shown whole, later identical ones become one line naming the file and lines.
+
+**Per context (session and agent):** `UNSEEN -> SEEN(block)`
+
+| From | Event and guard | Action | Next |
+|---|---|---|---|
+| UNSEEN | block at the very top, file in the home folder or `/etc` | result untouched; recorded only if the delivered text still starts with the block | SEEN |
+| SEEN | same block, short line is shorter | block replaced by the short line, saving logged | SEEN |
+| SEEN | block text differs | shown whole | UNSEEN for the new text |
+| SEEN | compaction or tool eviction in this context's transcript, more than 32 MiB unread, another transcript, unreadable state | shown whole, everything forgotten | UNSEEN |
+
+**Invalid:** SEEN without a delivered copy; a cut when the command itself touches a startup file
+or starts a login shell; a cut of any line the command printed; a cut with no transcript.
+**Crash:** state is replaced atomically, a lost write costs one more full copy.
+**Kill switch:** `TOKEN_OPTIMIZER_SHELL_NOISE=0`, or `TOKEN_OPTIMIZER_CARRY_SHRINK=0`.
+
+---
+
+## 20f. Lines already shown (`carry_result_shrink.py`, `carry_block_shrink.py`, `shown_lines.py`)
+
+An index of hashes of line windows that reached one context. Repeats are left out with a notice.
+
+**Per window:** `UNKNOWN -> SHOWN`
+
+| From | Event and guard | Next |
+|---|---|---|
+| UNKNOWN | the output reached the model whole: at most 30,000 characters and not cut by us afterwards | SHOWN |
+| UNKNOWN | the host shows only a stub, or a later step shortens this same output | UNKNOWN (this call's record is undone) |
+| SHOWN | same lines in a later result | SHOWN; left out, with a notice |
+| SHOWN | compaction found in this context's own transcript (a subagent has its own file) | UNKNOWN |
+| SHOWN | cannot tell: transcript missing, shorter or another one, more than 64 MiB unread, index from an older version | UNKNOWN |
+
+**Invariants:** when in doubt, show the lines. The notice gives file line numbers only after the
+range was compared with the file, otherwise it says "of this output". A leading number is a line
+number only if the command adds it (`cat -n`, `nl`, `bat`). Error lines always stay.
+**Kill switch:** `TOKEN_OPTIMIZER_CARRY_SHRINK=0`.
+
+---
+
+## 20g. Bash saving check (`compression_verify.py`)
+
+The hook logs a saving before the host has used the short text. The transcript shows later what
+the host really delivered.
+
+| From | Event and guard | Next |
+|---|---|---|
+| none | saving logged with a call id and a transcript | PENDING (hash of the short text) |
+| PENDING | transcript holds the short text | CONFIRMED: row deleted, saving stays |
+| PENDING | transcript holds the raw output, or the host's stub of it | VOID: row kept with `raw=1`, left out of every counted view |
+| PENDING | neither can be proven within 24 hours | EXPIRED: row deleted, saving stays as logged |
+
+**Invariants:** VOID is final; judging twice changes nothing; no output text is stored; at most
+8 transcripts and 16 MiB each per run.
+
+---
+
+## 20h. Skill-list policy (`skill_listing_apply.py`)
+
+Marks unused skills `"name-only"` under `skillOverrides` in the user's settings.json. **Off by
+default:** with names only, Claude picked the right skill 23 and 20 times out of 40, against 39 and
+40 with the full list. Once the user asks for it, it runs at most once a day after a session. `ALLOWED_TRANSITIONS` is the full table.
+
+**Policy:** `absent -> applying -> (applied | idle) -> reverting -> (reverted | opted_out | quarantined)`
+
+| From | Guard | Action | Next |
+|---|---|---|---|
+| absent, idle | automatic, and no full listing recorded from before the first change | nothing: the saving could never be shown | same |
+| absent, idle, applied | something to add or remove, settings backed up | write the plan (`pending_add_keys`, `pending_remove_keys`) | applying |
+| applying | settings unchanged since they were read | replace the file | applied, or idle when we own nothing |
+| applying | settings changed meanwhile, or the write was refused | leave the file | back to applied or idle |
+| applying | process died | the next run compares plan and file, then finishes | applied or idle |
+| any | not asked for (no `opt_in.json`, variable not `1`), automatic | what an earlier version applied is removed; otherwise nothing is written | opted_out, or absent |
+| applied, applying | user asks, opts out, or uninstalls | remove only our own `"name-only"` entries | reverting, then the target |
+| reverting | process died | finished before anything else may apply | the stored target |
+| reverted, opted_out, quarantined | automatic run | nothing | same |
+| reverted, opted_out, quarantined | user asks to apply | opt-out file removed, `opt_in.json` written, normal apply | applying |
+
+**Invariants:** the plan is on disk before settings.json changes, under the settings lock and the
+policy lock; no backup, no write; an entry the user wrote or changed is never touched or removed;
+an entry of ours that the user deleted is not added again by an automatic run; unreadable or linked
+settings, here or in a project, stop the run; `skillOverrides` is removed only if we created it.
+**Kill switch:** `TOKEN_OPTIMIZER_SKILL_LISTING_POLICY=0`, which also reverts at the next run.
+
+---
+
+## 20i. Upgrade correction of booked savings (`_measure/booked_correction.py`)
+
+Older versions booked savings that were not earned. The first savings summary after the upgrade
+checks them again, once per history.
+
+**Correction, per history:** `PENDING -> DONE`
+
+| From | Guard | Next |
+|---|---|---|
+| PENDING | every row and trim checked | DONE: receipt with rows, dollars, reasons and what could not be checked |
+| PENDING | 20 seconds of transcript reading used up | PENDING: what was found is stored. A page or report build goes on at once until DONE, with the usual rests; everything else leaves it to the next summary |
+| PENDING | any error, or the database is busy | PENDING: the summary shows the old figure |
+| DONE | - | DONE, no further work |
+
+**Invariant:** while PENDING, `costs_pending` is true: the page says "so far" and the short line shows no amount.
+What can never be checked, a transcript that cannot be read among it, is counted as unchecked and does not keep it PENDING.
+
+**Booked row:** `COUNTED -> VOID -> RESTORED`
+
+| From | Guard | Next |
+|---|---|---|
+| COUNTED | followed nudge whose compaction the transcript marks `auto` | VOID |
+| COUNTED | setup row for a session that started at or after its trim closed | VOID |
+| COUNTED | setup row of a session proven to run in another folder (`shop-old`, not `shop/old`) | VOID |
+| COUNTED | shortened Bash output that Claude Code had stored itself: booked as cut at 30,000 characters, exactly one Bash call fits it, and a longer file from that call is still there | VOID |
+| COUNTED | transcript gone, trigger not recorded, or session start unknown | COUNTED, reported as unchecked |
+| COUNTED | shortened Bash output without that proof | COUNTED |
+| VOID | `undo()` | RESTORED: counted again, and no later pass voids it |
+
+**Setup trim:** `OPEN -> CLOSED -> REOPENED`
+
+| From | Guard | Closed as of |
+|---|---|---|
+| OPEN | its audit backup is more than 7 days older than the change, or holds other text | the day it was booked, so it earns nothing |
+| OPEN | archived skill that the model never saw listed | the day it was booked |
+| OPEN | memory switched off, or the file is gone | the last write to settings or to the folder, the earlier of the two |
+| OPEN, CLOSED | a later session loaded the server that was switched off | the start of the first such session |
+| OPEN | removed text or setting is back | the last write to that file |
+| CLOSED | `undo()` | REOPENED: automatic checks leave it alone |
+
+**Invariants:** no savings row is deleted or changed; a void names the row by id, type and time,
+because ids can be reused; every total reads the counted view, which leaves voids out; the
+earliest close wins; running it twice changes nothing.
+**Kill switch:** none. It only corrects figures, and `undo()` reverses it.
+
+---
+
+## 20j. Shorter MCP guides (`_measure/listing_trim.py` + `desktop/.../listing-trim.ts`)
+
+A server this person hardly uses is announced with its opening sentence. Its whole guide
+arrives with the first of its tools that is loaded or called.
+
+**Server, in the policy:** `WHOLE <-> SHORT`
+
+| From | Guard | Next |
+|---|---|---|
+| WHOLE | used in at most 5% of 20 or more sessions that offered it, or in none of 10 or more | SHORT |
+| SHORT | used in more than 10% of them, or under 10 such sessions left in the window | WHOLE |
+
+**Guide, per session:** `WHOLE -> HELD -> GIVEN`, never backwards
+
+| From | Guard | Next |
+|---|---|---|
+| WHOLE | the policy names the server, the cut is worth making, the end of its text is certain, and the receipt holding the whole text is written | HELD |
+| WHOLE | any of those fails, or the policy is absent, malformed or older than 45 days | stays WHOLE |
+| HELD | first load or call of one of its tools | GIVEN: the whole text is handed over, once |
+| GIVEN | announced again after a compaction | stays GIVEN, announced whole |
+
+**Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+
+| Guard | Effect |
+|---|---|
+| no receipt, or the exact short text is not in Claude Code's own record | stays NONE |
+| both halves present | RECORDED once; a guide handed over is charged |
+| the request's own counters show it wrote the short text | that request counts at the write price, every other at the read price |
+
+**Invalid:** HELD without a receipt; HELD again after GIVEN; a fork earning a saving (it takes the
+text from the newest receipts and writes none); a subagent's listing or an agent description cut.
+**Invariants:** every line the policy does not name goes through untouched; any failure to read,
+parse or write leaves Claude Code's own text.
+**Kill switch:** `TOKEN_OPTIMIZER_LISTING_TRIM=0`. A running experiment ([holdout.md](holdout.md)) switches it off too. Texts shortened before it was set still arrive.
+
+---
+
+## 20t. Shorter skills after a compaction (`_measure/skill_bodies.py` + `desktop/.../skill-bodies.ts`)
+
+After a compaction Claude Code sends every skill used so far once more. An older long one goes
+out with its opening, headings and rule lines, and the path of the file that holds the rest.
+No skill file is ever changed.
+
+**Skill, in one process:** `WHOLE -> SHORT -> REOPENED`, never backwards
+
+| From | Guard | Next |
+|---|---|---|
+| WHOLE | 6,000 characters or more, not the skill used last (or it came back before), not on the keep list, its file still holds the same text, and the cut is 3,000 characters or more | SHORT |
+| WHOLE | any of those fails, or no policy file younger than 45 days | stays WHOLE |
+| SHORT | Claude reads the file, shows it in the shell or calls the skill | REOPENED: whole after every later compaction |
+
+**Skill, across sessions:** `OPEN -> WHOLE` when a finished session opened it again; `WHOLE -> OPEN`
+after 30 days without another one.
+
+**Feature, per person:** `OFF -> ON` only by the switch. While on, `ON -> PAUSED` when at least 5 sessions were booked in the last 30 days and
+together they lost money; `PAUSED -> ON` once those sessions are older than 30 days.
+
+**Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+
+| Guard | Effect |
+|---|---|
+| no receipt, or Claude Code's own record shows another length, other skills or no note | stays NONE |
+| both halves agree | RECORDED once; every skill opened again is charged with its text and one more request |
+
+**Invalid:** a skill missing from the list or under another name; SHORT without the path of a file
+that was just compared; anything cut in a subagent; a policy file holding text.
+**Invariants:** the same input gives the same output within a process; a list that does not read
+as expected goes out untouched; any failure to read or parse leaves Claude Code's own text.
+**Switch:** off by default; `TOKEN_OPTIMIZER_SKILL_BODIES=1` turns it on from the next session. Off
+means no policy file is written and the module leaves every list alone; what was shortened before
+is still counted, losses included.
+
+---
+
+## 20k. Lean restore after a compaction (`postcompact_restore.py`)
+
+**Session:** `ABSENT -> RESTORED_LEAN | RESTORED_PASSTHROUGH -> RESOLVED_*`
+
+| From | Guard | Next |
+|---|---|---|
+| any | a compaction restores a save, switch on | RESTORED_LEAN, generation + 1 |
+| any but RESTORED_LEAN | same, switch off | RESTORED_PASSTHROUGH |
+| RESTORED_LEAN | the savings pass finds the requests that followed | RESOLVED_MEASURED or RESOLVED_ESTIMATED |
+| RESTORED_LEAN | nothing was shortened, or no request followed | RESOLVED_ZERO_DELTA |
+| any | the state file is unreadable, a symlink or malformed | FAILED_CLOSED: no credit |
+
+**Invalid:** a saving without RESTORED_LEAN; a generation that goes down; text of the session in the file.
+**Invariants:** a line is summed up only when a recorded result closed it (`[x]`, a passed check, a proven
+fix, an agent marked `[finished]`); a continuation is dropped only when the restore or Claude Code's own
+summary already says it; failed checks, open items, rules and files stay whole.
+**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN=off`.
+
+---
+
+## 20k-2. Short note after a compaction, Claude Code (`postcompact_note.py`)
+
+**Session:** `ABSENT -> PENDING -> CLAIMED -> ABSENT`. The state is the file's ending.
+
+| From | Guard | Next |
+|---|---|---|
+| any | SessionStart after a compaction, the save holds a rule, open work, an unconfirmed fix or a command that ran | PENDING |
+| any | the same, but the save holds none of these | ABSENT |
+| PENDING | first tool call or prompt of the main session, one rename wins | CLAIMED |
+| CLAIMED | the note was written, or the summary already says every line | ABSENT |
+| CLAIMED, older than 30 s | next prompt, and the transcript does not show the note | delivered, ABSENT |
+| any | older than two days | ABSENT, swept at the next compaction |
+
+**Invalid:** two notes for one compaction; a note in a subagent; a credit for the text no longer sent.
+**Invariants:** a rule that neither the summary nor a kept message says is always sent, whatever its length;
+when the summary cannot be read, every line that was put aside goes out. The commands come last, so a cut
+at the end never takes a rule.
+**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN=off` brings back the long note at SessionStart. Other
+hosts, and Claude Code with `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=on`, keep 20k.
+
+---
+
+## 20l. Re-read ranges after a compaction (`postcompact_reread.py`)
+
+**Session:** `ABSENT -> POSTCOMPACT_ACTIVE`, FAILED_CLOSED on any unreadable state.
+
+**File, while active:** `ELIGIBLE -> STEERED_ONCE -> (RANGED_FOLLOWED | INSISTED_FULL) -> RESOLVED_*`
+
+| From | Guard | Next |
+|---|---|---|
+| ELIGIBLE | the file changed, or is small | PASSTHROUGH_CHANGED or PASSTHROUGH_SMALL: Read untouched |
+| ELIGIBLE | steering switched on, whole Read of an unchanged file | STEERED_ONCE |
+| ELIGIBLE or STEERED_ONCE | a Read with a range | RANGED_FOLLOWED |
+| STEERED_ONCE | a second whole Read | INSISTED_FULL: allowed |
+| RANGED_FOLLOWED | a whole Read later | WIDENED_FULL: allowed, earns nothing |
+
+**Invalid:** a second steer of one file in one epoch; a steer of a changed file or a ranged Read.
+**Invariants:** the range list costs no extra turn; steering is off by default; no file content is stored.
+**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_GUIDE=off` stops the list; `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=on` opts in to steering.
+
+---
+
+## 20m. Queue that books session savings (`_measure/lever_materialize.py`)
+
+Session end or a collect drops a small job file. A detached worker or a collect turns it into
+savings rows. A session that stays open is counted too: later counts bring its rows up to date.
+
+**Job:** `WRITING -> PENDING -> (APPLIED | CANCELED) -> CLEANED`, or `FAILED`
+
+| From | Guard | Next |
+|---|---|---|
+| none | session ended, or a collect read a changed session; the job id is a hash of session, transcript path, size and time | WRITING (`.writing` file) |
+| WRITING | flushed to disk | PENDING (renamed to `.pending`) |
+| WRITING | its process died | file swept by the next drain |
+| PENDING | transcript has usage of its own | APPLIED: rows and receipt in one transaction |
+| PENDING | transcript missing, empty, or its requests were counted in another session | CANCELED: receipt only |
+| PENDING | database locked or busy | PENDING, the attempt is not counted |
+| PENDING | any other error | PENDING with one more attempt; FAILED (`.failed`, message on stderr) at the 5th |
+| PENDING | file is not a valid job | FAILED |
+| APPLIED, CANCELED | committed | CLEANED: `.pending` removed |
+
+**Open session:** `none -> WAITING -> queued`. The collect after a turn reads the session seconds
+after its last line and leaves a note (`.waiting`, one per transcript) instead of a job.
+
+| From | Guard | Next |
+|---|---|---|
+| none | collect after a turn, transcript changed within 5 minutes | WAITING |
+| WAITING | another turn | WAITING, the first note's time stays |
+| WAITING | any collect: the transcript is quiet for 5 minutes, or the note is 30 minutes old | queued as PENDING, note removed |
+| WAITING | a collect that does not follow a turn | queued as PENDING, note removed |
+| WAITING | transcript gone or note damaged | note removed |
+
+**Invariants:** a receipt exists for every finished job, so a crash between commit and removal
+books nothing twice; rows carry a unique key per session and lever; a request is credited to one
+session only; hooks never drain the queue.
+
+---
+
+## 20n. Cache lifetime per kind of session (`cache_ttl_cohorts.py`, `cache_ttl_launch.py`)
+
+Chooses the 5-minute cache for a kind of session only when past sessions of that kind prove it
+pays. Off by default. `record_segment_observation` has no caller yet, so in practice every kind
+stays in COLD_START.
+
+**Kind of session:** `COLD_START -> (PROBING_1H | ACTIVE_5M) -> SHUTOFF`
+
+| From | Guard | Next |
+|---|---|---|
+| COLD_START | fewer than 5 finished sessions, each ended over an hour ago | COLD_START: 1 hour |
+| COLD_START, PROBING_1H, ACTIVE_5M | the gain clears 1.5 times the loss, also at the unlucky end of both 95% bounds | ACTIVE_5M |
+| COLD_START, PROBING_1H, ACTIVE_5M | it does not | PROBING_1H: 1 hour |
+| COLD_START, PROBING_1H, ACTIVE_5M | the 5-minute sessions so far lost money in total | SHUTOFF: 1 hour |
+| SHUTOFF | `reset_cohort_shutoff` | COLD_START |
+
+OVERRIDDEN is only a reported view, never stored: another host, unreadable settings, a lifetime
+the user set, or the switch off. A damaged state file means 1 hour.
+
+**Launch receipt:** `LAUNCHED -> BOUND -> CREDITED`, or `LAUNCHED -> CANCELED`
+
+| From | Guard | Next |
+|---|---|---|
+| none | kind is ACTIVE_5M and Token Optimizer starts the process itself | LAUNCHED, or BOUND if the session id is known |
+| LAUNCHED | the session reports its id | BOUND |
+| LAUNCHED | the process never started | CANCELED |
+| BOUND | saving booked | CREDITED |
+
+**Invariants:** settings.json is never written; interactive and resumed sessions never get 5
+minutes; no BOUND receipt, no credit; every write raises `generation`; a loss always reaches its
+kind, also after that kind left ACTIVE_5M.
+**Kill switch:** on only with `TOKEN_OPTIMIZER_CACHE_TTL_COHORT=1` or config `cache_ttl_cohort_mode`.
+
+---
+
+## 20o. MCP cache stability (`mcp_cache_stability.py`)
+
+Finds servers that break the shared cache between sessions, and books what turning one off saved.
+
+**Server, recomputed on every run; the first match wins:**
+
+| Guard, over sessions that start within an hour of each other | State |
+|---|---|
+| connects after the first request | LATE_CONNECT |
+| there in some sessions, missing in others | FLAPPING_SET |
+| tool list or descriptions differ | TOOL_DRIFT |
+| instructions differ | INSTRUCTIONS_DRIFT |
+| only the order differs | REORDERED_ONLY |
+| none of these | STABLE |
+
+Turning a server off is offered only for LATE_CONNECT, FLAPPING_SET and INSTRUCTIONS_DRIFT, and
+only if it was not used in the window.
+
+**Scan cache:** `EMPTY -> READY(generation)`. An entry counts only while file size and time match.
+A damaged or linked cache file means a full scan.
+
+**Saving, per session after the change:** `NONE -> MEASURED`
+
+| Guard | Result |
+|---|---|
+| no approved change, or it was undone | NONE |
+| the server is still there, or no follow-on session was seen while it was on | NONE |
+| the first request reuses more than such sessions did with the server on | MEASURED: only the extra part, once per session |
+
+The keep-warm verdict in the report (OFF, TRIPPED, COLD_START, PREFIX_UNSTABLE,
+CALIBRATED_ABSTAIN, ELIGIBLE_PING) is advice. It is never stored and sends nothing.
+**Kill switch:** nothing changes without approval in `apply-safe`; its undo ends the credit.
+
+---
+
+## 20p. Setup trims (`_measure/structural_ledger.py`, `_measure/trim_truth.py`)
+
+One record per thing taken out of the setup. It earns in each later session that would have
+loaded it, for as long as it stays out.
+
+**Trim:** `OPEN -> CLOSED -> REOPENED`, or `VOID`
+
+| From | Guard | Next |
+|---|---|---|
+| none | an approved `apply-safe` change, or an audit change proven by its own backup | OPEN, measured |
+| none | an item shrank and nothing proves it was us | OPEN, unattributed: shown, never added up |
+| none | the owner states an older change | OPEN, estimated |
+| OPEN | the item is back, its file no longer loads, or its backup proves nothing | CLOSED (dates: 20i) |
+| CLOSED | undo of the upgrade correction | REOPENED |
+| any | the import that brought it in was reverted | VOID: never earns |
+
+**Invariants:** records are only appended; the state is worked out from all of them; a session
+that starts on or after the close earns nothing; the first snapshot of an install is never
+taken again; growth elsewhere never reduces a trim.
+
+---
+
+## 20q. Duplicate-rule offers (`prefix_instruction_levers.py` + `instruction_audit.py`)
+
+A paragraph that stands in two always-loaded instruction files is paid for twice. The lower
+file can give up its copy, only after the person approves.
+
+**Paragraph, per preview:** `(KEEP | FREE | ASK)`
+
+| Guard | State |
+|---|---|
+| no other copy the model reads: it is in an HTML comment, in a `claudeMdExcludes` file, or missing | KEEP: no offer |
+| another live copy, and this file is not shared through git | FREE: offered, preselected |
+| another live copy in the same repository, so a clone keeps it | FREE |
+| this file is shared through git and every other copy is outside that repository | ASK: offered only when nothing in the file is FREE, never preselected, says who loses the rule |
+| git cannot say whether the file is shared | ASK |
+
+**File:** `CLEAN -> PREVIEWED -> BACKUP_WRITTEN -> APPLIED -> UNDONE`
+
+| From | Guard | Next |
+|---|---|---|
+| CLEAN | preview; writes nothing | PREVIEWED |
+| PREVIEWED | approved token matches a fresh plan, and each copy that stays is unchanged | BACKUP_WRITTEN |
+| PREVIEWED | the file, a copy that stays, or the sharing changed | CLEAN: nothing is written |
+| BACKUP_WRITTEN | atomic replace, read back | APPLIED: one saving row opens |
+| BACKUP_WRITTEN | crash after the replace | the pending receipt still undoes it |
+| APPLIED | undo, and the file is as we left it | UNDONE: the row closes |
+| APPLIED | the paragraph is back in the file | the row closes (`trim_truth.settle`) |
+
+**Invariants:** the plan token covers preselected offers only, so an ASK offer never blocks the
+others and is applied only when named with `--only`; text in a comment is never removed;
+symlinked files are never written. Tests: `tests/test_dedupe_live_copies.py`,
+`tests/test_instruction_audit.py`.
+
+---
+
+## 20r. Warm hook worker (`hook_client.pl` + `hook_worker.py`)
+
+One firing, seen from the client: `CONNECTING -> ASKED -> OFFERED -> COMMITTED -> DONE`. From each of
+the first three, any failure goes to `ORDINARY`, the path without a worker. After `COMMITTED` only
+an answer that nothing ran leads there.
+
+* I20r.1 A hook never runs on both paths. Invalid transition: `COMMITTED -> ORDINARY` without that answer.
+* I20r.2 No module of the plugin survives from one firing into the next.
+* I20r.3 The worker starts the entry file the launcher would have started (short or long route).
+  Invalid state: a worker that always takes one of them.
+
+Transitions, crash behaviour at each step, the worker's own lifetime and its limits:
+[state-machines/hook-worker.md](state-machines/hook-worker.md).
+
+---
+
+## 20s. Rows already sent (`desktop/.../hooks/sent-rows.ts`)
+
+Claude Code asks a mod that is new or was updated about rows of a resumed conversation once more.
+A row the model already read must go out as it was sent: a thinking block is bound to
+everything before it, and the cache is lost from the first change on.
+
+**Conversation, per process:** `FRESH`, or `SENT -> FRESH`
+
+| From | Guard | Next |
+|---|---|---|
+| (met) | no answer in it yet | FRESH: tool lists, MCP guides, skill lists and skill texts may go out short |
+| (met) | an answer in it (resumed, forked, or this mod loaded, updated or reloaded since), or it cannot be read | SENT: every row goes out as it stands |
+| SENT | a compaction of the main conversation | FRESH, for the main conversation |
+
+**Invalid:** SENT after FRESH in one process without a reload; a subagent's compaction freeing any row.
+**Cost:** a conversation from before an update saves nothing on these rows until its next compaction.
+
+---
+
+## 20u. Resumes logged by 5.11.4 to 5.13.0 (`_measure/lean_resume_receivers.py`, `lean_resume_carry.py`)
+
+Up to 5.12.4 their note used an older wording, and up to 5.13.0 their row a size that is not usable: every cache write of the old session.
+
+**Row:** `LOGGED -> SEARCHED -> (DELIVERED | AMBIGUOUS | NOT FOUND) -> (COUNTED | NOT COUNTED)`
+
+| From | Guard | Next |
+|---|---|---|
+| LOGGED | every main transcript that could hold the note was searched for every wording in `NOTES` | SEARCHED |
+| SEARCHED | the note is in exactly one other session within three minutes | DELIVERED |
+| SEARCHED | in several sessions, or in none | AMBIGUOUS, NOT FOUND: $0 |
+| DELIVERED | the old session sent nothing afterwards, its last request has a price, the size is above zero | COUNTED |
+| DELIVERED | anything else, or a transcript is gone | NOT COUNTED: $0 |
+
+**Size:** the last context of the old session, less what every session loads, less the note. **Price:** a cache
+read within an hour, after that a one hour cache write; later requests as for rows logged today, up to the first compaction.
+**Invalid:** the stored size in an amount; a wording taken out of `NOTES`; a note written with other words than `NOTES[0]`.
+**Invariants:** older rows and rows logged today keep separate scan records (`older:` in front), so this search never takes back
+a receiver already proven; it reads only transcripts from the time of these rows.
+
+**Search:** `OPEN -> SEARCHING -> CLOSED`, once per installation (`older_resumes_searched` in `token_optimizer_meta`)
+
+| From | Guard | Next |
+|---|---|---|
+| no older row | none | CLOSED, no transcript is looked at |
+| OPEN | a page or report build, before it adds anything up | SEARCHING |
+| SEARCHING | stopped, or 10 seconds with a person waiting | OPEN; every file already read stays read |
+| SEARCHING | through all files | CLOSED, also when some grew, vanished or could not be read |
+| CLOSED | a day later, in the next build | looks for files indexed since; the page stays complete meanwhile |
+
+**While OPEN** the page says that older sessions are still being checked and shows no total as final, because the notes
+are charged already and their savings are not found yet. A session end only counts what is left and starts the background build.
+**Invalid:** this search in a hook, at a session end or while collecting; a ledger locked while the search rests.
+**Other side of the same gap:** notes printed as plain text at SessionStart and UserPromptSubmit are charged like
+the others (`session_effect.py`, scan format 7); plain text of other events does not reach the model and costs nothing.
+**Kill switch:** none, nothing is written into a session.
 
 ---
 
@@ -751,9 +1441,23 @@ for approval before any public issue is filed.
 | LeaseLock | `tests/test_leaselock_acquire_free_retry.py`, `tests/test_reclaim_sweep_serialization.py`, `tests/test_concurrency_perf_hardening.py` |
 | Sweeper | `tests/test_reclaim_sweep_serialization.py` |
 | Flush/backfill | `tests/test_stuck_session_compact_restore_budget.py`, `tests/test_sessionend_fossil_reconcile.py` |
-| Consent gate | `tests/test_consent_gate_race_window.py` |
+| Consent gate | `tests/test_consent_gate_race_window.py`, `tests/test_consent_fast_route.py` |
 | Keep-warm arm dedup (K1) | `tests/test_keepwarm_arm_dedup.py` |
 | Read-cache reset epoch (K2) | `tests/test_read_cache_reset_epoch_race.py`, `tests/test_read_cache_reset_epoch_integration.py` |
 | Antigravity rollup lease (K3) | `tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails`, `::test_stop_fails_closed_when_lease_touch_raises`, `::test_stop_still_spawns_when_lease_writeable` |
+| Tools loaded on demand (20a) | `tests/test_tool_loading.py`, `desktop/token-optimizer-desktop/tests/pure/tool-loading.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/tool-loading.test.ts` |
+| Rows already sent (20s) | `desktop/token-optimizer-desktop/tests/engine/sent-rows.test.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts`, `desktop/token-optimizer-desktop/tests/pure/sent-rows.spec.ts` |
+| Shared session listings (20b) | `tests/test_shared_prefix_savings.py`, `desktop/token-optimizer-desktop/tests/pure/prefix.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/prefix.test.ts` |
+| Prompt-guess pause (20c) | `tests/test_suggestion_savings.py`, `desktop/token-optimizer-desktop/tests/pure/suggestions.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/suggestions.test.ts` |
+| Skill-list hold (20d) | `desktop/token-optimizer-desktop/tests/pure/skill-hold.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts` |
+| Shell startup errors (20e) | `tests/test_shell_noise.py` |
+| Lines already shown (20f), Bash saving check (20g) | `tests/test_shrink_shown_truth.py`, `tests/test_carry_result_shrink.py` |
+| Skill-list policy (20h) | `tests/test_skill_listing_policy.py`, `tests/test_skill_listing_delivery.py`, `tests/test_skill_listing_integration_review.py` |
+| Upgrade correction (20i) | `tests/test_booked_correction.py`, `tests/test_meter_review.py` |
+| Queue that books session savings (20m) | `tests/test_lever_materialize.py`, `tests/test_every_saving_reaches_the_total.py` |
+| Cache lifetime (20n) | `tests/test_cache_ttl_causal_cohorts.py`, `tests/test_cache_ttl_launch_delivery.py`, `tests/test_cache_ttl_integration_review.py` |
+| MCP cache stability (20o) | `tests/test_mcp_cache_stability.py`, `tests/test_meter_review.py` |
+| Setup trims (20p) | `tests/test_structural_ledger.py`, `tests/test_meter_review.py`, `tests/test_booked_correction.py` |
+| Duplicate-rule offers (20q) | `tests/test_dedupe_live_copies.py`, `tests/test_instruction_audit.py` |
 
 New regression tests added by this workstream are listed here as they land.

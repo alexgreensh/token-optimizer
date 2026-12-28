@@ -158,7 +158,7 @@ def test_ensure_health_daemon_update_runs_after_html_heal(m):
     regen blew the budget."""
     src = _split_inspect_source(m.run_ensure_health)
     heal_at = src.index("_spawn_detached_dashboard_selfheal(force=True, hook_timeout=False)")
-    daemon_at = src.index('TOKEN_OPTIMIZER_DAEMON_VERSION = "')
+    daemon_at = src.index("dashboard_restart.refresh_due(")
     assert heal_at < daemon_at, "HTML heal must precede the daemon-script update"
     # And the daemon update actually regenerates the script when the marker drifts.
     assert "_generate_daemon_script()" in src
@@ -317,11 +317,11 @@ def test_ensure_health_guards_spawn_with_herd_lock(m):
     assert guard_at < spawn_at, "the herd guard must gate the spawn, not follow it"
 
 
-def test_heal_spawn_due_fails_open(m, monkeypatch):
-    """Fail-OPEN: if the marker filesystem op raises unexpectedly, spawn anyway.
-    A missed dedup costs one extra rebuild; skipping the heal would reintroduce
-    the stale-dashboard bug this whole branch exists to kill."""
+def test_heal_spawn_due_fails_closed(m, monkeypatch):
+    """Fail-CLOSED (D7): if the marker filesystem op raises OSError (unwritable
+    or degraded SNAPSHOT_DIR), suppress the detached spawn instead of entering
+    a per-hook spawn storm (matching the Antigravity and Cursor throttle rule)."""
     def _boom(*a, **k):
         raise OSError("disk gone")
     monkeypatch.setattr(m.os, "open", _boom)
-    assert m._dashboard_heal_spawn_due() is True
+    assert m._dashboard_heal_spawn_due() is False

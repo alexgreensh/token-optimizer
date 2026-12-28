@@ -59,7 +59,7 @@ MUTATIONS = [
     ("#264 a stale lock from a dead compile is never taken over",
      [LOCKS],
      RUNNER,
-     [("            if age < _COLD_COMPILE_LOCK_STALE_S:\n                return False\n",
+     [("            if time.time() - st.st_mtime < _COLD_COMPILE_LOCK_STALE_S:\n                return False\n",
        "            return False\n")]),
 
     ("#264 Stop waits for the compile past the host's 15 s timeout",

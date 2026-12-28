@@ -40,6 +40,8 @@ def cache_health(f, days, fresh):
         except (TypeError, ValueError):
             pass
     result = f._get_cache_ttl_waste(days=days)
+    if result.get("refresh_pending"):
+        return result
     try:
         record = dict(result)
         record['_cached_ts'] = f.time.time()

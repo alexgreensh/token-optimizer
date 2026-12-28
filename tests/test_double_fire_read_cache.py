@@ -307,7 +307,8 @@ def _run_read_cache(snapshot_dir: Path, payload: dict, extra_env: dict | None = 
     env.setdefault("TOKEN_OPTIMIZER_FIRST_READ_SHADOW", "1")
     if extra_env:
         env.update(extra_env)
-    return subprocess.run(
+    from read_delivery_fixture import finish_allowed
+    result = subprocess.run(
         [sys.executable, str(READ_CACHE)],
         input=json.dumps(payload),
         capture_output=True,
@@ -315,6 +316,7 @@ def _run_read_cache(snapshot_dir: Path, payload: dict, extra_env: dict | None = 
         env=env,
         timeout=60,
     )
+    return finish_allowed(result, payload, env)
 
 
 def _parse_stdout(out: str) -> dict | None:

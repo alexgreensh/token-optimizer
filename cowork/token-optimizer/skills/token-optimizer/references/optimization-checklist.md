@@ -351,7 +351,7 @@ These save more than config changes over a full day of usage.
 **Target**: Keep context lean, extend productive session length
 
 **Rules**:
-- [ ] Compact earlier than the default when sessions run long: on 1M models auto-compact fires at about 967K tokens, and on 200K models near the context limit. Set a lower window with `/autocompact <n>` (100K-1M, saved per model; `/autocompact auto` restores the tuned window) or the `autoCompactWindow` setting. `measure.py compact-advice` estimates from your own history whether an earlier window pays off
+- [ ] Compact earlier than the default when sessions run long: on 1M models auto-compact fires at about 367K tokens, and on 200K models near the context limit. Set a lower window with `/autocompact <n>` (100K-1M, saved per model; `/autocompact auto` restores the tuned window) or the `autoCompactWindow` setting. `measure.py compact-advice` estimates from your own history whether an earlier window pays off
 - [ ] Run `/compact` at natural breakpoints (after commit, after feature)
 - [ ] Run `/clear` between unrelated topics (cheaper than compact, no summary overhead)
 - [ ] Check `/context` periodically to know your fill level

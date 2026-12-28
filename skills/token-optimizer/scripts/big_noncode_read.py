@@ -37,10 +37,15 @@ from path_privacy import read_hint, safe_path, shown_place
 from plugin_env import is_v5_flag_enabled
 
 try:
-    from token_estimate import estimate_tokens
+    from token_estimate import estimate_host_billed_tokens, estimate_tokens, size_content
 except ImportError:  # pragma: no cover
     def estimate_tokens(text: str) -> int:
         return max(1, len(text.encode("utf-8", errors="replace")) // 4) if text else 0
+
+    def estimate_host_billed_tokens(value: Any, **_kw: Any) -> int:
+        return estimate_tokens(value if isinstance(value, str) else "")
+
+    size_content = None
 
 # Conservative thresholds
 MIN_BYTES = 40 * 1024           # 40 KiB floor for lockfiles/logs/csv/jsonl/minified/generated
@@ -768,7 +773,13 @@ def build_big_noncode_preview(
         return None
 
     body, next_offset = builder(content, file_path, lines)
-    orig_tokens = estimate_tokens(content)
+    if size_content is not None:
+        orig_sized = size_content(content, ext=Path(file_path).suffix)
+        if orig_sized.media_blocks > 0 and orig_sized.text_tokens < (MIN_BYTES // 4):
+            return None
+        orig_tokens = orig_sized.total_tokens
+    else:
+        orig_tokens = estimate_host_billed_tokens(content, ext=Path(file_path).suffix)
     if orig_tokens <= 0:
         return None
 
@@ -801,17 +812,16 @@ def build_big_noncode_preview(
     if len(preview_text) > max_chars:
         # Never silently truncate away log/SARIF error lines; fail open instead.
         return None
-    from emit_safety_gate import gate_or_none as _emit_gate
-    if _emit_gate(content, preview_text, feature=FEATURE_NAME, tool_name="Read", require_expand=bool(archive_key)) is None:
-        return None
-
     reason = (
         f"{name} is a large non-code {file_kind} ({size_kb:.1f} KB, ~{orig_tokens:,} tokens); "
         f"served structured preview. Call Read with offset/limit, use expand, or re-Read for full file."
     )
-    preview_tokens = estimate_tokens(reason) + estimate_tokens(preview_text)
+    preview_tokens = estimate_host_billed_tokens(reason) + estimate_host_billed_tokens(preview_text)
     ratio = 1.0 - (preview_tokens / orig_tokens)
     if ratio < MIN_SAVINGS_RATIO:
+        return None
+    from emit_safety_gate import gate_or_none as _emit_gate
+    if _emit_gate(content, preview_text, feature=FEATURE_NAME, tool_name="Read", require_expand=bool(archive_key)) is None:
         return None
 
     return {
@@ -889,7 +899,8 @@ def try_big_noncode_read(
             else Path(file_path).read_text(encoding="utf-8", errors="replace")
         )
 
-        # Archive full original BEFORE emitting preview; fail open if archive fails
+        # Build & validate preview BEFORE archiving so rejected previews never
+        # consume protected archive capacity.
         from archive_result import (
             archive_entry_exists,
             archive_original,
@@ -897,6 +908,29 @@ def try_big_noncode_read(
         )
 
         key = derive_archive_key(session_id, file_path, stat.st_mtime_ns)
+        cap = STRICT_PREVIEW_CHARS if save_hook_context_enabled else MAX_PREVIEW_CHARS
+        result = build_big_noncode_preview(
+            file_path, content, kind=kind, archive_key=key, max_chars=cap
+        )
+        if result is None:
+            return False
+
+        # This is a substitution. Only a real full result can retire its debit.
+        from read_evidence import HOST_READ_BYTES, avoidable_tokens
+        avoided = avoidable_tokens(size, result["orig_tokens"])
+        net_saved = max(0, avoided - result["preview_tokens"])
+        if emit_fn is None or (not net_saved and size <= HOST_READ_BYTES):
+            return False
+        entry["ranges_seen"] = []
+        entry["pending_read"] = ""
+        entry["recovery"] = json.dumps([FEATURE_NAME, net_saved, result["preview_tokens"]])
+        entry["last_replacement_type"] = REPLACEMENT_TYPE
+        entry["tokens_est"] = result["preview_tokens"]
+        verify_upsert = (
+            (lambda _p: bool(store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)))
+            if store is not None
+            else None
+        )
         if (
             archive_original(
                 content,
@@ -906,30 +940,14 @@ def try_big_noncode_read(
                 quiet=quiet,
                 file_path=file_path,
                 language=kind,
+                verify_fn=verify_upsert,
             )
             is None
         ):
             return False
         if not archive_entry_exists(session_id, key):
             return False
-
-        cap = STRICT_PREVIEW_CHARS if save_hook_context_enabled else MAX_PREVIEW_CHARS
-        result = build_big_noncode_preview(
-            file_path, content, kind=kind, archive_key=key, max_chars=cap
-        )
-        if result is None:
-            return False
-
-        # Escape hatch: store a non-empty sentinel range [[-1, -1]] (empty []
-        # falls back to [[0, 0]] in read_cache.py) so a second full Read sees
-        # range_covered == False and returns the entire file whole.
-        entry["ranges_seen"] = [[-1, -1]]
-        entry["last_replacement_type"] = REPLACEMENT_TYPE
-        entry["tokens_est"] = result["orig_tokens"]
-        if store is not None:
-            store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)
-
-        net_saved = max(0, result["orig_tokens"] - result["preview_tokens"])
+        emit_fn("deny", result["reason"], result["context"])
         if log_decision_fn is not None:
             log_decision_fn(
                 "block",
@@ -956,31 +974,13 @@ def try_big_noncode_read(
         # and compression_events (ratio telemetry, excluded from double-count)
         # per docs/METHODOLOGY.md Section 3.1. Re-expanding the archive debits
         # via tool_archive_reexpand in savings_events (R8).
-        if log_savings_fn is not None and net_saved > 0:
+        if log_savings_fn is not None:
             try:
-                log_savings_fn(
-                    FEATURE_NAME,
-                    net_saved,
-                    session_id,
-                    f"{safe_path(Path(file_path).name)}:{kind}:archive={key}",
-                )
+                name = safe_path(Path(file_path).name)
+                log_savings_fn(FEATURE_NAME, net_saved, session_id, f"{name}:{kind}:archive={key}",
+                               compression=(avoided, result["preview_tokens"], f"Read:{kind}:{name}"))
             except Exception:
                 pass
-        try:
-            from compression_log import log_compression_event
-            log_compression_event(
-                feature=FEATURE_NAME,
-                session_id=session_id,
-                command_pattern=f"Read:{kind}:{safe_path(Path(file_path).name)}",
-                tier="measured",
-                verified=True,
-                quality_preserved=True,
-                detail=f"kind={kind} size_bytes={size} archive={key}",
-                original_tokens=result["orig_tokens"],
-                compressed_tokens=result["preview_tokens"],
-            )
-        except Exception:
-            pass
 
         if not quiet:
             print(
@@ -990,8 +990,6 @@ def try_big_noncode_read(
                 file=sys.stderr,
             )
 
-        if emit_fn is not None:
-            emit_fn("deny", result["reason"], result["context"])
         return True
     except Exception:
         return False

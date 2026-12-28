@@ -35,6 +35,9 @@
     "codex-skill",
     "codex-state",
     "codex-status-line",
+    "cohort-env",
+    "cohort-launch",
+    "cohort-purge-unapplied",
     "cohorts",
     "collect",
     "compact-advice",
@@ -158,6 +161,9 @@
     "version"
   ],
   "post_base_commands": [
+    "cohort-env",
+    "cohort-launch",
+    "cohort-purge-unapplied",
     "coverage-replay",
     "file-refetch",
     "mod-action",
@@ -2103,6 +2109,30 @@
       "lhs": "args[0]",
       "values": [
         "pilot-report"
+      ]
+    },
+    {
+      "line": 64371,
+      "expression": "args[0] == 'cohort-env'",
+      "lhs": "args[0]",
+      "values": [
+        "cohort-env"
+      ]
+    },
+    {
+      "line": 64371,
+      "expression": "args[0] == 'cohort-launch'",
+      "lhs": "args[0]",
+      "values": [
+        "cohort-launch"
+      ]
+    },
+    {
+      "line": 64371,
+      "expression": "args[0] == 'cohort-purge-unapplied'",
+      "lhs": "args[0]",
+      "values": [
+        "cohort-purge-unapplied"
       ]
     }
   ],
@@ -4236,6 +4266,27 @@
       "expression": "args[0] == 'pilot-report'",
       "argv": [
         "pilot-report"
+      ],
+      "line": 64371
+    },
+    {
+      "expression": "args[0] == 'cohort-env'",
+      "argv": [
+        "cohort-env"
+      ],
+      "line": 64371
+    },
+    {
+      "expression": "args[0] == 'cohort-launch'",
+      "argv": [
+        "cohort-launch"
+      ],
+      "line": 64371
+    },
+    {
+      "expression": "args[0] == 'cohort-purge-unapplied'",
+      "argv": [
+        "cohort-purge-unapplied"
       ],
       "line": 64371
     }
@@ -19092,6 +19143,183 @@
       "stdout": "cli-pilot-report---help/stdout",
       "stderr": "cli-pilot-report---help/stderr",
       "side_effects": "cli-pilot-report---help/effects.json"
+    },
+    {
+      "id": "cli-cohort-env",
+      "entry": "cli",
+      "argv": [
+        "cohort-env"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-env/stdout",
+      "stderr": "cli-cohort-env/stderr",
+      "side_effects": "cli-cohort-env/effects.json"
+    },
+    {
+      "id": "cli-cohort-env---json",
+      "entry": "cli",
+      "argv": [
+        "cohort-env",
+        "--json"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-env---json/stdout",
+      "stderr": "cli-cohort-env---json/stderr",
+      "side_effects": "cli-cohort-env---json/effects.json"
+    },
+    {
+      "id": "cli-cohort-env---quiet",
+      "entry": "cli",
+      "argv": [
+        "cohort-env",
+        "--quiet"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-env---quiet/stdout",
+      "stderr": "cli-cohort-env---quiet/stderr",
+      "side_effects": "cli-cohort-env---quiet/effects.json"
+    },
+    {
+      "id": "cli-cohort-env---help",
+      "entry": "cli",
+      "argv": [
+        "cohort-env",
+        "--help"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-env---help/stdout",
+      "stderr": "cli-cohort-env---help/stderr",
+      "side_effects": "cli-cohort-env---help/effects.json"
+    },
+    {
+      "id": "cli-cohort-launch",
+      "entry": "cli",
+      "argv": [
+        "cohort-launch"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-launch/stdout",
+      "stderr": "cli-cohort-launch/stderr",
+      "side_effects": "cli-cohort-launch/effects.json"
+    },
+    {
+      "id": "cli-cohort-launch---json",
+      "entry": "cli",
+      "argv": [
+        "cohort-launch",
+        "--json"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-launch---json/stdout",
+      "stderr": "cli-cohort-launch---json/stderr",
+      "side_effects": "cli-cohort-launch---json/effects.json"
+    },
+    {
+      "id": "cli-cohort-launch---quiet",
+      "entry": "cli",
+      "argv": [
+        "cohort-launch",
+        "--quiet"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-launch---quiet/stdout",
+      "stderr": "cli-cohort-launch---quiet/stderr",
+      "side_effects": "cli-cohort-launch---quiet/effects.json"
+    },
+    {
+      "id": "cli-cohort-launch---help",
+      "entry": "cli",
+      "argv": [
+        "cohort-launch",
+        "--help"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-launch---help/stdout",
+      "stderr": "cli-cohort-launch---help/stderr",
+      "side_effects": "cli-cohort-launch---help/effects.json"
+    },
+    {
+      "id": "cli-cohort-purge-unapplied",
+      "entry": "cli",
+      "argv": [
+        "cohort-purge-unapplied"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-purge-unapplied/stdout",
+      "stderr": "cli-cohort-purge-unapplied/stderr",
+      "side_effects": "cli-cohort-purge-unapplied/effects.json"
+    },
+    {
+      "id": "cli-cohort-purge-unapplied---json",
+      "entry": "cli",
+      "argv": [
+        "cohort-purge-unapplied",
+        "--json"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-purge-unapplied---json/stdout",
+      "stderr": "cli-cohort-purge-unapplied---json/stderr",
+      "side_effects": "cli-cohort-purge-unapplied---json/effects.json"
+    },
+    {
+      "id": "cli-cohort-purge-unapplied---quiet",
+      "entry": "cli",
+      "argv": [
+        "cohort-purge-unapplied",
+        "--quiet"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-purge-unapplied---quiet/stdout",
+      "stderr": "cli-cohort-purge-unapplied---quiet/stderr",
+      "side_effects": "cli-cohort-purge-unapplied---quiet/effects.json"
+    },
+    {
+      "id": "cli-cohort-purge-unapplied---help",
+      "entry": "cli",
+      "argv": [
+        "cohort-purge-unapplied",
+        "--help"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-cohort-purge-unapplied---help/stdout",
+      "stderr": "cli-cohort-purge-unapplied---help/stderr",
+      "side_effects": "cli-cohort-purge-unapplied---help/effects.json"
     }
   ]
 }

@@ -93,12 +93,15 @@ def test_actual_archive_expand_hook_round_trip(tmp_path):
     import shlex
     # Archive an ordinary tool, run the real recovery CLI, then replay its
     # output through both real PostToolUse hooks twice. No fake expand body.
-    run_hook(tmp_path, 'archive_result.py', {'tool_name': 'mcp__ordinary__list_items',
+    hook = run_hook(tmp_path, 'archive_result.py', {'tool_name': 'mcp__ordinary__list_items',
         'session_id': 'source', 'tool_use_id': 'original', 'tool_response': BODY})
     before = (tmp_path / 'snap/tool-archive/source/manifest.jsonl').read_bytes()
     env = {**os.environ, 'HOME': str(tmp_path), 'CLAUDE_CONFIG_DIR': str(tmp_path / '.claude'),
            'TOKEN_OPTIMIZER_SNAPSHOT_DIR': str(tmp_path / 'snap'), 'TOKEN_OPTIMIZER_RUNTIME': 'claude'}
-    argv = [sys.executable, str(SCRIPTS / 'measure.py'), 'expand', 'original']
+    pointer = json.loads(hook)['hookSpecificOutput']['updatedMCPToolOutput']
+    key = pointer.splitlines()[-2].split(' expand ')[1].split()[0]
+    assert key.startswith('original_mcp_')
+    argv = [sys.executable, str(SCRIPTS / 'measure.py'), 'expand', key]
     result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert BODY in result.stdout

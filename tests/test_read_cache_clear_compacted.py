@@ -19,6 +19,7 @@ Run: python3 -m pytest tests/test_read_cache_clear_compacted.py -v
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -55,6 +56,7 @@ def _seed_file_entry(snapshot_dir: Path, session_id: str, file_path: str,
                 "mtime_ns": mtime_ns,
                 "size_bytes": size_bytes,
                 "ranges_seen": [[0, 0]],  # whole file already seen
+                "content_hash": hashlib.sha256(Path(file_path).read_bytes()).hexdigest(),
                 "tokens_est": max(1, size_bytes // 4),
                 "read_count": 1,
                 "last_access": time.time(),
@@ -261,7 +263,8 @@ def _pretool_read(stdout: str) -> str | None:
 def test_clear_compacted_then_read_not_denied_end_to_end(tmp_path):
     snapshot_dir = tmp_path
     file_f = str(tmp_path / "unchanged.txt")
-    Path(file_f).write_text("hello world\n", encoding="utf-8")
+    # A deny must cost less than the confirmed full Read.
+    Path(file_f).write_text("hello world\n" * 100, encoding="utf-8")
     st = os.stat(file_f)
 
     # Seed a redundant-read row: mtime/size match the on-disk file and the whole

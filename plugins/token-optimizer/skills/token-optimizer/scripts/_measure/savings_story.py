@@ -12,11 +12,14 @@ def n(value, one, many=None):
 
 
 def since_install_summary(builder, days, since=None):
-    """Skip an expensive comparison that the since-install card never reads."""
+    """Skip what the since-install card never reads: the before/after comparison and
+    the cache-rebuild scan, which opens every transcript since the install."""
+    from . import config_cache
     token = _SKIP_COMPARISON.set(True)
     anchor_token = _INSTALL_ANCHOR.set(since)
     try:
-        return builder(days=days)
+        with config_cache.skip_cache_scan():
+            return builder(days=days)
     finally:
         _INSTALL_ANCHOR.reset(anchor_token)
         _SKIP_COMPARISON.reset(token)
@@ -34,6 +37,51 @@ def _number(value):
         return int(float(value or 0))
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def routing_value(routing):
+    """The model-choice amount in every total: a gain or nothing.
+
+    Someone who picks a dearer model spends their own money; that is not a loss
+    Token Optimizer caused. routing_credit.not_counted says so in words.
+    """
+    if routing.get("evidence") in ("pending", "unavailable"):
+        return 0.0
+    return max(0.0, float(routing.get("realized_cost_usd") or 0))
+
+
+def pricing_complete(summary, counted):
+    return not any((summary.get("compression_unpriced_tokens"), summary.get("round_trip_unknown"),
+                    summary.get("round_trip_unpriced_tokens"), (summary.get("reprice_detail") or {}).get("unpriced_tokens"),
+                    ((summary.get("session_effect") or {}).get("overhead") or {}).get("unpriced_tokens"),
+                    (counted or {}).get("pricing_complete") is False,
+                    (counted or {}).get("reread_pricing_complete") is False))
+
+
+def costs_pending(summary):
+    """Whether transcripts are still being read for Token Optimizer's own cost or for proof.
+
+    Until every readable one was scanned the totals are too high. An archived
+    result nobody has looked for yet is a saving that is still missing, and until the
+    one-time correction is done, wrongly booked savings are still in.
+    """
+    effect = summary.get("session_effect") or {}
+    left = _number((effect.get("overhead") or {}).get("pending_sessions"))
+    proofs = _number(summary.get("archive_open_sessions"))
+    older = proofs > 0 or bool(summary.get("correction_open"))
+    pending = left > 0 or older or effect.get("reason") == "deferred"
+    return {"costs_pending": pending, "costs_pending_sessions": max(left, proofs), "proofs_pending": older,
+            "costs_counted": bool(effect.get("available")) and not pending}
+
+
+def so_far(action):
+    """The command line's ending for a total whose costs are not all counted."""
+    if not action.get("costs_pending"):
+        return ""
+    left = action.get("costs_pending_sessions") or 0
+    doing = "checking older sessions" if action.get("proofs_pending") else "counting what Token Optimizer itself added"
+    return ", so far\n  i  Still {}{}. This total can still go up or down.".format(
+        doing, " (" + n(left, "session") + " left)" if left else "")
 
 
 def verbosity_logged(summary):
@@ -54,20 +102,27 @@ def excluded_since_install(summary):
     return {'routing': routing, 'lean_resumes': lean, 'verbosity': verbosity}
 
 
+def dashboard_tokens(summary):
+    measured = _number(summary.get("total_tokens"))
+    if isinstance(summary.get("action_savings"), dict) and isinstance(summary.get("token_headline"), dict):
+        return story_token_total(summary), measured
+    hints = summary.get("hint_followed") or summary.get("hint_followed_estimated") or {}
+    return measured + (_number(hints.get("tokens_saved")) if isinstance(hints, dict) else 0), measured
+
+
 def story_token_total(s):
     """Match the token-bearing rows actually shown in the savings story."""
     a, h = s.get('action_savings') or {}, s.get('token_headline') or {}
     d, o = s.get('structural_detail') or {}, s.get('output_reread') or {}
     ledger = d.get('method') == 'trim_ledger'
     mt = _number(d.get('tokens_saved')) if ledger else 0
-    mu = float(d.get('cost_saved_usd') or 0) if ledger else 0
     removed = (_number(h.get('context_removed_tokens')) + _number(h.get('output_not_generated_tokens'))
                if h.get('context_removed_tokens') is not None else
                _number(h.get('removed_tokens')) - _number(h.get('reload_avoided_tokens')))
-    total = max(0, removed - mt) if float(a.get('logged_usd') or 0) - mu != 0 else 0
-    if a.get('reread_available') is not False and a.get('reread_usd') is not None and float(a.get('reread_usd') or 0) != 0:
+    total = removed - mt
+    if a.get('reread_available') is not False:
         total += _number(h.get('reread_tokens'))
-    if ledger and mu > 0:
+    if ledger:
         total += mt
     estimate = d.get('estimated') or {}
     if ledger and float(estimate.get('cost_saved_usd') or 0) > 0:
@@ -180,13 +235,20 @@ def full_bash_fetch_totals(conn, cutoff, legacy_rows, is_fixture, snapshot_dir=N
 
 def keepwarm_reload_value(facade, record):
     prefix = max(0, int(record.get('prefix_proxy') or 0))
+    if 'cache_read' in record or 'resume_cache_read' in record:
+        prefix = min(prefix, max(0, int(record.get('resume_cache_read', record.get('cache_read')) or 0)))
+    # Other sessions keep the system prompt and tools warm anyway: a rebuild never wrote those again.
+    prefix = max(0, prefix - max(0, int(record.get('shared_prefix') or 0)))
+    if not record.get("model") or facade._normalize_model_name(record["model"]) not in facade._KEEPWARM_INPUT_USD_PER_TOKEN:
+        return 0.0
     if record.get('auto_warm') and record.get('ttl_kind') == '1h':
         from .keepwarm_auto import avoided_reload
         return max(0.0, avoided_reload(facade, prefix, record.get('model')))
-    model = facade._keepwarm_model_norm(record.get('model'))
+    from .keepwarm_economics import token_prices
+    fresh, read = token_prices(facade, record.get('model'), prefix)
     ttl = record.get('ttl_kind') or 'unknown'
-    write = facade._KEEPWARM_INPUT_USD_PER_TOKEN[model] * facade._KEEPWARM_WRITE_PREMIUM.get(ttl, facade._KEEPWARM_WRITE_PREMIUM['unknown'])
-    return prefix * max(0.0, write - facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN[model])
+    write = fresh * facade._KEEPWARM_WRITE_PREMIUM.get(ttl, facade._KEEPWARM_WRITE_PREMIUM['unknown'])
+    return prefix * max(0.0, write - read)
 
 
 def keepwarm_pause_net(facade, record, now, rows):

@@ -160,8 +160,14 @@ def test_since_install_includes_stated_routing_only_as_estimate(m, monkeypatch, 
     monkeypatch.setattr(m, '_get_merged_savings', lambda **kw: {'total_cost_usd': 12.5, 'model_routing': routing})
     monkeypatch.setattr(m, '_counted_cumulative_summary', lambda **kw: {'available': True, 'reread_usd': 80})
     out = m._savings_since_install()
-    assert out['measured_usd'] == 12.5
-    assert out['all_in']['components_usd']['routing_estimated'] == 300.25
+    parts = out['all_in']['components_usd']
+    assert parts['logged'] == 12.5
+    assert parts['reread'] == 80
+    assert out['measured_usd'] == 92.5
+    assert parts['routing_measured'] == 0
+    assert parts['routing_estimated'] == 300.25
+    assert out['estimated_usd'] == 0
+    assert out['total_usd'] == out['measured_usd'] + parts['routing_estimated']
     assert out['all_in']['total_usd'] == 392.75
     assert out['all_in']['routing_measured_baseline_realized_cost_usd'] == 0
 

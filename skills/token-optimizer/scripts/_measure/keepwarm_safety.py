@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -105,6 +104,7 @@ def owner_eligible(pid):
             ancestry.add(parent)
             has_tmux = has_tmux or Path(info['command']).name.lower().startswith('tmux')
         if has_tmux:
+            import shutil
             binary = shutil.which('tmux') or next((path for path in ('/opt/homebrew/bin/tmux', '/usr/local/bin/tmux', '/usr/bin/tmux') if os.path.isfile(path)), None)
             if not binary:
                 return False
@@ -357,6 +357,11 @@ def _headless_preference_disabled(facade, env):
         return 'ping-process'
     if facade._keepwarm_llm_ping_disabled(env):
         return 'kill-switch'
+    # The open session now pings itself. A resumed copy with other tools misses the whole cache,
+    # so this path needs the person's own saved switch; a repository's file is not read.
+    from . import config_cache
+    if config_cache.read(facade.CONFIG_PATH, json).get('keepwarm_headless') is not True:
+        return 'in-session-only'
     headless = str(env.get('TOKEN_OPTIMIZER_KEEPWARM_HEADLESS', '')).strip().lower()
     preference = facade._read_config_flag('keepwarm_auto', None)
     if headless in keepwarm_auto.OFF or preference is False:
@@ -621,6 +626,42 @@ def _cache_age(record, now, rows):
     return now - last_ping
 
 
+def _compatible_tools(facade, cwd):
+    """The unattended fork deliberately loads zero MCP servers. Never relax that
+    restriction to recover a cache hit. Skip a known or uncertain mismatch."""
+    from . import keepwarm_budget
+    import stat
+
+    if not cwd or not Path(cwd).is_absolute():
+        return False
+    try:
+        folder = Path(cwd)
+        roots = [folder]
+        for parent in folder.parents:
+            if (roots[-1] / '.git').exists():
+                break
+            roots.append(parent)
+        configs = [root / '.mcp.json' for root in roots]
+        configs.extend((facade._keepwarm_default_claude_json_path(), facade.CLAUDE_DIR / '.claude.json'))
+        configs.extend(Path(p).with_name('managed-mcp.json') for p in keepwarm_budget.MANAGED
+                       if Path(p).is_absolute())
+        for path in configs:
+            try:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+                    return False
+                config = json.loads(path.read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                continue
+            projects = config.get('projects', {})
+            if config.get('mcpServers') or any(
+                    projects.get(str(root), {}).get('mcpServers') for root in roots):
+                return False
+    except (OSError, AttributeError, ValueError, TypeError, RecursionError):
+        return False
+    return True
+
+
 def _headless_decision(facade, record, now, env, meters, rows):
     from . import keepwarm_auto as policy
 
@@ -630,10 +671,13 @@ def _headless_decision(facade, record, now, env, meters, rows):
         return {'action': 'stop', 'reason': 'not-due', 'due_in_s': policy.BUCKETS[0] - since_cache}
     if since_cache >= policy.CACHE_LIFETIME - 15:
         return {'action': 'stop', 'reason': 'cache-expired'}
-    return policy.decide(facade, record['session_id'], record['prefix_proxy'], since_turn, record['model'],
-                         policy.CACHE_LIFETIME if record['ttl_kind'] == '1h' else 0,
-                         *meters, now, headless=True, env=env, rows=rows,
-                         cwd=facade._keepwarm_extract_cwd(record['transcript_path']))
+    cwd = facade._keepwarm_extract_cwd(record['transcript_path'])
+    result = policy.decide(facade, record['session_id'], record['prefix_proxy'], since_turn, record['model'],
+                           policy.CACHE_LIFETIME if record['ttl_kind'] == '1h' else 0,
+                           *meters, now, headless=True, env=env, rows=rows, cwd=cwd)
+    if result['action'] == 'ping' and not _compatible_tools(facade, cwd):
+        return {'action': 'stop', 'reason': 'incompatible-prefix'}
+    return result
 
 
 def scheduler_tick(facade, now, dry_run, env, runner):
@@ -713,6 +757,7 @@ def desktop_headless_main(facade, args):
 
 
 HOOK_PARENT_PID_ENV = 'TOKEN_OPTIMIZER_HOOK_PARENT_PID'
+WORKER_SECONDS = 120
 
 
 def _stop_parent(facade, pid, expected):
@@ -740,13 +785,27 @@ def _stop_parent(facade, pid, expected):
     return original
 
 
+def capture_args(args, hook_input):
+    """The detached capture has no stdin. Keep the host project with its transcript."""
+    args = list(args)
+    cwd = hook_input.get('cwd')
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        cwd = None
+    # Preserve the legacy SessionEnd worker when the host sent no project.
+    if not cwd and '--trigger' in args and 'end' in args:
+        return args
+    for flag, value in (('--session-id', hook_input.get('session_id')),
+                        ('--transcript-path', hook_input.get('transcript_path')), ('--cwd', cwd)):
+        if (isinstance(value, str) and value and len(value) <= 4096
+                and '\x00' not in value and not value.startswith('--')):
+            args += [flag, value]
+    return args
+
+
 def stop_flush_args(facade, args, hook_input):
     """Forward the hook payload and opt the existing worker into eligible arms."""
-    args = list(args)
+    args = capture_args(args, hook_input)
     sid, transcript = hook_input.get('session_id'), hook_input.get('transcript_path')
-    for flag, value in (('--session-id', sid), ('--transcript-path', transcript)):
-        if isinstance(value, str) and value and len(value) <= 4096 and '\x00' not in value:
-            args += [flag, value]
     try:
         now = time.time()
         if (os.name != 'posix' or '--no-defer' in args or facade._remote_lean_profile()
@@ -773,6 +832,7 @@ def flush_hook_args(facade, args):
     payload = facade._read_stdin_hook_input()
     if str(payload.get('hook_event_name', '')).lower() == 'sessionend':
         mark_ended(facade.SNAPSHOT_DIR, payload.get('session_id'))
+        return capture_args(args, payload)
     elif args[1:3] == ['--trigger', 'stop']:
         return stop_flush_args(facade, args, payload)
     return args
@@ -782,6 +842,9 @@ def run_flush_worker(facade, args):
     """Arm before the refresh throttle and watch after releasing the flush lock."""
     record = None
     retry = []
+    # Covers the waits around the flush too. The flush keeps its own, shorter limit.
+    from . import session_flush_lock
+    whole = session_flush_lock.limit(facade, WORKER_SECONDS, args)
     shape = os.environ.pop('TOKEN_OPTIMIZER_END_PAYLOAD_SHAPE', None)  # session_end.PAYLOAD_SHAPE_ENV
     if shape:
         facade._record_hook_status('stop_payload', shape)
@@ -800,18 +863,46 @@ def run_flush_worker(facade, args):
                 )
     except Exception:
         pass
-    facade._run_session_end_flush_worker(args)
-    if retry:
-        try:
-            record = keepwarm_rearm.retry_due_stop(facade, *retry[0])
-        except (OSError, ValueError):
-            pass  # The scheduler still owns the staged copy.
-    if (record and not facade._daemon_snapshot_sandboxed() and record['ttl_kind'] == '1h'
-            and headless_disabled(facade) in (None, 'headless-busy') and facade._is_priced_model(record['model'])):
+    try:
+        facade._run_session_end_flush_worker(args)
+        if retry:
+            try:
+                record = keepwarm_rearm.retry_due_stop(facade, *retry[0])
+            except (OSError, ValueError):
+                pass  # The scheduler still owns the staged copy.
+        may_watch = _may_watch(facade, record)
+    finally:
+        facade._clear_hook_budget(whole)  # watch_terminal has its own limit and never stops inside a ping.
+    if may_watch:
         try:
             watch_armed_terminal(facade, record['session_id'])
         except OSError:
             pass
+
+
+def _may_watch(facade, record):
+    return bool(record and not facade._daemon_snapshot_sandboxed() and record.get('ttl_kind') == '1h'
+                and headless_disabled(facade) in (None, 'headless-busy') and facade._is_priced_model(record.get('model')))
+
+
+def pass_on_watch(facade, sid):
+    """Start one successor for a pause this process may no longer watch."""
+    if _may_watch(facade, keepwarm_rearm.latest_terminal_arms(facade).get(sid)):
+        devnull = facade.subprocess.DEVNULL
+        if facade.spawn_detached([facade._detached_python_exe(), str(Path(facade.__file__).resolve()),
+                                  'keepwarm-decide', 'watch', sid],
+                                 stdin=devnull, stdout=devnull, stderr=devnull, close_fds=True) is None:
+            facade._log_spawn_failure('keep-warm watch successor spawn failed')
+
+
+def continue_watch(facade, sid):
+    """The successor. Losing the lock means a newer Stop already watches."""
+    if facade._keepwarm_valid_arg(sid) and _may_watch(facade, keepwarm_rearm.latest_terminal_arms(facade).get(sid)):
+        try:
+            watch_armed_terminal(facade, sid)
+        except OSError:
+            pass
+    return 0
 
 
 def watch_armed_terminal(facade, sid):

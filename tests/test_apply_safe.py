@@ -12,6 +12,8 @@ sys.path.insert(0, str(SCRIPTS))
 import measure
 from _measure import config_cache, dashboard, structural_ledger, apply_safe
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 
 def test_apply_receipts_append_without_fchmod(tmp_path, monkeypatch):
     facade = SimpleNamespace(SNAPSHOT_DIR=tmp_path)
@@ -189,8 +191,12 @@ def test_plan_excludes_used_recent_and_nonlocal_skills(tmp_path, monkeypatch):
     conn.execute('CREATE TABLE session_log (parent_daily_usage_json TEXT, daily_calls_json TEXT, last_activity_day TEXT, date TEXT, daily_metrics_json TEXT)')
     conn.execute('CREATE TABLE skill_daily (date TEXT, skill TEXT, invocations INTEGER)')
     today = datetime.now().date().isoformat()
+    baseline_day = (datetime.now() - timedelta(days=31)).date().isoformat()
     conn.execute('INSERT INTO skill_daily VALUES (?, ?, 1)', (today, 'used'))
-    conn.execute('INSERT INTO session_log VALUES (?, ?, ?, ?, ?)', (json.dumps({today: {'m': {'requests': 10, 'cache_read': 10000}}}), json.dumps({today: 10}), today, today, json.dumps({today: {'tool_calls': {}}})))
+    conn.execute('INSERT INTO session_log VALUES (?, ?, ?, ?, ?)', (
+        json.dumps({baseline_day: {'m': {'requests': 5, 'cache_read': 5000}}, today: {'m': {'requests': 10, 'cache_read': 10000}}}),
+        json.dumps({baseline_day: 5, today: 10}), today, baseline_day,
+        json.dumps({baseline_day: {'tool_calls': {}}, today: {'tool_calls': {}}})))
     conn.commit()
     conn.close()
     components = {'skills': {'names': ['used', 'recent', 'eligible', '../project', 'missing']}, 'skills_detail': {name: {'frontmatter_tokens': 100} for name in ('used', 'recent', 'eligible')}}
@@ -292,21 +298,10 @@ def test_mcp_apply_and_undo_restore_original_settings_bytes(overlaps, monkeypatc
     from contextlib import nullcontext
     original = b'{\n  "mcpServers": {"srv": {"command": "worker"}},\n  "other": true\n}\n'
     measure.SETTINGS_PATH.write_bytes(original)
-    def read():
-        return json.loads(measure.SETTINGS_PATH.read_text()), True
-    def manage(action, name):
-        data, _ = read()
-        if action == 'disable':
-            data['_disabledMcpServers'] = {name: data['mcpServers'].pop(name)}
-        else:
-            data['mcpServers'][name] = data['_disabledMcpServers'].pop(name)
-            data.pop('_disabledMcpServers')
-        measure.SETTINGS_PATH.write_text(json.dumps(data))
-        return True
-    monkeypatch.setattr(measure, '_read_settings_for_write', read)
-    monkeypatch.setattr(measure, '_manage_mcp', manage)
+    monkeypatch.setattr(measure, 'detect_runtime', lambda: 'claude')
     monkeypatch.setattr(measure, '_settings_lock', lambda **kw: nullcontext(True))
     item = {'id': 'unused_mcp:srv', 'kind': 'unused_mcp', 'tokens_per_request': 100, 'net_usd_month': 1.0, 'own_cost_usd_month': 0.0}
+    item['mcp_binding'] = apply_safe._mcp_binding(measure.SETTINGS_PATH.resolve(), original)
     monkeypatch.setattr(apply_safe, 'build_plan', lambda _: {'items': [item]})
     result = apply_safe.apply(measure, {}, [item['id']], apply_safe.plan_token([item]))
     assert result['ok']

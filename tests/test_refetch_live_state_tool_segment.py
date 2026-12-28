@@ -50,15 +50,19 @@ def _archive_dir(tmp_path):
     return tmp_path / "snap" / "tool-archive" / SID
 
 
-def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds=5):
-    from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
+def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds=5, marked=True):
+    from refetch_fingerprint import AGENT_KEY, ARGS_HASH_KEY, tool_fingerprint
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "archived body"}))
+    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "x" * 16500}))
+    prior = tool_use_id + "_prior"
+    (d / f"{prior}.json").write_bytes((d / f"{tool_use_id}.json").read_bytes())
     ts = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat()
     entry = {"tool_name": tool_name, "tool_use_id": tool_use_id, "tokens_est": 5000,
              ARGS_HASH_KEY: tool_fingerprint(tool_name, tool_input), "timestamp": ts}
-    (d / "manifest.jsonl").write_text(json.dumps(entry) + "\n")
+    if marked:
+        entry[AGENT_KEY] = ""  # delivered to the main conversation
+    (d / "manifest.jsonl").write_text(json.dumps(dict(entry, tool_use_id=prior)) + "\n" + json.dumps(entry) + "\n")
 
 
 def _guard(tmp_path, tool_name, tool_input, **extra):
@@ -68,6 +72,19 @@ def _guard(tmp_path, tool_name, tool_input, **extra):
                           "tool_name": tool_name, "tool_input": tool_input}),
         capture_output=True, text=True, env=_env(tmp_path, **extra), timeout=60)
     return json.loads(p.stdout.strip())["hookSpecificOutput"].get("permissionDecision")
+
+
+def _repeat(tmp_path, tool_name, tool_input, **extra):
+    """The call is never denied; report whether its identical result came back as the short pointer."""
+    assert _guard(tmp_path, tool_name, tool_input, **extra) is None
+    p = subprocess.run(
+        [sys.executable, str(SCRIPTS / "archive_result.py"), "--quiet"],
+        input=json.dumps({"hook_event_name": "PostToolUse", "session_id": SID, "tool_name": tool_name,
+                          "tool_input": tool_input, "tool_use_id": "toolu_now", "tool_response": "x" * 16500}),
+        capture_output=True, text=True, env=_env(tmp_path, **extra), timeout=60)
+    out = p.stdout.strip()
+    text = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"] if out else ""
+    return text.startswith("[Same result as the previous identical call")
 
 
 # --- tool-segment keyword matches ------------------------------------------------
@@ -176,7 +193,14 @@ def test_read_tools_are_not_live_state(tool_name):
 def test_guard_still_denies_read_tool_repeats(tmp_path, tool_name):
     args = {"path": "/x"}
     _seed_manifest(tmp_path, tool_name, args, "toolu_guard")
-    assert _guard(tmp_path, tool_name, args) == "deny"
+    assert _repeat(tmp_path, tool_name, args)
+
+
+def test_a_row_without_an_agent_mark_never_shortens_a_repeat(tmp_path):
+    """Rows saved before the mark existed may have gone to a subagent: send the full result."""
+    args = {"path": "/x"}
+    _seed_manifest(tmp_path, "mcp__fs__read_file", args, "toolu_old", marked=False)
+    assert not _repeat(tmp_path, "mcp__fs__read_file", args)
 
 
 # --- the real writer path: live-state tools get args_hash=None -------------------
@@ -195,7 +219,8 @@ def _write_archive(tmp_path, tool_name, tool_input, tool_use_id="toolu_written")
     manifest = _archive_dir(tmp_path) / "manifest.jsonl"
     assert manifest.exists(), f"no manifest written: {p.stdout[:400]}"
     entries = [json.loads(l) for l in manifest.read_text().splitlines() if l.strip()]
-    (entry,) = [e for e in entries if e.get("tool_use_id") == tool_use_id]
+    (entry,) = [e for e in entries if e.get("host_key") == tool_use_id]
+    assert entry["tool_use_id"].startswith(tool_use_id + "_mcp_")
     return entry
 
 
@@ -301,4 +326,11 @@ def test_bad_env_value_fails_open(monkeypatch):
 def test_unset_env_does_not_change_read_tool_guarding(tmp_path):
     args = {"path": "/x"}
     _seed_manifest(tmp_path, "mcp__fs__read_file", args, "toolu_noenv")
-    assert _guard(tmp_path, "mcp__fs__read_file", args) == "deny"
+    assert _repeat(tmp_path, "mcp__fs__read_file", args)
+
+
+def test_a_copy_without_the_marker_module_never_denies(tmp_path, monkeypatch):
+    import refetch_fingerprint
+    (tmp_path / "mcp-live.sqlite3").touch()
+    monkeypatch.setitem(sys.modules, "hook_state_markers", None)  # importing it now raises ImportError
+    assert refetch_fingerprint.learned(tmp_path, "mcp__x__y") is True

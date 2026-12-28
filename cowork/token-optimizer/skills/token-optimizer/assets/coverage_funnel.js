@@ -37,3 +37,21 @@ function coverageFunnelHtml(data) {
   html += '</tbody></table><style>.cf-lead{margin:4px 0 10px}.cf-table{width:100%}</style></div>';
   return html;
 }
+
+// "Where your sessions ran" fold body, for the caller's row of folds.
+function savingsCoverageFold(data) {
+  if (!savingsStoryOn(data)) return '';
+  var f = savingsStoryFmt();
+  var cov = data.savings.session_effect.coverage || {};
+  var classes = cov.classes || {};
+  var items = [
+    ['ledger', 'Counted in the ledger'], ['logged_no_ledger', 'Logged, no repeat-read record'],
+    ['ran_unlogged', 'Ran, not in the ledger yet'], ['not_ran', 'Token Optimizer did not run'],
+    ['unknown', 'Not scanned yet (transcript missing)']
+  ].filter(function(c) { return classes[c[0]] && f.num(classes[c[0]].sessions) > 0; });
+  if (!items.length) return '';
+  return f.fold('Where your sessions ran', '<ul>' + items.map(function(c) {
+    var k = classes[c[0]];
+    return '<li>' + c[1] + ': ' + savingsN(k.sessions, 'session') + ', ' + f.pct(k.traffic_share) + ' of all your traffic</li>';
+  }).join('') + '</ul><p>A session counts as covered only on evidence: a ledger row, a logged event, or Token Optimizer&rsquo;s own note in its transcript.</p>');
+}

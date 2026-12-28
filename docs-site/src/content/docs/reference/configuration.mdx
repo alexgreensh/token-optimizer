@@ -51,7 +51,7 @@ Each active compression feature has a `config.json` key and an environment overr
 | `TOKEN_OPTIMIZER_QUALITY_NUDGES` | enabled | Set to `0` to disable the quality-drop alerter |
 | `TOKEN_OPTIMIZER_LOOP_DETECTION` | enabled | Set to `0` to disable the retry-loop detector |
 | `TOKEN_OPTIMIZER_FIRST_READ_SHADOW` | enabled | Set to `0` to disable both first-read skeleton measurement and active first-read skeleton serving |
-| `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE` | enabled | Set to `0` to disable active first-read skeleton serving for promoted cohorts |
+| `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE` | disabled | Set to `1` to add short maps of related files to the first full read of a large code file. `0` also stops outlines for cohorts you promoted yourself |
 | `TOKEN_OPTIMIZER_VERBOSITY_MIN_FILL` | `25` | Gentle lean-output nudge fill floor; below 75% fill it also requires session efficiency below 75. At 75-89% the strong tier uses fill alone; at 90%+ no context is added |
 
 The matching `config.json` keys are: `v5_bash_compress`, `read_cache_enabled`, `v5_delta_mode`, `v5_structure_map_beta`, `v5_quality_nudges`, `v5_loop_detection`, `v5_first_read_shadow`, and `v5_first_read_active` (the `v5_` prefix is a legacy naming convention; the features are current). Manage the `v5_` gates with `measure.py v5 enable|disable <feature>`. The read-cache master gate has its separate environment override.
@@ -85,9 +85,9 @@ The read cache operates in one of four modes, selected with `TOKEN_OPTIMIZER_REA
 
 | Variable | Default | Effect |
 |---|---|---|
-| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` | 7 | Days to keep checkpoints before cleanup |
+| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` | 7 | Days to keep checkpoints before cleanup. The newest checkpoint of each session is kept whatever its age |
 | `TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION` | 5 | Newest checkpoints each session keeps, plus its newest of each trigger, so a busy session never removes another session's checkpoints |
-| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` | 400 | Disk ceiling across all sessions; under it, each session's newest checkpoint goes last. OpenCode reads it as the number of past sessions to scan for restore (default 50 there) |
+| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` | 400 | Ceiling across all sessions; the oldest extra checkpoints go first, and each session's newest one stays even past it. OpenCode reads it as the number of past sessions to scan for restore (default 50 there) |
 | `TOKEN_OPTIMIZER_CHECKPOINT_TELEMETRY` | off | Set to `1` to enable the `checkpoint-stats` telemetry summary |
 | `TOKEN_OPTIMIZER_PROGRESSIVE_CHECKPOINTS` | enabled | Set to `0`, `false`, `no`, or `off` to disable progressive checkpoint capture at the 20/35/50/65/80% fill bands |
 | `TOKEN_OPTIMIZER_CHECKPOINT_FILES` | 10 | Maximum active/recent files retained in extracted checkpoint state |
@@ -114,6 +114,9 @@ These tune `checkpoint_relevance_score`, the IDF-weighted content-overlap scorer
 |---|---|---|
 | `TOKEN_OPTIMIZER_EDIT_BATCH_WRITE_THRESHOLD` | 4 | Write-count delta that triggers an edit-batch checkpoint |
 | `TOKEN_OPTIMIZER_EDIT_BATCH_FILE_THRESHOLD` | 3 | Changed-file delta that triggers an edit-batch checkpoint |
+| `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS` | disabled | Set to `1` to let a prompt bring a hint about a matching earlier session without being asked |
+| `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN` | enabled | After a compaction, Claude Code gets only what its summary left out, and other Python adapters get a trimmed restore. Set to `off` for the longer restore |
+| `TOKEN_OPTIMIZER_RESTORE_DIGEST` | disabled | Set to `1` to add short summaries of large tool outputs after a compaction |
 | `TOKEN_OPTIMIZER_CONTINUITY_MAX_SESSIONS` | 5 | Maximum prior sessions represented in a continuity hint |
 | `TOKEN_OPTIMIZER_CONTINUITY_PER_SESSION_SCAN` | 3 | Maximum checkpoint candidates scanned per prior session |
 | `TOKEN_OPTIMIZER_RESUME_TOPIC_BAR` | 0.22 | Residual-topic score above which a resume request is treated as naming a topic rather than asking for the most recent same-project checkpoint |
@@ -168,7 +171,7 @@ Dashboard ports are fixed per runtime: 24842 (Claude Code), 24843 (Codex), 24844
 | Variable | Default | Effect |
 |---|---|---|
 | `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` | unlimited | Days to keep rows in the history database |
-| `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` | 24 | Hours to keep archived tool results |
+| `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` | 168 | Longest time in hours to keep archived tool results; they go sooner past 1,000 files or 100 MiB |
 | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES` | 1000 | Maximum files across tool archives; oldest sessions are removed first |
 | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES` | 104857600 | Maximum aggregate tool-archive bytes (100 MiB); oldest sessions are removed first |
 | `TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS` | 7 | Days to keep quality-cache snapshots; `0` means unlimited |
@@ -205,6 +208,26 @@ Automatic pings are on by default in Claude Code after a one-line notice. On API
 | `TOKEN_OPTIMIZER_SUBAGENT_CACHE_1H` | advise-only | Unset: the `subagentPromptCacheTtl: "1h"` verdict is a recommendation only -- Token Optimizer never writes the key, it advises with your own numbers and the exact command. `1`, `true`, `on`, or `yes`: opt in to the automatic write (with the 14-day tripwire). `0`, `false`, `off`, or `no`: never, and if the setting was already applied by Token Optimizer, it is removed (Claude Code only) |
 
 Two Claude Code environment variables also gate the feature without any opt-out flag: `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` and `FORCE_PROMPT_CACHING_5M` both outrank the settings key, so Token Optimizer does nothing while either is set. See [Subagent prompt cache](/features/subagent-cache/).
+
+## Cohort cache-lifetime policy
+
+Claude Code reads `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H`, and `FORCE_PROMPT_CACHING_5M` only when a process launches, and `promptCacheTtl` in `settings.json` is global. Because of that, a per-session cache-lifetime choice can only be applied to launches whose environment Token Optimizer controls. Token Optimizer never writes `promptCacheTtl` or any global main-session lifetime to `settings.json` from this policy.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `TOKEN_OPTIMIZER_CACHE_TTL_COHORT` | off | Opt-in kill switch (`1`, `true`, `on`, or `yes`) for per-launch cohort 5-minute TTL delivery. Config key: `cache_ttl_cohort_mode`. When off (default), every launch keeps the host default (1 hour on a subscription) |
+
+**Which sessions this policy can affect:**
+
+- Claude Code headless runners, delegated runs, scheduled jobs, and subagent launches started through `measure.py cohort-launch --cohort <cohort> -- <cmd...>` or given their launch environment via `measure.py cohort-env --cohort <cohort> --commit`, and only for the two bounded cohorts supported by causal replay (`bounded_automated_job` and `tool_heavy_burst`).
+- Even on those launches, `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` is set only when the kill switch is on, the cohort has cleared its matured safety gate (`ACTIVE_5M`, at least 5 matured segments clearing the 1.5x margin and pause-risk bounds with no shutoff), and no explicit TTL override is active.
+
+**Which sessions this policy cannot affect:**
+
+- Ordinary interactive main sessions started directly by the user (`claude`). Token Optimizer does not control their launch environment and never writes global `promptCacheTtl`.
+- Resumed or continued sessions (`--resume`, `-r`, `--continue`, `-c`, `--fork-session`), Keep-Warm pings, holdout A/B trials (`pilot-report --run`), non-Claude runtimes, or any launch with an explicit override (`FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H`, or `promptCacheTtl` in settings).
+
+Estimated savings (`tier: estimated`) are recorded only for sessions with a verified launch receipt proving Token Optimizer set `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`; all other sessions record zero cohort-TTL credit.
 
 ## Copilot cost rates
 
@@ -283,12 +306,8 @@ These controls change estimates, cohort gates, collection bounds, or cache behav
 | `TOKEN_OPTIMIZER_COMPONENTS_CACHE_TTL` | 60 seconds | In-process TTL for repeated component scans |
 | `TOKEN_OPTIMIZER_LOOP_CONTINUATION_FACTOR` | 1.0 | Multiplier applied to measured looped volume for the separately labelled avoided-continuation estimate |
 | `TOKEN_OPTIMIZER_COHORT_MIN` | 3 | Minimum size for each compared cohort in contamination and retrieval estimates |
-| `TOKEN_OPTIMIZER_AVG_READ_TOKENS` | 2500 | Per-avoided-read token estimate used by retrieval savings |
-| `TOKEN_OPTIMIZER_AVOIDED_READS_CAP` | 8 | Per-session cap on avoided reads in the retrieval estimate |
 | `TOKEN_OPTIMIZER_ROUTABLE_OPUS_FRACTION` | 0.3 | Fraction of Opus work treated as routable in the model-routing opportunity calculation |
 | `TOKEN_OPTIMIZER_BASELINE_OPUS_SHARE` | 0.0 (unset) | Explicit pre-Token-Optimizer Opus share; values outside `(0, 1]` fall back to measured history |
-| `TOKEN_OPTIMIZER_AVOIDABLE_WRITE_FRACTION` | 0.3 | Share of full-file Writes treated as avoidable in the separately labelled output-waste opportunity |
-| `TOKEN_OPTIMIZER_AVOIDABLE_WRITE_TOKENS` | 1500 | Output-token delta assigned to each avoidable full-file Write opportunity |
 | `TOKEN_OPTIMIZER_BASELINE_ONBOARDING_DAYS` | 1 | Initial install-period days excluded from baseline construction |
 | `TOKEN_OPTIMIZER_BASELINE_WINDOW_DAYS` | 30 | Early-history window used to construct the baseline |
 | `TOKEN_OPTIMIZER_BASELINE_WINSOR_PCT` | 0.99 | Percentile used to cap high-token sessions in baseline means |
@@ -333,6 +352,7 @@ The keys below cover the primary feature controls, not every internal cache, tim
 | `keepwarm_auto`, `keepwarm_consent` | Your choice about automatic Keep-Warm. No choice is on, after the notice | `keepwarm-decide set`, `keepwarm-disable` |
 | `keepwarm_daily_usd` | One rolling 24-hour budget in API-equivalent dollars for automatic Keep-Warm pings, checked before each ping with its reservation included. On a subscription this is plan use, not cash spent, and earlier plan use in that 24 hours counts after a switch to API billing. An in-flight reply can run past it. On API billing only, that is an overrun, after which automatic pings pause for 24 hours. Default 3, 0 is off, anything unknown is off | `keepwarm-decide set budget` |
 | `keepwarm_notice_usd` | Set after the Keep-Warm line was shown to you | session start |
+| `cache_ttl_cohort_mode` | Opt-in kill switch (`true`/`on`) for per-launch cohort 5m TTL delivery on TO-controlled headless, delegated, and scheduled Claude launches in bounded cohorts (`bounded_automated_job`, `tool_heavy_burst`); off by default; never writes global `promptCacheTtl` | `config.json` or `TOKEN_OPTIMIZER_CACHE_TTL_COHORT` |
 
 ## Host settings Token Optimizer reads
 
@@ -365,7 +385,7 @@ These are the behavior-driving host settings covered by this audit, not an exhau
 | `GROK_HOME` | Grok's own home; prefer `TOKEN_OPTIMIZER_GROK_HOME` for a Token Optimizer-only override |
 | `MAX_MCP_OUTPUT_TOKENS` | Host output cap used for MCP cap-proximity estimates, not changed by the archiver |
 
-The effective compact window resolves host env, then per-model settings, then top-level settings, then the model's tuned default (about 967K for native 1M). The used-percent override is applied afterward. Context-size overrides and `CLAUDE_CODE_DISABLE_1M_CONTEXT` affect the model limit separately. This is not the generic config.json precedence below.
+The effective compact window resolves host env, then per-model settings, then top-level settings, then the model's tuned default (about 367K for native 1M, 967K before Claude Code 2.1.334). The used-percent override is applied afterward. Context-size overrides and `CLAUDE_CODE_DISABLE_1M_CONTEXT` affect the model limit separately. This is not the generic config.json precedence below.
 
 ## Precedence summary
 

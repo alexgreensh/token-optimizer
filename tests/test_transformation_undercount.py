@@ -303,10 +303,8 @@ def test_estimated_avoided_volume_pools_join_headline_separately(measure):
     conn.commit()
     conn.close()
 
-    mod._estimate_uncaptured_runtime = lambda **kw: {"cost_saved_usd": 2.60}
     mod._estimate_behavioral_savings = lambda **kw: {"cost_saved_usd": 0.57}
     mod._estimate_handover_rerun_savings = lambda **kw: {"cost_saved_usd": 0.25}
-    mod._estimate_retrieval_serve_savings = lambda **kw: {"cost_saved_usd": 0.08}
     original_summary = mod._get_savings_summary
 
     def savings_summary(**kw):
@@ -318,11 +316,9 @@ def test_estimated_avoided_volume_pools_join_headline_separately(measure):
     mod._get_savings_summary = savings_summary
     r = mod._estimate_before_after_savings(days=30)
     pools = {
-        "uncaptured_runtime": 2.60,
         "behavioral_loops": 0.57,
         "hint_followed": 0.63,
         "handover_rerun": 0.25,
-        "retrieval_serve": 0.08,
     }
     ratio = r["compression_reprice_ratio"]
     breakdown = {item["key"]: item["monthly_usd"] for item in r["breakdown"]}

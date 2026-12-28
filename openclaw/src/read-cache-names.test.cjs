@@ -36,13 +36,18 @@ const SECRET = 'gh' + 'p_' + 'FakeFake0123456789FakeFake0123456789';
 const NAMES = [['secret', `${SECRET}.txt`, '[REDACTED].txt'], ['plain', 'notes.txt', 'notes.txt']];
 let serial = 0;
 function read(file, session) {
-  return cache.handleReadBefore({ agentId: 'main', sessionId: session, toolInput: { file_path: file } });
+  const event = { agentId: 'main', sessionId: session, toolInput: { file_path: file } };
+  const decision = cache.handleReadBefore(event);
+  if (!decision) cache.handleReadAfter({ ...event, result: fs.readFileSync(file, 'utf8') });
+  return decision;
 }
+// Both the digest and the delta must be cheaper than the source, including the reason.
+const padding = 'unchanged line\n'.repeat(60);
 function place(name) {
   const dir = path.join(home, `case-${++serial}`);
   fs.mkdirSync(dir);
   const file = path.join(dir, name);
-  fs.writeFileSync(file, 'one\ntwo\nthree\n');
+  fs.writeFileSync(file, 'one\ntwo\nthree\n' + padding);
   return { file, session: `s${serial}` };
 }
 
@@ -51,7 +56,7 @@ for (const [label, name, shown] of NAMES) {
     const { file, session } = place(name);
     rows.length = 0;
     assert.equal(read(file, session), null);
-    fs.writeFileSync(file, 'one\ntwo changed\nthree\n');
+    fs.writeFileSync(file, 'one\ntwo changed\nthree\n' + padding);
     fs.utimesSync(file, 1700000000, 1700000000);
     const { message } = read(file, session);
     assert.ok(message.startsWith(`[Token Optimizer] Delta read: ${shown} changed `), message);

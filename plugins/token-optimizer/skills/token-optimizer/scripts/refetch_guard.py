@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""Token Optimizer - PreToolUse re-fetch guard (standalone entry point).
+"""Token Optimizer - repeat guard for MCP results.
 
-Self-healing loop-breaker. When a large MCP result is archived,
-its compressed replacement tells the model to `expand` the saved copy instead of
-re-fetching. If the model re-issues the SAME MCP call anyway (identical tool +
-arguments), this guard detects the duplicate against the session archive manifest
-and DENIES the call, handing the model the exact `expand` command. That converts
-an unbounded re-fetch loop (each iteration re-inflating context with a huge
-result) into a single cheap, actionable redirect.
+The PreToolUse entry point never denies. A pre-call guard cannot know the next
+answer: status polling ("build running" twice, then "done") used to be denied on
+the third call although its result had changed. Repeats are now handled after
+the call has run (repeat_pointer, called by archive_result at PostToolUse): when
+the fresh result is byte-identical to the newest archived result of the same
+call inside the window, the model gets a short pointer to that archive instead
+of a second copy. Nothing is withheld, and recovery is exact.
 
-Standalone for minimal startup overhead (mirrors archive_result.py / read_cache.py).
-Fail-open by construction: any error, missing input, or unreadable manifest ->
-emit a neutral PreToolUse response and let the tool call proceed untouched. The
-guard can only ever ADD a deny for a proven exact duplicate; it never blocks a
-first-time or novel call.
+_lookup_archived (two identical archives) stays for the Hermes adapter, which
+redirects only tools the user declared immutable.
 """
 
 from __future__ import annotations
@@ -23,26 +20,35 @@ import os
 import re
 import sys
 import time
-from collections import deque
 from pathlib import Path
 
 _NEUTRAL = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse"}})
 
 try:
     from hook_io import read_stdin_hook_input
-    from plugin_env import resolve_snapshot_dir
-    from refetch_fingerprint import (
-        ARGS_HASH_KEY,
-        REFETCH_GUARD_WINDOW_SECONDS,
-        expand_command,
-        is_live_state_tool,
-        tool_fingerprint,
-    )
-    from recovery_output import is_recovery_tool
-    from session_store import _sanitize_session_id as sanitize_sid
-    from session_store import context_reset_at
+    # Avoid importing the archive/fingerprint stack on direct PreToolUse fallback
+    # invocations (refetch_guard() only drains stdin and emits _NEUTRAL).
+    if __name__ != "__main__":
+        from plugin_env import resolve_snapshot_dir
+        from refetch_fingerprint import (
+            AGENT_KEY,
+            ARGS_HASH_KEY,
+            agent_tag,
+            REFETCH_GUARD_WINDOW_SECONDS,
+            archive_session,
+            is_archive_exempt,
+            is_live_state_tool,
+            learned,
+            matches_archive,
+            pinned_key,
+            recovery_command,
+            recovery_window,
+            unique_location,
+        )
+        from runtime_env import detect_runtime
 except Exception:
-    # If our own modules can't load, never block a tool call.
+    if __name__ != "__main__":
+        raise  # imported by archive_result: never exit the importer
     print(_NEUTRAL)
     sys.exit(0)
 
@@ -63,58 +69,51 @@ def _debug(msg: str) -> None:
         print(f"[refetch_guard] {msg}", file=sys.stderr)
 
 
-def _emit(permission_decision: str | None = None, reason: str | None = None) -> None:
-    payload: dict = {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
-    if permission_decision:
-        payload["hookSpecificOutput"]["permissionDecision"] = permission_decision
-    if reason:
-        payload["hookSpecificOutput"]["permissionDecisionReason"] = reason
-    print(json.dumps(payload))
+def _emit() -> None:
+    print(_NEUTRAL)
 
 
-def _read_manifest_tail(manifest: Path) -> list:
-    """Return up to the last _MANIFEST_MAX_LINES parsed manifest entries (newest last).
-
-    Opens with O_NOFOLLOW to match the writer's symlink hardening (the writer uses it
-    in _append_manifest_line; the reader must not be the weaker link). Streams via a
-    bounded deque so a huge manifest never loads fully into memory, and — because the
-    file is append-only — the tail is exactly the newest entries the guard needs.
-    Never raises.
-    """
-    flags = os.O_RDONLY
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(str(manifest), flags)
-    tail: deque = deque(maxlen=_MANIFEST_MAX_LINES)
-    with os.fdopen(fd, "r", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if line:
-                tail.append(line)
-    parsed = []
-    for line in tail:
-        try:
-            parsed.append(json.loads(line))
-        except Exception:
-            continue
-    return parsed
+def _read_manifest_tail(manifest: Path):
+    """Parse newest first. A malformed row interrupts the chain of evidence."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(str(manifest), flags), "rb") as handle:
+        length = os.fstat(handle.fileno()).st_size
+        offset = max(0, length - 1024 * 1024)
+        handle.seek(offset)
+        rows = handle.read(length - offset).splitlines()
+    if offset:
+        rows = rows[1:]  # the first record may be partial
+    for line in reversed(rows[-_MANIFEST_MAX_LINES:]):
+        if line.strip():
+            yield json.loads(line)
 
 
 def _entry_is_renderable(archive_dir: Path, tool_use_id: str) -> bool:
-    """True when the archive entry file exists, is readable JSON, and has a non-empty
-    ``response`` field — i.e. ``expand`` can actually serve it. Never raises."""
+    return bool(_response(archive_dir, tool_use_id))
+
+
+def _response(archive_dir, tool_use_id, entry=None, runtime=None):
+    """Bound reads even when a local archive is damaged."""
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}", tool_use_id):
+        return None
     try:
         entry_path = archive_dir / f"{tool_use_id}.json"
         if not entry_path.is_file() or entry_path.is_symlink():
-            return False
+            return None
         with entry_path.open("rb") as fh:
             raw = fh.read(_ENTRY_RENDER_MAX_BYTES)
         if not raw:
-            return False
+            return None
         payload = json.loads(raw)
-        return isinstance(payload.get("response"), str) and bool(payload["response"])
+        if not matches_archive(payload, tool_use_id, archive_dir.name, runtime or detect_runtime()):
+            return None
+        if entry and (entry.get("truncated") or any(
+                k in payload and payload[k] != entry.get(k)
+                for k in ("tool_name", ARGS_HASH_KEY, "runtime", "session", "host_key", "chars"))):
+            return None
+        return payload["response"]
     except Exception:
-        return False
+        return None
 
 
 def _within_window(timestamp, now: float, reset_at: float = 0.0) -> bool:
@@ -138,9 +137,107 @@ def _within_window(timestamp, now: float, reset_at: float = 0.0) -> bool:
 def _guard_window_seconds() -> int:
     raw = os.environ.get("TOKEN_OPTIMIZER_REFETCH_GUARD_WINDOW_SECONDS", "").strip()
     try:
-        return max(0, int(raw)) if raw else REFETCH_GUARD_WINDOW_SECONDS
+        return min(REFETCH_GUARD_WINDOW_SECONDS, max(0, int(raw))) if raw else REFETCH_GUARD_WINDOW_SECONDS
     except ValueError:
         return REFETCH_GUARD_WINDOW_SECONDS
+
+
+def context_reset_at(session_id):
+    from session_store import context_reset_at as lookup
+    return lookup(session_id)
+
+
+def _guarded_archive(session_id: str, tool_name: str):
+    """(runtime, sid, root, archive_dir, manifest) when a repeat of tool_name may be
+    pointed at an archive: real directories, not exempt, not live-state, not demoted."""
+    runtime = detect_runtime()
+    sid = archive_session(session_id, runtime)
+    if not sid:
+        return None
+    root = resolve_snapshot_dir()
+    archive_dir = root / "tool-archive" / sid
+    manifest = archive_dir / "manifest.jsonl"
+    if (not manifest.is_file() or manifest.is_symlink() or archive_dir.is_symlink()
+            or archive_dir.parent.is_symlink()):
+        return None
+    from _measure.mcp_archive_tripwire import demoted
+    if (is_archive_exempt(tool_name) or is_live_state_tool(tool_name, include_learned=False, refresh=True)
+            or demoted(root / "trends.db", tool_name)):
+        return None
+    return runtime, sid, root, archive_dir, manifest
+
+
+def _is_rewound(entry, runtime: str, agent: str, transcript) -> bool:
+    """/rewind took the earlier call out of the conversation. Claude Code only, and the main
+    conversation only: a subagent's payload names its parent's transcript."""
+    if runtime != "claude" or agent or not transcript:
+        return False
+    from read_evidence import rewound
+    return rewound(transcript, entry.get("tool_use_id_raw") or entry.get("host_key") or entry.get("tool_use_id"))
+
+
+def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, current: str, agent: str = "",
+                   transcript=None):
+    """PostToolUse: the short pointer text when `response` is byte-identical to the
+    newest archived result of the same call (tool and arguments) inside the window
+    that was delivered to the same conversation (`agent`, see agent_tag). A subagent
+    has not seen what the main conversation or another subagent received.
+
+    The call has already run, so a changed answer is simply delivered. Any doubt (no
+    fingerprint, outside the window, before a /clear or dropped by /rewind, an ambiguous,
+    unreadable or different earlier archive) returns None and the normal preview stands. The
+    command expands `current`, the archive this call just wrote and verified: the
+    same bytes as the earlier one, and the newest for retention. Never raises.
+    """
+    try:
+        found = fingerprint and _guarded_archive(session_id, tool_name)
+        if not found:
+            return None
+        runtime, sid, _root, archive_dir, manifest = found
+        now, reset_at = time.time(), context_reset_at(session_id)
+        seen = set()
+        for entry in _read_manifest_tail(manifest):
+            tool_use_id = entry.get("tool_use_id")
+            if tool_use_id == current:
+                continue
+            same = entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint
+            if tool_use_id in seen:
+                if same:
+                    return None  # one key written twice: which body is current is unknown
+                continue
+            seen.add(tool_use_id)
+            if not same or entry.get(AGENT_KEY) != agent:
+                continue
+            if (not isinstance(tool_use_id, str) or not _within_window(entry.get("timestamp"), now, reset_at)
+                    or _response(archive_dir, tool_use_id, entry, runtime) != response
+                    or not unique_location(archive_dir, tool_use_id)
+                    or _is_rewound(entry, runtime, agent, transcript)):
+                return None
+            command = recovery_command(current, sid, runtime, recovery_window(response)[0])
+            if not command:
+                return None
+            return (f"[Same result as the previous identical call ({len(response):,} chars, unchanged). "
+                    f"Call again for fresh data.\nSaved window (omit range for full):\n    {command}\n]")
+        return None
+    except Exception as exc:
+        _debug(f"repeat lookup failed ({type(exc).__name__}: {exc}); delivering the preview")
+        return None
+
+
+def repeat_or(pointer, hook_input: dict, tool_name: str, fingerprint, response: str, current: str):
+    """(text, tokens_saved) to deliver: the repeat pointer for a byte-identical repeat,
+    else `pointer` (archive_result's preview replacement) unchanged.
+
+    A repeat is credited the preview it would have shown, less the pointer, on top of
+    the preview's own saving. It stays one tool_archive event, so archive_verify
+    judges what this call actually delivered.
+    """
+    text = repeat_pointer(hook_input.get("session_id", "") or "", tool_name, fingerprint, response, current,
+                          agent_tag(hook_input), hook_input.get("transcript_path"))
+    if not text:
+        return pointer
+    from token_estimate import estimate_host_billed_tokens
+    return text, pointer[1] + estimate_host_billed_tokens(pointer[0]) - estimate_host_billed_tokens(text)
 
 
 def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
@@ -150,102 +247,60 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
     Scans only the current session's manifest (a match is inherently recent — manifests
     are TTL-pruned at 48h), newest-first, so the most recent archive of an identical call
     wins and the scan stops early. A manifest hit is only returned when the actual archive
-    entry file is renderable (exists, readable JSON, non-empty response); on a bad match
-    the scan continues to older entries. Never raises.
+    entry agrees with it. A broken newest match invalidates the evidence.
     """
     try:
-        # Gate on the RAW session id: sanitize() turns an empty/invalid id into a random
-        # `fallback-<uuid>` that can't match any archive dir, so there is nothing to look up.
-        if not session_id or not session_id.strip():
+        found = _guarded_archive(session_id, tool_name)
+        if not found:
             return None, 0
-        sid = sanitize_sid(session_id)
-        archive_dir = resolve_snapshot_dir() / "tool-archive" / sid
-        manifest = archive_dir / "manifest.jsonl"
-        if not manifest.is_file() or manifest.is_symlink():
-            return None, 0
+        runtime, sid, root, archive_dir, manifest = found
+        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, replacement_for, single_text
         now = time.time()
         reset_at = context_reset_at(session_id)
-        for entry in reversed(_read_manifest_tail(manifest)):  # newest first
-            if entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint:
+        newest = None
+        seen = set()
+        for entry in _read_manifest_tail(manifest):
+            tool_use_id = entry.get("tool_use_id")
+            if tool_use_id in seen:
+                if entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint:
+                    return None, 0
+                continue
+            seen.add(tool_use_id)
+            if (entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint
+                    and not entry.get(AGENT_KEY)):
                 # Newest match is too old: every older one is too, and an old
                 # identical call is a deliberate re-check of live data, not a loop.
                 if not _within_window(entry.get("timestamp"), now, reset_at):
                     return None, 0
-                tool_use_id = entry.get("tool_use_id")
-                if tool_use_id and _entry_is_renderable(archive_dir, tool_use_id):
-                    return tool_use_id, int(entry.get("tokens_est") or 0)
-                # Manifest entry exists but the archive file is not renderable —
-                # keep scanning older entries instead of giving up.
+                response = tool_use_id and _response(archive_dir, tool_use_id, entry, runtime)
+                if not response or len(response) < MCP_MIN_CHARS:
+                    return None, 0
+                if newest is None:
+                    newest = (tool_use_id, int(entry.get("tokens_est") or 0), response)
+                elif tool_use_id != newest[0]:
+                    key = newest[0]
+                    if response != newest[2] or not unique_location(archive_dir, key):
+                        return None, 0
+                    legacy = None if pinned_key(key) else (fingerprint, response)
+                    if learned(root, tool_name, legacy_pair=legacy):
+                        return None, 0
+                    if legacy:
+                        # Older writers did not price the preview and recovery.
+                        from archive_result import _breaks_cluster
+                        if (single_text({"tool_response": response}) is None
+                                or not replacement_for(response, key, sid, runtime, False, _breaks_cluster)):
+                            return None, 0
+                    return newest[:2]
         return None, 0
     except Exception as exc:
         _debug(f"manifest lookup failed ({type(exc).__name__}: {exc}); allowing call")
         return None, 0
 
 
-def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_tokens: int,
-                       denial: str = "") -> None:
-    """Record a blocked re-fetch as a savings event — a denied duplicate is real tokens
-    saved (the model would have re-pulled the preview, or the full result on a host
-    that ignored the replacement; see _measure/refetch_credit.py).
-
-    Lazy import + fail-open: the common allow path never pays for the SQLite dependency,
-    and a logging failure can never turn into a wedged tool call. (Headline-savings
-    categorization is deliberately left as a separate change to the compression-category
-    registry; this row is the persistent metric/audit trail of guard denies.)
-    """
-    if saved_tokens <= 0:
-        return
-    try:
-        from archive_result import TRENDS_DB, CODE_CHARS_PER_TOKEN, _log_savings_event
-        from _measure.refetch_credit import credit
-        entry = resolve_snapshot_dir() / "tool-archive" / sanitize_sid(session_id) / f"{archived_id}.json"
-        saved_tokens = credit(TRENDS_DB, session_id, archived_id, entry, saved_tokens, CODE_CHARS_PER_TOKEN,
-                              len(denial))
-        if saved_tokens <= 0:
-            return
-        _log_savings_event(
-            "tool_archive_refetch_block",
-            saved_tokens,
-            session_id=session_id or None,
-            detail=f"blocked re-fetch of {tool_name} (archived {archived_id})",
-        )
-    except Exception as exc:
-        _debug(f"deny logging failed ({type(exc).__name__}: {exc})")
-
-
 def refetch_guard() -> None:
-    hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
-    if not hook_input:
-        _emit()
-        return
-
-    tool_name = hook_input.get("tool_name", "") or ""
-    # Only MCP tools loop this way; native tools (Read/Bash/…) are out of scope.
-    # Live-state tools (browser, screen) return new data for the same arguments,
-    # so a repeat is never a re-fetch. Checked here too, not only at archive
-    # time, so manifests written by older versions cannot block them either.
-    if "__" not in tool_name or is_live_state_tool(tool_name) or is_recovery_tool(tool_name):
-        _emit()
-        return
-
-    fingerprint = tool_fingerprint(tool_name, hook_input.get("tool_input", {}))
-    session_id = hook_input.get("session_id", "") or ""
-    archived_id, saved_tokens = _lookup_archived(session_id, tool_name, fingerprint)
-
-    if not archived_id or not re.match(r"^[a-zA-Z0-9_-]+$", str(archived_id)):
-        _emit()  # no prior identical call — allow.
-        return
-
-    reason = (
-        f"Token Optimizer: this exact {tool_name} call already ran and its full result is "
-        f"archived on disk (id {archived_id}) — re-fetching would re-inflate context with data "
-        f"you already have. Do NOT call {tool_name} again. Read the saved result by running this "
-        f"in Bash:\n    {expand_command(archived_id)}"
-    )
-    # The denial goes back into the conversation, so the credit is net of it.
-    _log_refetch_block(session_id, tool_name, archived_id, saved_tokens, reason)
-    _debug(f"denied re-fetch of {tool_name}; redirecting to expand {archived_id}")
-    _emit(permission_decision="deny", reason=reason)
+    """PreToolUse: always allow (see module doc). Drains stdin so the host never blocks on the pipe."""
+    read_stdin_hook_input(_STDIN_MAX_BYTES)
+    _emit()
 
 
 if __name__ == "__main__":

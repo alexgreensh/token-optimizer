@@ -6,7 +6,7 @@ data-consent flag in ``~/.gemini/token-optimizer/config.json``. These tests run
 the real ``install.sh`` against a temp ``HOME`` so nothing touches the host's
 ``~/.gemini``, and exercise the three behaviours the plan pins: dry-run writes
 nothing, install-then-uninstall is idempotent and leaves data behind, and an
-unknown flag degrades to a normal install instead of a traceback.
+unknown flag fails before installation or consent.
 
 Run: python3 -m pytest tests/test_antigravity_install_sh.py -v
 """
@@ -140,14 +140,15 @@ def test_install_then_uninstall_is_idempotent_and_keeps_data(tmp_path):
     assert consent.is_file()
 
 
-def test_unknown_flag_degrades_to_install_without_traceback(tmp_path):
+def test_unknown_flag_refused_before_install_without_traceback(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     r = _run(home, "--bogus")
-    assert r.returncode == 0, _detail(r)
+    assert r.returncode != 0, _detail(r)
     assert "Traceback" not in r.stderr, _detail(r)
-    assert "installed" in r.stdout.lower(), _detail(r)
-    assert (home / _PLUGIN).is_dir()
+    assert "--bogus" in r.stdout, _detail(r)
+    assert not (home / _PLUGIN).exists()
+    assert not (home / _CONSENT).exists()
 
 
 def test_no_unpinned_pull_in_any_sparse_materialization_path():

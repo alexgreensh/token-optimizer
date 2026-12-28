@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import codex_io
@@ -58,6 +60,29 @@ Avoid preserving:
 Prefer a compact, task-oriented summary with headings:
 Objective, Current State, Files, Decisions, Failures, Open Questions, Next Action.
 """
+
+_REQUIRED_STATE_CUES: dict[str, tuple[str, ...]] = {
+    "active_instructions": ("constraint", "instruction", "requirement", "objective"),
+    "unresolved_questions": ("open question", "blocker", "assumption"),
+    "decisions": ("decision", "alternative"),
+    "current_file_versions": ("file version", "revision", "pinned version", "current version"),
+    "failures": ("failing command", "error headline", "failure"),
+    "exact_recovery_references": ("pointer", "archived", "recovery reference", "retrieve"),
+}
+
+
+def required_state_coverage(prompt_text: str = COMPACT_PROMPT) -> dict[str, object]:
+    """Audit whether a compact prompt covers all 6 required-state categories (shadow read-only)."""
+    lowered = " ".join(str(prompt_text or "").lower().split())
+    by_category: dict[str, bool] = {}
+    for category, cues in _REQUIRED_STATE_CUES.items():
+        by_category[category] = any(cue in lowered for cue in cues)
+    missing = [cat for cat, present in by_category.items() if not present]
+    return {
+        "covered": len(missing) == 0,
+        "by_category": by_category,
+        "missing_categories": missing,
+    }
 
 
 def _prompt_path() -> Path:
@@ -195,6 +220,19 @@ def configured_prompt_state(config_text: str, prompt_path: Path) -> str:
     return "none"
 
 
+def _stock_prompt(path):
+    return (not path.is_symlink() and path.is_file()
+            and path.read_bytes() == COMPACT_PROMPT.encode("utf-8"))
+
+
+def _check_prompt(path):
+    if not path.is_symlink() and not path.exists():
+        return False
+    if not _stock_prompt(path):
+        raise ValueError(f"Preserving custom compact prompt at {path}. Move it before installing.")
+    return True
+
+
 def plan_install(force: bool = False) -> dict[str, str | bool]:
     """Validate a compact-prompt install without writing files."""
     prompt_path = _prompt_path()
@@ -202,15 +240,14 @@ def plan_install(force: bool = False) -> dict[str, str | bool]:
     codex_io.validate_codex_path(prompt_path, codex_home())
     codex_io.validate_codex_path(config_path, codex_home())
 
-    try:
-        config_text = config_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        config_text = ""
+    config_text, _ = codex_io.read_install_config(config_path)
+    _check_prompt(prompt_path)
 
     if INLINE_COMPACT_RE.search(config_text) and not force:
         raise ValueError("config.toml already has compact_prompt; rerun with --force after reviewing precedence")
 
-    _, action = _replace_or_append_config(config_text, prompt_path, force=force)
+    updated, action = _replace_or_append_config(config_text, prompt_path, force=force)
+    codex_io.check_managed_edit(config_text, updated, {"experimental_compact_prompt_file": str(prompt_path)})
     return {
         "action": action,
         "prompt_path": str(prompt_path),
@@ -222,21 +259,36 @@ def plan_install(force: bool = False) -> dict[str, str | bool]:
 
 def install(force: bool = False) -> str:
     home = codex_home()
-    prompt_path = codex_io.ensure_codex_child(home, "token-optimizer", PROMPT_FILENAME)
-    config_path = codex_io.ensure_codex_child(home, "config.toml")
-    codex_io.atomic_write(prompt_path, COMPACT_PROMPT)
+    prompt_path = home / "token-optimizer" / PROMPT_FILENAME
 
-    try:
-        config_text, crlf = codex_io.read_config_text(config_path)
-    except (OSError, UnicodeDecodeError):
-        config_text, crlf = "", False
+    def edit(text):
+        if INLINE_COMPACT_RE.search(text) and not force:
+            raise ValueError("config.toml already has compact_prompt; rerun with --force after reviewing precedence")
+        return _replace_or_append_config(text, prompt_path, force=force)
 
-    if INLINE_COMPACT_RE.search(config_text) and not force:
-        raise ValueError("config.toml already has compact_prompt; rerun with --force after reviewing precedence")
+    def prepare():
+        path = codex_io.ensure_codex_child(home, "token-optimizer", PROMPT_FILENAME)
+        if _check_prompt(path):
+            return None
+        # --force applies to the TOML option only. Never replace an existing
+        # file, even one that appeared after the preflight.
+        fd, staged = tempfile.mkstemp(dir=path.parent, prefix=".compact-")
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(COMPACT_PROMPT.encode("utf-8"))
+                created = os.fstat(output.fileno())
+            os.link(staged, path)
+        finally:
+            os.unlink(staged)
 
-    updated, action = _replace_or_append_config(config_text, prompt_path, force=force)
-    codex_io.atomic_write(config_path, updated, crlf=crlf)
-    return action
+        def rollback():
+            if _stock_prompt(path) and os.path.samestat(created, path.lstat()):
+                path.unlink()
+
+        return rollback
+
+    return codex_io.edit_install_config(home, edit, {"experimental_compact_prompt_file": str(prompt_path)},
+                                        prepare=prepare)
 
 
 def _strip_managed_block(config_text: str) -> tuple[str, bool]:
@@ -251,6 +303,33 @@ def _restore_commented_settings(config_text: str) -> tuple[str, int]:
     return new, n
 
 
+def _removal(text, path):
+    stripped, marked = _strip_managed_block(text)
+    if not marked:
+        return text, 0, False
+    updated, restored = _restore_commented_settings(stripped)
+    # A restored or profile-specific setting can still point at this file.
+    owned = (_managed_block(path).rstrip("\n") in text and _stock_prompt(path)
+             and not _references_prompt(codex_io._parse_config(updated), path))
+    return updated, restored, owned
+
+
+def _references_prompt(value, path):
+    if isinstance(value, list):
+        return any(_references_prompt(item, path) for item in value)
+    if not isinstance(value, dict):
+        return False
+    key = "experimental_compact_prompt_file"
+    if key in value:
+        # Relative paths can resolve differently for each project.
+        if not isinstance(value[key], str):
+            return True
+        reference = Path(value[key]).expanduser()
+        if not reference.is_absolute() or reference.resolve() == path.resolve():
+            return True
+    return any(_references_prompt(item, path) for item in value.values())
+
+
 def plan_uninstall() -> dict[str, str | bool]:
     """Validate a compact-prompt uninstall without writing files."""
     prompt_path = _prompt_path()
@@ -258,16 +337,17 @@ def plan_uninstall() -> dict[str, str | bool]:
     codex_io.validate_codex_path(prompt_path, codex_home())
     codex_io.validate_codex_path(config_path, codex_home())
     try:
-        config_text = config_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        config_text = ""
-    _, block_removed = _strip_managed_block(config_text)
-    _, restored = _restore_commented_settings(config_text)
+        config_text, _ = codex_io.read_install_config(config_path)
+        updated, restored, owned = _removal(config_text, prompt_path)
+    except (OSError, ValueError):
+        config_text = updated = ""
+        restored, owned = 0, False
+    block_removed = updated != config_text
     return {
-        "action": "removed" if (block_removed or prompt_path.exists()) else "noop",
+        "action": "removed" if block_removed else "noop",
         "prompt_path": str(prompt_path),
         "config_path": str(config_path),
-        "would_remove_prompt": prompt_path.exists(),
+        "would_remove_prompt": owned,
         "would_remove_config_block": block_removed,
         "would_restore_commented": restored,
     }
@@ -284,29 +364,26 @@ def uninstall() -> str:
     """
     home = codex_home()
     prompt_path = home / "token-optimizer" / PROMPT_FILENAME
-    config_path = codex_io.ensure_codex_child(home, "config.toml")
 
-    prompt_removed = False
-    try:
-        prompt_path.unlink()
-        prompt_removed = True
-    except FileNotFoundError:
-        pass
-    except OSError:
-        # Best-effort: a missing prompt file is not a fatal uninstall.
-        pass
+    owned = None
 
-    try:
-        config_text, crlf = codex_io.read_config_text(config_path)
-    except (OSError, UnicodeDecodeError):
-        return "removed" if prompt_removed else "noop"
+    def remove(text):
+        nonlocal owned
+        codex_io.validate_codex_path(prompt_path, home)
+        updated, _, stock = _removal(text, prompt_path)
+        if stock:
+            owned = prompt_path.lstat()
+        return updated, "removed" if updated != text else "noop"
 
-    updated, block_removed = _strip_managed_block(config_text)
-    updated, _ = _restore_commented_settings(updated)
-    if updated != config_text:
-        codex_io.atomic_write(config_path, updated, crlf=crlf)
-        return "removed"
-    return "removed" if prompt_removed else "noop"
+    def cleanup():
+        codex_io.validate_codex_path(prompt_path, home)
+        if owned and _stock_prompt(prompt_path) and os.path.samestat(owned, prompt_path.lstat()):
+            prompt_path.unlink()
+            return True
+        return False
+
+    return codex_io.edit_install_config(home, remove, {"experimental_compact_prompt_file": str(prompt_path)},
+                                        cleanup=cleanup, uninstall=True)
 
 
 def status() -> str:
@@ -344,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.install:
         try:
             action = install(force=args.force)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             print(f"[Token Optimizer] {exc}", file=sys.stderr)
             return 1
         print(f"[Token Optimizer] Codex compact prompt {action}: {_prompt_path()}")

@@ -11,13 +11,9 @@ cursor_hook_bridge._locate_measure_py / .spawn_detached / ._to_dir /
 from __future__ import annotations
 
 import json
-import logging
 import os
-import subprocess
 import sys
 import time
-
-logger = logging.getLogger(__name__)
 
 _STOP_ROLLUP_SECS = 120             # R12: at most one stop rollup per machine per 120s
 _STALE_LOCK_SECS = 7 * 24 * 3600    # sessionStart lock sweep threshold
@@ -40,6 +36,54 @@ def _measure_env(interactive=False):
 # hermes_hook_bridge._locate_measure_py.
 
 
+def _posix_spawn_detached(argv, env) -> bool:
+    if os.name != "posix" or not hasattr(os, "posix_spawn"):
+        return False
+    try:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        try:
+            actions = [
+                (os.POSIX_SPAWN_DUP2, devnull, 0),
+                (os.POSIX_SPAWN_DUP2, devnull, 1),
+                (os.POSIX_SPAWN_DUP2, devnull, 2),
+            ]
+            if devnull > 2:
+                actions.append((os.POSIX_SPAWN_CLOSE, devnull))
+            os.posix_spawn(argv[0], argv, env, file_actions=actions, setsid=True)
+            return True
+        finally:
+            os.close(devnull)
+    except (OSError, AttributeError, TypeError):
+        return False
+
+
+def _spawn_coalesced(locate_measure_py, spawn_detached):
+    """Run cursor-rollup and dashboard in ONE detached process on POSIX CLI runs."""
+    if os.environ.get("TOKEN_OPTIMIZER_PROBE") == "1":
+        return True
+    measure = locate_measure_py()
+    if measure is None:
+        return True
+    code = (
+        "import os, runpy, sys\n"
+        "p = sys.argv[1]\n"
+        "d = os.path.dirname(os.path.abspath(p))\n"
+        "sys.path[:] = [x for x in sys.path if x not in ('', '.')]\n"
+        "if d not in sys.path:\n"
+        "    sys.path.insert(0, d)\n"
+        "for cmd in (['cursor-rollup', '--quiet'], ['dashboard', '--quiet']):\n"
+        "    try:\n"
+        "        sys.argv = [p, *cmd]\n"
+        "        runpy.run_path(p, run_name='__main__')\n"
+        "    except SystemExit:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    argv = [sys.executable, "-S", "-I", "-X", "utf8", "-c", code, str(measure)]
+    return _posix_spawn_detached(argv, _measure_env(interactive=True))
+
+
 def _spawn_rollup(locate_measure_py, spawn_detached):
     # cursor-doctor --probe replays the installed command to prove it fires;
     # it must not trigger a real detached rollup/dashboard as a side effect.
@@ -48,15 +92,18 @@ def _spawn_rollup(locate_measure_py, spawn_detached):
     measure = locate_measure_py()
     if measure is None:
         return
+    import subprocess
     try:
         spawn_detached(
             [sys.executable, str(measure), "cursor-rollup", "--quiet"],
+            stdin=subprocess.DEVNULL,
             env=_measure_env(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
-        logger.warning("[cursor_hook_bridge] detached rollup spawn failed", exc_info=True)
+        import logging
+        logging.getLogger(__name__).warning("[cursor_hook_bridge] detached rollup spawn failed", exc_info=True)
 
 
 def _spawn_dashboard(locate_measure_py, spawn_detached):
@@ -66,18 +113,21 @@ def _spawn_dashboard(locate_measure_py, spawn_detached):
     measure = locate_measure_py()
     if measure is None:
         return
+    import subprocess
     try:
         spawn_detached(
             [sys.executable, str(measure), "dashboard", "--quiet"],
+            stdin=subprocess.DEVNULL,
             env=_measure_env(interactive=True),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
-        logger.warning("[cursor_hook_bridge] detached dashboard spawn failed", exc_info=True)
+        import logging
+        logging.getLogger(__name__).warning("[cursor_hook_bridge] detached dashboard spawn failed", exc_info=True)
 
 
-def _stop_rollup_due_locked(state, now, atomic_write):
+def rollup_recent(state, now):
     last = None
     try:
         if state.exists():
@@ -86,7 +136,11 @@ def _stop_rollup_due_locked(state, now, atomic_write):
                 last = float(data.get("last", 0) or 0)
     except (OSError, json.JSONDecodeError, ValueError, TypeError):
         last = None
-    if last is not None and now - last < _STOP_ROLLUP_SECS:
+    return last is not None and now - last < _STOP_ROLLUP_SECS
+
+
+def _stop_rollup_due_locked(state, now, atomic_write):
+    if rollup_recent(state, now):
         return False
     # Fail closed: if the throttle-state write fails (disk full, read-only data
     # dir), do NOT spawn — otherwise every stop would spawn a rollup+dashboard
@@ -104,7 +158,7 @@ def _sweep_stale_locks(to_dir):
         return
     now = time.time()
     try:
-        for pattern in ("*.lock", ".*.lock.candidate-*"):
+        for pattern in ("*.lock", ".*.lock.candidate-*", ".*.lock.reclaim-*", ".*.lock.stale-*"):
             for p in lock_dir.glob(pattern):
                 try:
                     if now - p.stat().st_mtime > _STALE_LOCK_SECS:

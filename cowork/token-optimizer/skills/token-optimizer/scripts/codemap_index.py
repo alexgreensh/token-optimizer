@@ -223,7 +223,7 @@ def _py_import_targets(node: ast.AST, path: Path, root: Path) -> List[Tuple[str,
     return out
 
 
-def _parse_python(source: str, path: Path, root: Path, facts: FileFacts) -> None:
+def _parse_python(source: str, path: Path, root: Path, facts: FileFacts, definitions_only=False) -> None:
     try:
         tree = ast.parse(source, filename=str(path))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
@@ -243,7 +243,8 @@ def _parse_python(source: str, path: Path, root: Path, facts: FileFacts) -> None
                 if len(facts.defs) < MAX_DEFS_PER_FILE:
                     facts.defs.append((child.name, qual, kind, child.lineno,
                                        getattr(child, "end_lineno", child.lineno) or child.lineno, sig))
-                _calls(child, qual)
+                if not definitions_only:
+                    _calls(child, qual)
                 visit(child, scope + [child.name])
             elif isinstance(child, ast.ClassDef):
                 try:
@@ -255,7 +256,7 @@ def _parse_python(source: str, path: Path, root: Path, facts: FileFacts) -> None
                     facts.defs.append((child.name, qual, "class", child.lineno,
                                        getattr(child, "end_lineno", child.lineno) or child.lineno, sig))
                 visit(child, scope + [child.name])
-            elif isinstance(child, (ast.Import, ast.ImportFrom)) and not scope:
+            elif isinstance(child, (ast.Import, ast.ImportFrom)) and not scope and not definitions_only:
                 facts.imports.extend(_py_import_targets(child, path, root))
             elif isinstance(child, (ast.Assign, ast.AnnAssign)) and not scope:
                 targets = child.targets if isinstance(child, ast.Assign) else [child.target]
@@ -280,6 +281,8 @@ def _parse_python(source: str, path: Path, root: Path, facts: FileFacts) -> None
 
     try:
         visit(tree, [])
+        if definitions_only:
+            return
         # Module-level calls (scripts, decorators, registrations).
         for top in tree.body:
             if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -292,7 +295,7 @@ def _parse_python(source: str, path: Path, root: Path, facts: FileFacts) -> None
         facts.parse_ok = False
 
 
-def _parse_js_ts(source: str, path: Path, root: Path, facts: FileFacts) -> None:
+def _parse_js_ts(source: str, path: Path, root: Path, facts: FileFacts, definitions_only=False) -> None:
     try:
         imports, classes, functions, symbols = sm._collect_js_ts_structure(source)
         clean = sm._strip_js_ts_comments_and_strings(source).splitlines()
@@ -324,6 +327,8 @@ def _parse_js_ts(source: str, path: Path, root: Path, facts: FileFacts) -> None:
         (n, q, k, ln, max(ln, ends.get(q, ln)) if k in ("class", "function", "method") else e, sig)
         for (n, q, k, ln, e, sig) in facts.defs
     ]
+    if definitions_only:
+        return
     seen_specs = set()
     raw_lines = source.splitlines()
     for raw, cl in zip(raw_lines, clean):
@@ -357,15 +362,15 @@ def _parse_js_ts(source: str, path: Path, root: Path, facts: FileFacts) -> None:
                 return
 
 
-def parse_file(path: Path, root: Path, source: Optional[str] = None) -> FileFacts:
+def parse_file(path: Path, root: Path, source: Optional[str] = None, *, definitions_only=False) -> FileFacts:
     facts = FileFacts()
     if source is None:
         source = path.read_text(encoding="utf-8", errors="replace")
     facts.lines = source.count("\n") + (1 if source and not source.endswith("\n") else 0)
     if sm.is_python_file(path):
-        _parse_python(source, path, root, facts)
+        _parse_python(source, path, root, facts, definitions_only)
     elif sm.is_js_ts_file(path):
-        _parse_js_ts(source, path, root, facts)
+        _parse_js_ts(source, path, root, facts, definitions_only)
     else:
         facts.parse_ok = False
     return facts

@@ -92,11 +92,11 @@ def test_event_above_fixed_cap_still_carries_when_history_compacts_higher(m, tmp
     tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
     result = carry._score_verified_event(_row(600000), mod, tier)
     assert result["eligible"] and result["threshold_source"] == "user_compaction_survival"
-    # ctx+600K: 620K -> 20/20, 720K -> 10/20, 850K -> 10/20
-    assert result["weighted_turns"] == pytest.approx(2.0)
-    assert result["carry_tokens"] == 1200000
+    # The first request is the avoided reload. ctx+600K after it: 720K -> 10/20, 850K -> 10/20
+    assert result["weighted_turns"] == pytest.approx(1.0)
+    assert result["carry_tokens"] == 600000
     rate = mod._counted_exact_card("claude-opus-5", tier)["cache_read"]
-    assert result["carry_cost_usd"] == pytest.approx(1200000 * rate / 1e6, rel=1e-4)
+    assert result["carry_cost_usd"] == pytest.approx(600000 * rate / 1e6, rel=1e-4)
 
 
 def test_thin_history_uses_effective_compaction_window(m, tmp_path, monkeypatch):
@@ -104,11 +104,11 @@ def test_thin_history_uses_effective_compaction_window(m, tmp_path, monkeypatch)
     mod, carry = m
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "500000")
     _history(tmp_path, [700000] * 9)
-    _sessions(tmp_path, 300000, [150000, 210000])
+    _sessions(tmp_path, 300000, [150000, 160000, 210000])
     tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
     result = carry._score_verified_event(_row(300000), mod, tier)
     assert result["threshold_source"] == "effective_compact_window"
-    assert result["turns"] == 1 and result["carry_tokens"] == 300000
+    assert result["turns"] == 2 and result["carry_tokens"] == 300000
 
 
 def test_history_window_sidechains_subagents_and_old_compactions_ignored(m, tmp_path):

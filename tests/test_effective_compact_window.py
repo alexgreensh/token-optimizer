@@ -12,7 +12,7 @@ Windows:
 effective_compact_window(model, env, settings) precedence:
   env CLAUDE_CODE_AUTO_COMPACT_WINDOW > per-model modelSettings
   autoCompactWindow (/autocompact, v2.1.288+) > top-level autoCompactWindow >
-  default (about 967K on 1M models, the model limit on 200K models);
+  default (about 367K on 1M models, the model limit on 200K models);
   clamped 100000..1000000, capped at the model window, then
   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE applied (used percentage, cannot raise).
   Returns (tokens, provenance).
@@ -115,11 +115,21 @@ def test_context_size_env_override_still_wins(measure, monkeypatch):
 # effective_compact_window (item 2)
 # ---------------------------------------------------------------------------
 
-def test_default_on_1m_model_is_967k(measure):
+def test_default_on_1m_model_is_367k(measure):
     window, provenance = measure.effective_compact_window(
         "claude-sonnet-5", env={}, settings={})
-    assert window == 967_000
-    assert "967" in provenance and "default" in provenance
+    assert window == 367_000
+    assert "367" in provenance and "default" in provenance
+
+
+@pytest.mark.parametrize("agent,window", [
+    ("claude-code_2-1-333_harness", 967_000), ("claude-code_2.1.333_harness", 967_000),
+    ("claude-code_2-1-334_harness", 367_000), ("claude-code_2-1-355_agent", 367_000),
+    ("claude-code_3-0-0_harness", 367_000), ("something-else", 367_000), ("", 367_000)])
+def test_default_depends_on_the_claude_code_version(measure, agent, window):
+    env = {"AI_AGENT": agent}
+    assert measure.effective_compact_window("claude-opus-5-6", env=env, settings={})[0] == window
+    assert measure.effective_compact_window("claude-opus-5-6", env=env, settings={"autoCompactWindow": 500_000})[0] == 500_000
 
 
 def test_default_on_200k_model_is_the_model_limit(measure):
@@ -164,7 +174,7 @@ def test_modelSettings_auto_falls_back_to_default(measure):
     settings = {"modelSettings": {"claude-sonnet-5": {"autoCompactWindow": "auto"}}}
     window, provenance = measure.effective_compact_window(
         "claude-sonnet-5", env={}, settings=settings)
-    assert window == 967_000
+    assert window == 367_000
     assert "auto" in provenance and "default" in provenance
 
 
@@ -188,7 +198,7 @@ def test_modelSettings_real_shape_keyed_by_full_model_id(measure):
     assert win == 450_000 and "modelSettings" in prov
     # A sibling entry without a window field must not be mistaken for an override.
     win2, _ = measure.effective_compact_window("claude-sonnet-5-5", env={}, settings=settings)
-    assert win2 == 967_000
+    assert win2 == 367_000
 
 
 def test_window_clamped_to_100k_1m(measure):
@@ -210,7 +220,7 @@ def test_window_capped_at_model_window(measure):
 
 
 def test_pct_override_scales_down(measure):
-    """CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is the USED percentage: 70% of 967K."""
+    """CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is the USED percentage: 70% of the full 1M default (967K)."""
     window, provenance = measure.effective_compact_window(
         "claude-sonnet-5",
         env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}, settings={})
@@ -223,7 +233,7 @@ def test_pct_override_cannot_raise(measure):
         window, provenance = measure.effective_compact_window(
             "claude-sonnet-5",
             env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": pct}, settings={})
-        assert window == 967_000, f"pct={pct} must not raise the threshold"
+        assert window == 367_000, f"pct={pct} must not raise the threshold"
 
 
 def test_pct_override_applies_to_explicit_window(measure):
@@ -315,7 +325,7 @@ def test_env_window_parses_like_the_host(measure, vec):
         "claude-opus-5-5", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": vec["raw"]}, settings={})
     if vec["window"] is None:
         # Invalid env is IGNORED (default applies), never clamped to the floor.
-        assert tokens == 967_000, (tokens, source)
+        assert tokens == 367_000, (tokens, source)
         assert "env CLAUDE_CODE_AUTO_COMPACT_WINDOW" not in source
     else:
         assert tokens == vec["window"], (tokens, source)
@@ -342,7 +352,7 @@ def test_pct_override_accepts_a_float_like_the_host(measure, raw, pct_tokens):
 def test_pct_override_out_of_range_is_ignored(measure, raw):
     tokens, _ = measure.effective_compact_window(
         "claude-opus-5-5", env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": raw}, settings={})
-    assert tokens == 967_000
+    assert tokens == 367_000
 
 
 def test_model_settings_auto_beats_top_level_and_gives_the_tuned_default(measure):
@@ -350,7 +360,7 @@ def test_model_settings_auto_beats_top_level_and_gives_the_tuned_default(measure
     settings = {"autoCompactWindow": 300_000,
                 "modelSettings": {"claude-opus-5-5": {"autoCompactWindow": "auto"}}}
     res = measure._resolve_compact_window("claude-opus-5-5", env={}, settings=settings)
-    assert res["tokens"] == 967_000
+    assert res["tokens"] == 367_000
     assert res["user_override"] is False
     assert "auto" in res["source"] and "300000" not in res["source"]
 
@@ -412,15 +422,15 @@ def test_exact_auto_beats_family_number(measure):
                                   "claude-haiku-5-5": {"autoCompactWindow": "auto"}}}
     res = measure._resolve_compact_window("claude-haiku-5-5", env={}, settings=settings)
     # 'auto' on the exact key = tuned default, replaces the top-level value.
-    assert res["tokens"] == 967_000
+    assert res["tokens"] == 367_000
     assert res["user_override"] is False
 
 
 def test_env_window_source_explains_host_reading_of_suffix_value(measure):
-    """'500k' is read by the host as 500 and floored to 100000. The
+    """A bare '500' is read by the host as 500 and floored to 100000. The
     source must say so rather than present 100000 as the user's own number."""
     r = measure._resolve_compact_window(
-        "claude-opus-5-5", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500k"}, settings={})
+        "claude-opus-5-5", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500"}, settings={})
     assert r["tokens"] == 100_000
     assert "read as 500" in r["source"] and "floored to 100000" in r["source"]
     clean = measure._resolve_compact_window(

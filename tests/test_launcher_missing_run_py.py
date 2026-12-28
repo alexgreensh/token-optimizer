@@ -51,7 +51,7 @@ def _launch(tmp_path, root, *args, bash="/bin/bash", **env):
 
 
 def test_every_entry_is_covered():
-    assert len(_entries()) == 16
+    assert len(_entries()) == 15
 
 
 @pytest.mark.parametrize("name", DIRS)

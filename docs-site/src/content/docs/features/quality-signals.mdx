@@ -7,7 +7,7 @@ import { Aside } from '@astrojs/starlight/components';
 
 Quality signals are the read-only alerting and metadata layer. The four features on this page add short notes or structured data to the session in real time, fired by hooks, with no content removed or rewritten.
 
-Two are user-visible alerters: Quality Nudges warn when the session is degrading, Loop Detection flags when the model is stuck. Two are internal infrastructure: Activity Mode classifies what kind of work the session is doing, and Decision Extraction captures decisions in real time so they survive compaction. These defaults describe Claude Code. Other adapters carry only the signals their hook and session formats support; do not assume every feature runs on every platform.
+Two are user-visible alerters: Quality Nudges warn when the session is degrading, Loop Detection flags when the model is stuck. Two are internal infrastructure: Activity Mode classifies what kind of work the session is doing, and Decision Extraction captures decisions in real time so the compaction summary can be asked to keep them. These defaults describe Claude Code. Other adapters carry only the signals their hook and session formats support; do not assume every feature runs on every platform.
 
 ## What each feature does
 
@@ -20,7 +20,7 @@ Two are user-visible alerters: Quality Nudges warn when the session is degrading
 
 **Activity Mode Detection** classifies the current session into one of five modes: code, debug, review, infra, or general. Classification runs on a sliding window of the last ten tool calls after every PostToolUse event. The result feeds the [active compression](/features/active-compression/) compaction engine, which selects mode-aware PRESERVE and DROP priorities when `/compact` runs. The activity log auto-prunes at 30 rows to avoid unbounded growth.
 
-**Decision Extraction** monitors tool outputs in real time for decision statements, patterns like "chose X because Y", "going with Z over W", or "switched to". It runs only on outputs over 500 characters (to skip short noise). Detected decisions are stored in the session database via SessionStore's auto-commit `get_meta`/`set_meta` and injected as a CRITICAL DECISIONS block at compaction time, so the context stays decision-aware after every `/compact`.
+**Decision Extraction** monitors tool outputs in real time for decision statements, patterns like "chose X because Y", "going with Z over W", or "switched to". It runs only on outputs over 500 characters (to skip short noise). Detected decisions are stored in the session database via SessionStore's auto-commit `get_meta`/`set_meta` and added to the compaction guidance as a CRITICAL DECISIONS block. That asks the summary to keep them; it does not guarantee it.
 
 ## When features fire
 

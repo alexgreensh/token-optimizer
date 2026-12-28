@@ -223,11 +223,13 @@ def open_transcript(path, *args, **kwargs):
                 from codex_log_index import records as read_records
             else:
                 read_records = records
-            values, _ = read_records(path)
+            values, info = read_records(path)
+            if "coverage" in kwargs:
+                kwargs["coverage"].update(info)
         except sqlite3.Error as exc:
             raise OSError('transcript index unavailable') from exc
         return _indexed_lines(values)
-    return _raw_lines(open(path, 'rb'))
+    return _raw_lines(open(path, 'rb'), kwargs.get("coverage"))
 
 
 @contextmanager
@@ -239,17 +241,25 @@ def _indexed_lines(values):
 
 
 @contextmanager
-def _raw_lines(handle):
+def _raw_lines(handle, coverage=None):
+    from . import report_work
     with handle:
         def lines():
+            since_check = 0
             while True:
+                if since_check >= CHUNK_BYTES:
+                    report_work.checkpoint()
+                    since_check = 0
                 line = handle.readline(LINE_BYTES + 1)
                 if not line:
                     break
                 if len(line) > LINE_BYTES:
+                    if coverage is not None:
+                        coverage["incomplete"] = True
                     while line and not line.endswith(b'\n'):
                         line = handle.readline(65536)
                     continue
+                since_check += len(line)
                 yield line.decode('utf-8', errors='replace')
         yield lines()
 
@@ -329,3 +339,18 @@ def sampled_records(path):
                     yield record
             except (ValueError, UnicodeError, RecursionError):
                 continue
+
+
+def redacted_excerpt(text, limit=300):
+    """What the dashboard and its cache may keep of a typed prompt.
+
+    Redact BEFORE cutting: a secret that straddles the cut is a prefix no
+    pattern recognises. Without the redactor nothing of the prompt is kept.
+    """
+    try:
+        from credential_patterns import redact_credentials
+        # Bounds the work on a huge paste. What this first cut splits lies
+        # 19,700 characters behind the end of the excerpt.
+        return redact_credentials(text[:20_000])[:limit]
+    except Exception:
+        return "[prompt text not kept]"

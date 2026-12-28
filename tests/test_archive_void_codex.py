@@ -6,13 +6,20 @@ excluded from counted totals through the void-evidence table (the ledger row
 itself is never touched).
 """
 import importlib
+import io
 import json
+import random
 import shutil
+import subprocess
 import sys
+import tracemalloc
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from _archive_fixtures import confirm_archive
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" / "scripts"
 THREAD = "019e98d1-0848-7123-a5a4-0f87980fdd02"
@@ -51,9 +58,11 @@ def _rollout(home, outputs, name=None, end=None):
 
 
 def _archive(conn, sid=THREAD, when=WHEN, orig=40000, comp=1500):
-    conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail) VALUES (?,?,?,?,?,?)",
-                 (when.astimezone().replace(tzinfo=None).isoformat(), "tool_archive", 9000, 0.03, sid,
-                  "replaced mcp__docs__fetch (%s chars -> %s chars)" % (format(orig, ","), format(comp, ","))))
+    event = conn.execute(
+        "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail) VALUES (?,?,?,?,?,?)",
+        (when.astimezone().replace(tzinfo=None).isoformat(), "tool_archive", 9000, 0.03, sid,
+         "replaced mcp__docs__fetch (%s chars -> %s chars)" % (format(orig, ","), format(comp, ","))))
+    confirm_archive(conn, event.lastrowid, sid)
     conn.commit()
 
 
@@ -133,10 +142,116 @@ def test_session_without_rollout_or_transcript_is_untouched(m):
 
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd CLI not installed")
 def test_compressed_rollout_is_read(m):
-    import subprocess
     mod, home = m
     path = _rollout(home, [(1, "x" * 40000)])
     subprocess.run(["zstd", "-q", "--rm", str(path)], check=True)
     conn = mod._init_trends_db(); _archive(conn); conn.close()
     assert _collect(mod)["proven"] == 1
     assert _count(mod) == (0, 1)
+
+
+# --- compressed logs: one line at a time, on each of the three ways to unpack them ---
+
+def _package():
+    """A stand-in for the zstandard package: a cut-off file ends quietly, a broken one is an error of its own."""
+    class Decompressor:
+        def stream_reader(self, raw, read_across_frames=False):
+            assert read_across_frames  # without it, it stops after the first frame and says nothing
+            with raw:
+                done = subprocess.run(["zstd", "-dc"], input=raw.read(), capture_output=True, check=False)
+            if not done.stdout:
+                raise RuntimeError("unknown frame")
+            return io.BytesIO(done.stdout)
+    return types.SimpleNamespace(ZstdDecompressor=Decompressor)
+
+
+@pytest.fixture(params=["library", "package", "program"])
+def codex(request, m, monkeypatch):
+    if not shutil.which("zstd"):
+        pytest.skip("zstd CLI not installed")
+    module = importlib.import_module("_measure.archive_void_codex")
+    if request.param == "library":
+        pytest.importorskip("compression.zstd")
+    else:
+        monkeypatch.setitem(sys.modules, "compression", None)
+        monkeypatch.setitem(sys.modules, "zstandard", _package() if request.param == "package" else None)
+    return module, m[1], request.param
+
+
+def _packed(home, count=40, size=30000):
+    """A log whose lines do not compress to nothing, so half of the file is about half of the lines."""
+    draw = random.Random(1)
+    plain = _rollout(home, [(i, "%0*x" % (size, draw.getrandbits(size * 4))) for i in range(count)])
+    subprocess.run(["zstd", "-q", "-k", str(plain)], check=True)
+    return plain, plain.with_name(plain.name + ".zst")
+
+
+def test_a_compressed_log_answers_like_the_plain_one(codex):
+    module, home, _way = codex
+    plain, packed = _packed(home)
+    answer = module.outputs(packed)
+    assert answer == module.outputs(plain) and len(answer[0]) == 40
+
+
+def test_a_log_in_several_frames_is_read_to_its_end(codex):
+    module, home, _way = codex
+    plain, packed = _packed(home)
+    lines = plain.read_bytes().splitlines(True)
+    packed.write_bytes(b"".join(subprocess.run(["zstd", "-qc"], input=b"".join(part), capture_output=True, check=True).stdout
+                                for part in (lines[:20], lines[20:])))
+    assert module.outputs(packed) == module.outputs(plain)
+
+
+def test_a_cut_off_or_broken_log_has_no_answer(codex):
+    module, home, _way = codex
+    _plain, packed = _packed(home)
+    whole = packed.read_bytes()
+    packed.write_bytes(whole[:len(whole) // 2])
+    assert module.outputs(packed) is None
+    packed.write_bytes(b"no log at all" * 100)
+    assert module.outputs(packed) is None
+
+
+def test_a_compressed_log_is_never_held_whole(codex):
+    module, home, way = codex
+    if way == "package":
+        pytest.skip("the stand-in holds the whole file itself")
+    _plain, packed = _packed(home, count=400, size=100000)
+    tracemalloc.start()
+    try:
+        assert len(module.outputs(packed)[0]) == 400
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 8_000_000, peak
+
+
+def test_a_long_log_rests_on_the_way(codex, monkeypatch):
+    module, home, _way = codex
+    _plain, packed = _packed(home, count=100, size=100000)
+    rests = []
+    monkeypatch.setattr(module.report_work, "checkpoint", lambda: rests.append(1))
+    module.outputs(packed)
+    assert len(rests) == 2
+
+
+def test_without_any_way_to_unpack_there_is_no_answer(m, monkeypatch):
+    module = importlib.import_module("_measure.archive_void_codex")
+    path = _rollout(m[1], [(1, "x")])
+    packed = path.rename(path.with_name(path.name + ".zst"))
+    for name in ("compression", "zstandard"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setattr(module.shutil, "which", lambda _name: None)
+    assert module.outputs(packed) is None
+
+
+@pytest.mark.skipif(not shutil.which("zstd"), reason="zstd CLI not installed")
+def test_a_reader_that_stops_early_leaves_no_program_behind(m, monkeypatch):
+    module = importlib.import_module("_measure.archive_void_codex")
+    _plain, packed = _packed(m[1], count=100, size=100000)
+    tool = module._Tool(["zstd", "-dc", "--", str(packed)])
+    monkeypatch.setattr(module, "_unpacked", lambda _path: tool)
+    lines = module._bounded(packed)
+    next(lines)
+    lines.close()
+    assert tool.process.returncode is not None and tool.timer.finished.is_set()

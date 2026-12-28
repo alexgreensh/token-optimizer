@@ -64,7 +64,7 @@ def _make_glob_paths(num_dirs: int = 12, files_per_dir: int = 15) -> list[str]:
 # Unit tests: Grep (content, count, files_with_matches) & Glob — LOSSLESS
 # ---------------------------------------------------------------------------
 
-def test_grep_content_lossless_on_every_file_and_line_and_trims_long_lines():
+def test_grep_content_lossless_on_every_file_and_line_including_long_lines():
     raw, filenames = _make_grep_content(num_files=20, hits_per_file=8)
     long_line = f"{filenames[0]}:999:    payload = '" + ("A" * 350) + "'"
     raw_with_long = raw + "\n" + long_line
@@ -79,8 +79,10 @@ def test_grep_content_lossless_on_every_file_and_line_and_trims_long_lines():
         lno = 10 + h_idx * 12
         assert f"  {lno}:" in comp
     assert "  999:" in comp
-    assert "[trimmed, +" in comp
-    assert "A" * 350 not in comp
+    assert "[trimmed, +" not in comp
+    assert "A" * 350 in comp
+    from builtin_tool_compress import restore_search
+    assert restore_search(comp) == raw_with_long
     assert len(comp) < len(raw_with_long) * 0.75
 
 
@@ -164,15 +166,18 @@ def test_repro_single_file_grep_line_number_prefix_fails_open():
     assert btc.compress_grep_content(raw_with_colons) is None
 
 
-def test_repro_single_file_grep_with_filename_passes_through():
-    """Single-file search (1 unique file) passes through untouched."""
+def test_repro_single_file_grep_with_filename_round_trips():
+    """A repeated explicit filename can be factored without guessing the path."""
     raw = "\n".join(
         f"skills/token-optimizer/scripts/archive_result.py:{10 + i}:    matched content line {i} with padding text"
         for i in range(70)
     )
     assert len(raw) > btc.GREP_THRESHOLD
-    assert btc.compress_grep_content(raw) is None
-    assert btc.compress_grep_content(raw, num_files=1) is None
+    from builtin_tool_compress import restore_search
+    for count in (None, 1):
+        comp = btc.compress_grep_content(raw, num_files=count)
+        assert comp and len(comp) < len(raw)
+        assert restore_search(comp) == raw
 
 
 def test_repro_windows_paths_and_colons_in_text_preserved():
@@ -329,6 +334,7 @@ def test_version_gate_blocks_old_versions_and_allows_known_good(monkeypatch):
 
 
 def test_self_disable_after_first_host_rejection_logs_one_warning(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path))
     trends_db = tmp_path / "trends.db"
     # Create savings_events table so archive_verify.record() can link event_id (matches real trends.db).
     conn = sqlite3.connect(str(trends_db))
@@ -342,10 +348,13 @@ def test_self_disable_after_first_host_rejection_logs_one_warning(tmp_path, monk
     monkeypatch.delenv("CLAUDE_CODE_VERSION", raising=False)
 
     # Call 1: succeeds and records pending verification.
+    folder = tmp_path / "tool-archive" / "sess-reject"
+    folder.mkdir(parents=True)
+    (folder / "tu_first.json").write_text(json.dumps({"tool_name": "Grep", "response": raw_content}))
     ok1 = btc.maybe_emit_builtin_replacement(
         tool_name="Grep", raw_response=raw_resp, safe_response=raw_content,
         hook_input={"tool_input": {}, "transcript_path": str(transcript)},
-        tool_use_id="tu_1", raw_tool_use_id="tu_1", session_id="sess-reject",
+        tool_use_id="tu_first", raw_tool_use_id="tu_first", session_id="sess-reject",
         original_char_count=len(raw_content), char_count=len(raw_content), truncated=False,
         code_chars_per_token=3.3, trends_db=trends_db,
         log_savings_event_fn=None, is_exempt_fn=lambda _t: False,
@@ -353,12 +362,12 @@ def test_self_disable_after_first_host_rejection_logs_one_warning(tmp_path, monk
     assert ok1 is True
     capsys.readouterr()
 
-    # Simulate host rejecting tu_1: transcript contains the FULL original content (no marker).
+    # Simulate host rejecting tu_first: transcript contains the FULL original content (no marker).
     transcript.write_text(
         json.dumps({
             "message": {
                 "content": [
-                    {"type": "tool_result", "tool_use_id": "tu_1", "content": raw_content}
+                    {"type": "tool_result", "tool_use_id": "tu_first", "content": raw_content}
                 ]
             }
         }) + "\n",
@@ -431,6 +440,7 @@ def test_expand_pointer_has_no_do_not_rerun_wording():
 
 
 def test_end_to_end_archive_result_emits_updated_tool_output_and_logs_measured_savings(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path))
     monkeypatch.setattr(archive_result, "SNAPSHOT_DIR", tmp_path)
     trends_db = tmp_path / "trends.db"
     monkeypatch.setattr(archive_result, "TRENDS_DB", trends_db)
@@ -459,6 +469,19 @@ def test_end_to_end_archive_result_emits_updated_tool_output_and_logs_measured_s
     with redirect_stdout(buf):
         archive_result.archive_result(quiet=True)
 
+    # Replacing the original with the redacted field would lose bytes. Only
+    # the second, intact response may earn any of the savings checked below.
+    assert buf.getvalue() == ""
+    redacted = tmp_path / "tool-archive" / "sess-e2e-b1" / "toolu_b1_grep_01.json"
+    archived_text = json.loads(redacted.read_text(encoding="utf-8"))["response"]
+    assert fake_secret not in archived_text
+    assert archived_text == archive_result._redact_credentials(grep_text)
+    grep_text = grep_text.replace("AWS_KEY", "EXAMPLE_NAME").replace(fake_secret, "ordinary_example")
+    payload["tool_use_id"] = "toolu_b1_grep_01_intact"
+    payload["tool_response"]["content"] = grep_text
+    with redirect_stdout(buf):
+        archive_result.archive_result(quiet=True)
+
     out_str = buf.getvalue().strip()
     assert out_str, "Expected updatedToolOutput JSON on stdout"
     envelope = json.loads(out_str)
@@ -471,6 +494,8 @@ def test_end_to_end_archive_result_emits_updated_tool_output_and_logs_measured_s
     assert "Full result archived" in content
     assert "do not" not in content.lower()
     assert "toolu_b1_grep_01" in content
+    assert "toolu_b1_grep_01_intact" in content
+    assert btc.restore_search(content) == grep_text
 
     # Raw archive file exists and is redacted
     archive_file = tmp_path / "tool-archive" / "sess-e2e-b1" / "toolu_b1_grep_01.json"
@@ -513,6 +538,10 @@ def test_measured_features_appear_in_savings_json_labels_limits_and_dashboard(tm
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (now_iso, "builtin_glob", 900, 0.0027, "replaced Glob (7,000 chars -> 4,030 chars)", "real-sess-1", "claude-sonnet-4-6"),
         )
+        import archive_verify
+        conn.execute(archive_verify._SCHEMA)
+        conn.execute("INSERT INTO archive_verifications(tool_use_id,session_id,event_id,verdict) "
+                     "SELECT event_type,session_id,id,'pointer' FROM savings_events WHERE session_id='real-sess-1'")
         conn.commit()
 
         # Plan-limits capacity floor (_runway_saved_tokens) includes both measured features.

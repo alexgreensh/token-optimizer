@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { appendFileNoFollow, writeFileNoFollow } from "./fs-utils";
-import { AgentRun } from "./models";
+import { AgentRun, contextTokens } from "./models";
 import { contextWindowForModel, scoreSessionQuality } from "./quality";
 import { ContextAudit } from "./context-audit";
 import { redact } from "./redact";
@@ -407,7 +407,7 @@ export function buildRuntimeSnapshot(
   contextAudit?: ContextAudit | null
 ): RuntimeSnapshot {
   const ctxWindow = contextWindowForModel(run.model);
-  const dynamicFill = ctxWindow > 0 ? (run.tokens.input / ctxWindow) * 100 : 0;
+  const dynamicFill = ctxWindow > 0 ? (contextTokens(run) / ctxWindow) * 100 : 0;
   const overheadFill = contextAudit ? (contextAudit.totalOverhead / ctxWindow) * 100 : 0;
   // Cap at 100%: the window is an assumption, so a token count above it (wrong
   // window, or genuinely over the assumed cap) must never display as >100% fill.

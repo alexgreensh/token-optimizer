@@ -531,7 +531,7 @@ def test_windows_hook_executes_with_spaceless_metachar_path(monkeypatch, tmp_pat
 def test_posix_hook_command_keeps_bash_resolver(monkeypatch):
     module = _load_codex_install(monkeypatch, "linux")
     command = module._hook_command("skills/token-optimizer/scripts/read_cache.py", "--quiet")
-    assert command.startswith(module._BASH_RESOLVER_PREFIX)
+    assert module._BASH_RESOLVER_PREFIX in command
     assert "python-launcher.sh" in command
     assert command.endswith(module._BASH_RESOLVER_SUFFIX)
 

@@ -69,7 +69,7 @@ def test_real_baseline_text_names_the_period_and_the_disagreeing_unit():
     assert units["other_units"] == [{"unit": "api_call", "capacity_pct": -40}]
     line = pilot_report.render({"capacity_pct": pct, "capacity_basis": basis, "capacity_units": units})[1]
     assert line.startswith("Capacity, last 30 days: +10% more work from the same budget, per message, vs your 30 days before install")
-    assert "-40% per API call" in line
+    assert "(same comparison: no gain per API call)" in line
 
 
 def test_no_baseline_shows_the_itemized_figure_or_nothing():

@@ -538,21 +538,23 @@ def test_refetch_guard_renderable_check(monkeypatch, tmp_path):
         encoding="utf-8",
     )
 
+    prior = dict(json.loads(manifest.read_text().splitlines()[0]), tool_use_id="prior")
+    manifest.write_text(json.dumps(prior) + "\n" + manifest.read_text())
+    valid = json.dumps({"response": "valid content" * 800})
+    (archive_dir / "prior.json").write_text(valid)
     # Write the good entry file.
     good_entry = archive_dir / "good-entry.json"
-    good_entry.write_text(json.dumps({"response": "valid content"}), encoding="utf-8")
+    good_entry.write_text(valid, encoding="utf-8")
 
     # The bad entry file does NOT exist (or is empty/corrupt).
-    # This tests that _lookup_archived skips the bad newest entry and returns
-    # the older good one.
+    # An older matching pair cannot tell us what the newest result held.
 
     tool_use_id, tokens = rg._lookup_archived(
         "session-1", "mcp__test__query", "abc123"
     )
-    assert tool_use_id == "good-entry", (
-        f"Expected good-entry, got {tool_use_id} — bad entry was not skipped"
-    )
-    assert tokens == 300
+    assert (tool_use_id, tokens) == (None, 0)
+    (archive_dir / "bad-entry.json").write_text(valid)
+    assert rg._lookup_archived("session-1", "mcp__test__query", "abc123") == ("bad-entry", 500)
 
 
 def test_refetch_guard_empty_response_is_not_renderable(monkeypatch, tmp_path):
@@ -566,23 +568,23 @@ def test_refetch_guard_empty_response_is_not_renderable(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rg, "resolve_snapshot_dir", lambda: snapshot_dir)
 
-    # Write manifest with one entry.
+    # Two identical calls, both archived with an empty response. A loop deny needs two
+    # matching results, so one entry would pass whether or not empties are skipped.
     manifest = archive_dir / "manifest.jsonl"
     manifest.write_text(
-        json.dumps({
+        "".join(json.dumps({
             "tool_name": "mcp__test__query",
             "args_hash": "abc123",
-            "tool_use_id": "empty-response",
+            "tool_use_id": tid,
             # In the window, or the lookup returns None before the renderable check.
             "timestamp": _now_iso(),
             "tokens_est": 500,
-        }) + "\n",
+        }) + "\n" for tid in ("empty-response-1", "empty-response")),
         encoding="utf-8",
     )
 
-    # Write entry with empty response.
-    entry = archive_dir / "empty-response.json"
-    entry.write_text(json.dumps({"response": ""}), encoding="utf-8")
+    for tid in ("empty-response-1", "empty-response"):
+        (archive_dir / f"{tid}.json").write_text(json.dumps({"response": ""}), encoding="utf-8")
 
     tool_use_id, tokens = rg._lookup_archived(
         "session-1", "mcp__test__query", "abc123"
@@ -656,7 +658,7 @@ def test_archive_result_post_prune_serves_full_result(monkeypatch, tmp_path):
     hook_input = {
         "tool_name": "mcp__test__big_query",
         "tool_use_id": "test-entry-1",
-        "tool_response": {"text": "x" * 5000},
+        "tool_response": {"text": "x" * 8192},
         "session_id": "test-session",
         "tool_input": {"query": "hello"},
     }
@@ -667,14 +669,13 @@ def test_archive_result_post_prune_serves_full_result(monkeypatch, tmp_path):
     )
 
     # Disable SessionStore (no DB in test).
-    monkeypatch.setattr(ar, "SessionStore", None)
+    monkeypatch.setitem(sys.modules, "session_store", None)
 
     # Ensure the cleanup rate-limit marker is old so cleanup runs.
     cleanup_marker.touch()
     os.utime(cleanup_marker, (0, 0))
 
     # Capture stdout.
-    import sys
     from io import StringIO
 
     captured = StringIO()
@@ -731,23 +732,16 @@ def test_bash_compress_post_prune_serves_full_result_not_lossy(monkeypatch, tmp_
     monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES", "1")
     monkeypatch.setenv("CLAUDE_SESSION_ID", "test-session-bash-prune")
 
-    # Fake command output: > 2000 chars (clears the GENERIC compressor's
-    # floor). Every line shares the same vocabulary and differs only by a
-    # numeric (therefore non-distinctive) index, so NO line carries a rare
-    # identifier-shaped token. That matters: the rarity-based needle
-    # preservation re-injects any line with a distinctive token, so a flashy
-    # unique marker line would SURVIVE compression and defeat this fixture. A
-    # plain middle filler line is dropped by the head+tail generic compressor
-    # and NOT rescued, so serving the lossy preview vs. the raw output stays
-    # trivially distinguishable.
-    body_lines = [f"line {i:04d} of unique filler content padded out further" for i in range(150)]
-    middle_line = body_lines[75]  # a middle line the head+tail compressor drops
+    # Porcelain must now pass through, so exercise pruning on a real
+    # metadata-dropping listing. A filename alone cannot restore its size.
+    body_lines = [f"-rw-r--r--  1 user staff {1000+i} Oct 13 10:00 file_{i:04d}.txt" for i in range(150)]
+    middle_line = body_lines[75]
     raw_stdout = "\n".join(body_lines) + "\n"
     assert len(raw_stdout) > 2000
 
     # Sanity: confirm this fixture really compresses lossily via the same
     # compress() main() calls, so the test doesn't pass vacuously.
-    compressed_preview = bc.compress("git status --porcelain", raw_stdout, returncode=0, stderr="")
+    compressed_preview = bc.compress("ls -l", raw_stdout, returncode=0, stderr="")
     assert compressed_preview != raw_stdout
     assert middle_line not in compressed_preview, (
         "test fixture's compressed preview unexpectedly kept the middle line"
@@ -759,31 +753,43 @@ def test_bash_compress_post_prune_serves_full_result_not_lossy(monkeypatch, tmp_
         returncode = 0
 
     monkeypatch.setattr(bc.subprocess, "run", lambda *a, **k: _FakeResult())
-    monkeypatch.setattr(bc.sys, "argv", ["bash_compress.py", "git", "status", "--porcelain"])
+    monkeypatch.setattr(bc.sys, "argv", ["bash_compress.py", "ls", "-l"])
 
-    # Real prune, timed to land between archive_original()'s write and
-    # main()'s post-write archive_entry_exists() re-check -- simulates a
-    # concurrent PostToolUse hook's retention pass racing this one, without
-    # relying on actual OS-level concurrency (which would be flaky).
+    # Under a 1-byte retention ceiling, capacity reservation declines archival
+    # up front and main() must deliver raw_stdout verbatim rather than lossy.
+    with pytest.raises(SystemExit) as exc_info:
+        bc.main()
+    assert exc_info.value.code == 0
+    out_cap = capsys.readouterr().out
+    assert middle_line in out_cap
+    assert out_cap == raw_stdout, (
+        f"expected the exact raw command output under cap pressure, got: {out_cap[:200]!r}"
+    )
+
+    # Also verify main()'s post-write fallback when the entry disappears
+    # externally between archive_original() and archive_entry_exists().
+    monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES", "104857600")
     real_entry_exists = ar.archive_entry_exists
-    pruned = {"done": False}
+    removed = {"done": False}
 
-    def _prune_then_check(session_id, key):
-        if not pruned["done"]:
-            pruned["done"] = True
-            ar.cleanup_old_archives()  # real deletion, real retention ceiling
+    def _remove_then_check(session_id, key):
+        if not removed["done"]:
+            removed["done"] = True
+            entry = ar._archive_dir_for_session(session_id or "unknown") / f"{key}.json"
+            if entry.exists():
+                entry.unlink()
         return real_entry_exists(session_id, key)
 
-    monkeypatch.setattr(ar, "archive_entry_exists", _prune_then_check)
+    monkeypatch.setattr(ar, "archive_entry_exists", _remove_then_check)
 
     with pytest.raises(SystemExit) as exc_info:
         bc.main()
     assert exc_info.value.code == 0
 
     out = capsys.readouterr().out
-    assert pruned["done"], "test setup never triggered the prune path"
+    assert removed["done"], "test setup never triggered the disappearance fallback"
     assert middle_line in out, (
-        "post-prune fallback served the lossy compressed preview instead of "
+        "post-removal fallback served the lossy compressed preview instead of "
         "the full raw command output -- silent, unrecoverable data loss"
     )
     assert out == raw_stdout, (
@@ -808,7 +814,7 @@ def test_archive_result_emits_pointer_when_entry_survives(monkeypatch, tmp_path)
     hook_input = {
         "tool_name": "mcp__test__query",
         "tool_use_id": "test-entry-2",
-        "tool_response": {"text": "x" * 5000},
+        "tool_response": {"text": "x" * 8192},
         "session_id": "test-session",
         "tool_input": {"query": "hello"},
     }
@@ -816,7 +822,7 @@ def test_archive_result_emits_pointer_when_entry_survives(monkeypatch, tmp_path)
     monkeypatch.setattr(
         ar, "read_stdin_hook_input", lambda _max_bytes: hook_input
     )
-    monkeypatch.setattr(ar, "SessionStore", None)
+    monkeypatch.setitem(sys.modules, "session_store", None)
 
     # Ensure cleanup runs.
     cleanup_marker = snapshot_dir / ".archive-cleanup.last"
@@ -824,7 +830,6 @@ def test_archive_result_emits_pointer_when_entry_survives(monkeypatch, tmp_path)
     cleanup_marker.touch()
     os.utime(cleanup_marker, (0, 0))
 
-    import sys
     from io import StringIO
 
     captured = StringIO()

@@ -3,7 +3,6 @@ from contextlib import contextmanager
 import json
 import os
 import sys
-import tempfile
 import time
 
 
@@ -90,6 +89,7 @@ def verify_spend(lease):
 
 def publish_exclusive(path, content):
     """Readers see the complete record or no pathname. Never replace a claimant."""
+    import tempfile
     fd, temporary = tempfile.mkstemp(prefix='.keepwarm-publish-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -143,6 +143,7 @@ def publish_arm(facade, record, retry=None):
     facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     pending = None
     if 'terminal_turn' in record:
+        import tempfile
         fd, name = tempfile.mkstemp(prefix='kw2-stop-', dir=facade.SNAPSHOT_DIR)
         pending = facade.Path(name)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -226,7 +227,15 @@ def latest_terminal_arms(facade):
 
 
 def watch_terminal(facade, sid, fd, watch_delay):
-    """Yield to a new worker or pick up its arm if it already saw our lock."""
+    """Yield to a new worker or pick up its arm if it already saw our lock.
+
+    One process follows new pauses for an hour. It then finishes the pause it holds,
+    so a due ping is never cut off, and leaves any later pause to another process.
+    """
+    from . import keepwarm_auto, keepwarm_safety
+
+    ends = facade.time.time() + keepwarm_auto.CACHE_LIFETIME
+    last = None
     try:
         if not facade._keepwarm_valid_arg(sid):
             return 1
@@ -235,9 +244,25 @@ def watch_terminal(facade, sid, fd, watch_delay):
             record = latest_terminal_arms(facade).get(sid)
             delay = watch_delay(facade, record, fd)
             if delay is not None:
-                if delay:
-                    facade.time.sleep(delay)
-                continue
+                now = facade.time.time()
+                if now >= ends:
+                    last = last or record
+                if last is None or (keepwarm_safety.same_pause(last, record)
+                                    and facade.classify_keepwarm_record(record, now=now) != 'resumed'):
+                    if delay:
+                        facade.time.sleep(delay)
+                    continue
+                # Let go first. A Stop that still met our lock has already written its arm.
+                os.close(fd)
+                fd = None
+                record = latest_terminal_arms(facade).get(sid)
+                # A session at work needs nothing: its next Stop starts a watcher.
+                paused = record and facade.classify_keepwarm_record(record, now=facade.time.time()) != 'resumed'
+                if paused:
+                    keepwarm_safety.pass_on_watch(facade, sid)
+                facade._record_hook_status('keepwarm_watch', 'reached its time limit in the keep-warm wait: '
+                                           + ('a new process continues' if paused else 'the next Stop continues'))
+                return 0
             if os.name != 'posix':
                 return 0
             import fcntl
@@ -250,4 +275,5 @@ def watch_terminal(facade, sid, fd, watch_delay):
             except BlockingIOError:
                 return 0
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)

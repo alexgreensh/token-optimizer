@@ -41,6 +41,7 @@ REQUIRED_PLUGIN_FILES = (
     "plugin.yaml",
     "__init__.py",
     "hermes_hook_bridge.py",
+    "adapter_mcp.py",
     "hermes_state.py",
     "hermes_session.py",
     "runtime_env.py",
@@ -76,13 +77,12 @@ EXPECTED_HOOKS = {
     "on_session_delete",
 }
 
-# Engine scripts the plugin runs from the checkout (found via measure-path).
-# They are not copied into the plugin dir, so a checkout missing one silently
-# switches that feature off; the doctor names it instead.
+# Missing checkout scripts silently disable the corresponding plugin features.
 REQUIRED_ENGINE_SCRIPTS = (
-    "hermes_tool_hooks.py",
+    "hermes_tool_hooks.py", "adapter_mcp.py",
     "bash_compress_hook.py",
-    "archive_result.py",
+    "visibility_rule.py",
+    "archive_result.py", "archive_retention.py",
     "builtin_tool_compress.py",
     "archive_verify.py",
     "context_intel.py",
@@ -109,16 +109,22 @@ REQUIRED_ENGINE_SCRIPTS = (
     "plugin_env.py",
     "recovery_output.py",
     "refetch_fingerprint.py",
+    "config_mutation.py",
+    "token_estimate.py",
+    "context_delivery.py",
+    "delta_diff.py",
+    "read_delivery.py", "read_evidence.py",
+    "read_savings.py",
     "reset_epoch.py",
     "runtime_env.py",
     "spawn_utils.py",
-    "structure_map.py",
+    "structure_map.py", "js_ts_strip.py",
 )
 
 # Copied into the plugin dir by hermes_install; a copy older than the checkout
 # means the plugin runs stale code until the installer is re-run.
 _COPIED_RUNTIME_MODULES = (
-    "hermes_hook_bridge.py",
+    "hermes_hook_bridge.py", "adapter_mcp.py",
     "hermes_state.py",
     "hermes_session.py",
     "runtime_env.py",
@@ -167,7 +173,7 @@ SKILL_INSTALL_FILES = (
     "scripts/session_store_guard.py",
     "scripts/runtime_env.py",
     # Imported at load time by a file above (tests/test_payload_load_time_imports.py).
-    "scripts/antigravity_session.py",
+    "scripts/archive_verify.py", "scripts/antigravity_session.py",
     "scripts/checkpoint_state.py",
     "scripts/codex_io.py",
     "scripts/codex_session.py",
@@ -185,6 +191,10 @@ SKILL_INSTALL_FILES = (
     "scripts/path_privacy.py",
     "scripts/plugin_env.py",
     "scripts/process_identity.py",
+    "scripts/config_mutation.py",
+    "scripts/token_estimate.py",
+    "scripts/context_delivery.py",
+    "scripts/visibility_rule.py",
     "scripts/reset_epoch.py",
     "scripts/session_activity.py",
     "scripts/spawn_utils.py",
@@ -406,7 +416,7 @@ def _registration_checks() -> list[dict[str, str]]:
 
 
 # Completeness is separate from the legacy healthy-output counts.
-_MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/like_for_like.py', '_measure/model_families.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_budget.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py', '_measure/change_list.py', '_measure/ttl_file_memo.py', '_measure/project_md_walk.py', '_measure/capacity_gain.py', '_measure/install_spend.py', '_measure/consent_inherited.py', '_measure/run_memo.py', '_measure/connector_cache.py', '_measure/dated_cards.py', '_measure/counted_foreign.py', '_measure/refetch_credit.py', '_measure/same_era.py')
+_MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/page_at_once.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/like_for_like.py', '_measure/model_families.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_budget.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/quality_resume.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/report_work.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/earlier_compaction.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py', '_measure/change_list.py', '_measure/ttl_file_memo.py', '_measure/project_md_walk.py', '_measure/capacity_gain.py', '_measure/install_spend.py', '_measure/consent_inherited.py', '_measure/run_memo.py', '_measure/connector_cache.py', '_measure/dated_cards.py', '_measure/counted_foreign.py', '_measure/counted_markers.py', '_measure/refetch_credit.py', '_measure/same_era.py', '_measure/history_migration.py', '_measure/history_rebuild.py', '_measure/cleanup_targets.py', '_measure/schema_cost.py', '_measure/session_cleanup.py', '_measure/usage_coverage.py', '_measure/usage_evidence.py', '_measure/lever_savings.py', '_measure/lever_materialize.py', '_measure/shared_prefix_savings.py', '_measure/suggestion_savings.py', '_measure/skill_listing_savings.py', '_measure/skill_bodies.py', '_measure/dashboard_restart.py', '_measure/booked_correction.py', '_measure/tool_loading.py', '_measure/listing_trim.py', '_measure/instruction_reach.py', '_measure/trim_truth.py', '_measure/carry_netting.py', '_measure/booked_rows.py', '_measure/archive_proof.py', '_measure/own_note_price.py', '_measure/price_catchup.py', '_measure/setup_writes.py', '_measure/setup_subagents.py')
 
 
 # ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ description: A fully local context optimizer for Claude Code and five other agen
 
 import { Card, CardGrid, LinkCard, Aside } from '@astrojs/starlight/components';
 
-Token Optimizer cuts the tokens you waste and keeps the work you would otherwise lose. It audits your setup for waste, compresses new content as it enters your context, checkpoints your session before compaction destroys it, and tracks every token and dollar on a dashboard that updates after each session. It runs fully local, with zero baseline context overhead and zero runtime dependencies.
+Token Optimizer cuts the tokens you waste and keeps the work you would otherwise lose. It audits your setup for waste, compresses new content as it enters your context, checkpoints your session before every compaction, and tracks every token and dollar on a dashboard that updates after each session. It runs fully local, with zero baseline context overhead and zero runtime dependencies.
 
 It works today on Claude Code (CLI and VS Code), Codex, OpenCode, OpenClaw, Hermes, GitHub Copilot, Pi Coding Agent, Cursor, Google Antigravity (beta), and Grok Build (beta). Each platform has its own native integration. Devin CLI and Desktop's Devin Local agent have an explicit output-filter skill in contract-only beta, with an opt-in automatic mode on the CLI; Desktop's bundled agent was exercised on macOS (skill listed and run over its ACP interface); the Desktop window itself was not.
 
@@ -22,7 +22,7 @@ It works today on Claude Code (CLI and VS Code), Codex, OpenCode, OpenClaw, Herm
 
 ## Most tools fix one kind of waste
 
-Command-output compressors touch roughly 15 to 25% of your context on a good day. The other 75 to 85%, plus the 60 to 70% you lose on every compaction, goes untouched. Token waste comes in three kinds, and a tool that fixes one leaves the rest on the table.
+Command-output compressors touch roughly 15 to 25% of your context on a good day. The other 75 to 85% goes untouched. Token waste comes in three kinds, and a tool that fixes one leaves the rest on the table.
 
 <CardGrid>
   <Card title="Structural waste" icon="setting">
@@ -36,13 +36,13 @@ Command-output compressors touch roughly 15 to 25% of your context on a good day
   </Card>
 </CardGrid>
 
-Token Optimizer covers all three. And because it checkpoints your session before compaction fires and restores what the summary dropped, the savings stick instead of vanishing the moment auto-compact kicks in. Read the full model in [How it works](/concepts/how-it-works/).
+Token Optimizer covers all three. It also checkpoints your session before every compaction. In Claude Code, rules and commands the summary left out come back afterwards, and the rest stays in a file on your disk. Read the full model in [How it works](/concepts/how-it-works/).
 
 ## What you get
 
 - **A one-time audit.** Run `/token-optimizer` after install. It produces a per-component token breakdown, fixes what it safely can, and recommends the rest. See [Reading your first audit](/start/first-audit/).
 - **Active compression, automatic.** Delta re-reads, code-skeleton substitution, and bash-output compression cut runtime waste as it enters your window, all on by default.
-- **Compaction survival.** Checkpoints before auto-compact, restore after, and a digest of large tool outputs so the model does not re-read from scratch.
+- **A safety net for compaction.** A checkpoint before every auto-compact. Afterwards Claude Code gets a short note of what its summary left out; other platforms get a longer restore where they support one.
 - **A live dashboard.** Per-turn token and cost breakdown across four pricing tiers, quality grades, subagent spend, skill adoption, and a savings tracker. It regenerates after every session.
 - **A quality score.** A 0 to 100 grade that tracks how much the session has degraded, turn by turn, in the terminal status line and on the dashboard.
 

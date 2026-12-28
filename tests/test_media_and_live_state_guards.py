@@ -93,7 +93,8 @@ def test_large_text_mcp_result_is_still_archived(tmp_path):
                       {"q": "x"}),
                 tmp_path)
     assert "updatedMCPToolOutput" in out
-    assert (_archive_dir(tmp_path) / "toolu_text.json").exists()
+    path, = _archive_dir(tmp_path).glob("toolu_text_mcp_*.json")
+    assert json.loads(path.read_text())["response"] == "issue line\n" * 2000
 
 
 def test_live_state_archive_footer_does_not_forbid_recalling(tmp_path):
@@ -108,15 +109,17 @@ def test_live_state_archive_footer_does_not_forbid_recalling(tmp_path):
 # --- 2: the re-fetch guard ------------------------------------------------------
 
 def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds):
-    from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
+    from refetch_fingerprint import AGENT_KEY, ARGS_HASH_KEY, tool_fingerprint
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "archived body"}))
+    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "x" * 16500}))
+    prior = tool_use_id + "_prior"
+    (d / f"{prior}.json").write_bytes((d / f"{tool_use_id}.json").read_bytes())
     ts = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat()
     entry = {"tool_name": tool_name, "tool_use_id": tool_use_id, "tokens_est": 5000,
-             ARGS_HASH_KEY: tool_fingerprint(tool_name, tool_input), "timestamp": ts}
+             ARGS_HASH_KEY: tool_fingerprint(tool_name, tool_input), AGENT_KEY: "", "timestamp": ts}
     with (d / "manifest.jsonl").open("a") as fh:
-        fh.write(json.dumps(entry) + "\n")
+        fh.write(json.dumps(dict(entry, tool_use_id=prior)) + "\n" + json.dumps(entry) + "\n")
 
 
 def _guard(tmp_path, tool_name, tool_input, **extra):
@@ -126,32 +129,63 @@ def _guard(tmp_path, tool_name, tool_input, **extra):
     return json.loads(out)["hookSpecificOutput"].get("permissionDecision")
 
 
+REPEAT = "[Same result as the previous identical call"
+
+
+def _repeat(tmp_path, tool_name, tool_input, response="x" * 16500, tool_use_id="toolu_now", **extra):
+    """Run the call (it is never denied) and report whether the model got the short
+    repeat pointer instead of a second copy. The pre-call guard must stay neutral."""
+    assert _guard(tmp_path, tool_name, tool_input, **extra) is None
+    payload = dict(_post(tool_name, response, tool_use_id), tool_input=tool_input)  # _post swaps {} for screenshot args
+    out = _hook("archive_result.py", payload, tmp_path, **extra)
+    replacement = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"] if out else ""
+    return replacement.startswith(REPEAT)
+
+
 def test_guard_never_blocks_live_state_tools_even_with_old_manifest_entry(tmp_path):
     # Manifests written by older versions carry fingerprints for browser tools;
-    # the guard itself must still let the call through.
+    # a live-state result is always delivered, never pointed at an older copy.
     args = {"tabId": 1, "action": "screenshot"}
     _seed_manifest(tmp_path, "mcp__claude-in-chrome__computer", args, "toolu_old", age_seconds=5)
-    assert _guard(tmp_path, "mcp__claude-in-chrome__computer", args) is None
+    assert not _repeat(tmp_path, "mcp__claude-in-chrome__computer", args)
 
 
 def test_guard_still_breaks_an_immediate_loop(tmp_path):
+    # The loop is broken after the call: the identical result becomes a pointer.
     args = {"q": "big"}
     _seed_manifest(tmp_path, "mcp__somechatty__list_issues", args, "toolu_fresh", age_seconds=10)
-    assert _guard(tmp_path, "mcp__somechatty__list_issues", args) == "deny"
+    assert _repeat(tmp_path, "mcp__somechatty__list_issues", args)
+
+
+def test_polling_is_never_denied_and_a_changed_answer_is_delivered(tmp_path):
+    """Status polling: "running" twice, then "done". The third call must run and its
+    new answer must reach the model in full (the old pre-call guard denied it)."""
+    tool, args = "mcp__ci__build_status", {"id": 7}
+    running, done = "build still running\n" * 900, "build done\n" * 1700
+    outputs = []
+    for i, body in enumerate((running, running, done)):
+        assert _guard(tmp_path, tool, args) is None
+        outputs.append(_hook("archive_result.py", _post(tool, body, f"poll{i}", args), tmp_path))
+    first, second = (json.loads(o)["hookSpecificOutput"]["updatedMCPToolOutput"] for o in outputs[:2])
+    assert not first.startswith(REPEAT)
+    assert second.startswith(REPEAT) and len(second) < len(first) // 3
+    # The changed answer marks the tool live: the hook leaves the host's full result untouched.
+    assert outputs[2] == ""
 
 
 def test_guard_allows_a_later_recheck_of_live_data(tmp_path):
     # An hour later the same inbox/chat query is a deliberate re-check, not a loop.
     args = {"chat": "family", "limit": 50}
     _seed_manifest(tmp_path, "mcp__whatsapp__list_messages", args, "toolu_hour", age_seconds=3600)
-    assert _guard(tmp_path, "mcp__whatsapp__list_messages", args) is None
+    assert not _repeat(tmp_path, "mcp__whatsapp__list_messages", args)
 
 
 def test_guard_window_is_configurable(tmp_path):
     args = {"q": "big"}
     _seed_manifest(tmp_path, "mcp__somechatty__list_issues", args, "toolu_w", age_seconds=120)
-    assert _guard(tmp_path, "mcp__somechatty__list_issues", args,
-                  TOKEN_OPTIMIZER_REFETCH_GUARD_WINDOW_SECONDS="60") is None
+    assert not _repeat(tmp_path, "mcp__somechatty__list_issues", args,
+                       TOKEN_OPTIMIZER_REFETCH_GUARD_WINDOW_SECONDS="60")
+    assert _repeat(tmp_path, "mcp__somechatty__list_issues", args, tool_use_id="toolu_again")
 
 
 def test_guard_allows_entries_without_a_timestamp(tmp_path):
@@ -159,11 +193,11 @@ def test_guard_allows_entries_without_a_timestamp(tmp_path):
     args = {"q": "big"}
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True)
-    (d / "toolu_nots.json").write_text(json.dumps({"response": "body"}))
+    (d / "toolu_nots.json").write_text(json.dumps({"response": "x" * 16500}))
     (d / "manifest.jsonl").write_text(json.dumps({
         "tool_name": "mcp__somechatty__list_issues", "tool_use_id": "toolu_nots",
         ARGS_HASH_KEY: tool_fingerprint("mcp__somechatty__list_issues", args)}) + "\n")
-    assert _guard(tmp_path, "mcp__somechatty__list_issues", args) is None
+    assert not _repeat(tmp_path, "mcp__somechatty__list_issues", args)
 
 
 def test_live_state_patterns():
@@ -268,9 +302,14 @@ def test_structured_data_mentioning_images_still_archives(tmp_path):
     # A Notion/Slack-style payload that DESCRIBES an image node is data, not media.
     payload = {"results": [{"type": "image", "image": {"url": "https://x/y.png"}, "id": i}
                            for i in range(300)]}
+    # Preserve typed objects inline. JSON text describing an image is still text.
+    assert not _hook("archive_result.py",
+                     _post("mcp__notion__search", payload, "object", {"q": "object"}), tmp_path)
     out = _hook("archive_result.py",
-                _post("mcp__notion__search", payload, "toolu_notion", {"q": "x"}), tmp_path)
+                _post("mcp__notion__search", json.dumps(payload), "toolu_notion", {"q": "x"}), tmp_path)
     assert "updatedMCPToolOutput" in out
+    path, = _archive_dir(tmp_path).glob("toolu_notion_mcp_*.json")
+    assert json.loads(json.loads(path.read_text())["response"]) == payload
 
 
 def test_read_tool_image_shape_is_media(tmp_path):

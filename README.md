@@ -74,13 +74,13 @@ Works on the AI coding tools below, with a [Devin output-filter beta](https://gi
 
 **Runs automatically, every session, you do nothing:**
 
-- 🔄 **Smart Compaction**: checkpoints before auto-compact, restores after
-- 🗄️ **Session Continuity**: cross-session hints, cold-resume, checkpoint scoring
+- 🔄 **Smart Compaction**: checkpoints before auto-compact, and afterwards only the rules and checks the summary left out
+- 🗄️ **Session Continuity**: pick up earlier work when you ask for it, cold-resume, checkpoint scoring
 - 📦 **Active Compression**: 9 features, all on by default (delta diffs, skeletons, bash/search compression, lean-output nudges, quality nudges, loop detection, activity mode, decision extraction)
 - 📊 **Quality Scoring**: 7 signals, real-time, letter grades S–F
 - 🗃️ **Session Database**: SQLite, 15 tables, full audit trail, no telemetry
 - 🔍 **Progressive Disclosure**: large outputs archived, expand on demand
-- 🧠 **Context Intel Digest**: post-compaction re-orientation without re-reads
+- 🧠 **Context Intel Digest**: short summaries of large tool outputs, kept in the checkpoint
 - 🔀 **Model Routing Nudges**: steers to the right tier for the task
 
 **When you ask for it:**
@@ -257,7 +257,7 @@ Most token tools compress command output. That covers 15-25% of your context. Th
 RTK and Boost reach the first surface. Headroom reaches the first and the third. Token Optimizer covers all eight, then keeps going into what happens around compression:
 
 - **Three kinds of waste, not one.** Structural (bloated configs, unused skills, stale memory), runtime (verbose output, re-reads), and behavioral (model misrouting, cache expiry, retry loops). [How each works →](https://alexgreensh.github.io/token-optimizer/features/active-compression/)
-- **Savings survive compaction.** Checkpoints before auto-compact, restores after. Without this, compression savings vanish the moment compaction fires.
+- **Your work survives compaction.** Token Optimizer saves a checkpoint before every auto-compact. In Claude Code, only rules and checks the summary left out come back afterwards.
 - **Measures whether it helped.** Before/after token deltas, dollar savings across four pricing tiers, quality scores that track degradation. Not just "we compressed stuff."
 - **Zero baseline overhead.** External process, no always-on instructions in your context, no MCP server, no dependencies, no telemetry.
 
@@ -269,7 +269,7 @@ These ten rows are the ones where Token Optimizer is the only 🟢 in the row: w
 
 |  | Token Optimizer | Headroom | RTK | Boost | context-mode | `/context` |
 |---|---|---|---|---|---|---|
-| Session continuity | 🟢 Progressive checkpoints before compaction + restore after, cross-session hints, cold-resume, tool-output digest | 🔴 | 🔴 | — | 🟡 Session guide only | 🔴 |
+| Session continuity | 🟢 Progressive checkpoints before compaction, missing rules restored after, earlier work on request, cold-resume | 🔴 | 🔴 | — | 🟡 Session guide only | 🔴 |
 | Structural waste audit | 🟢 Deep per-component (CLAUDE.md, skills, MCP, memory) | 🔴 | 🔴 | 🔴 | 🔴 | 🟡 Summary only |
 | CLAUDE.md and MEMORY.md health | 🟢 8 auditors + attention-curve scoring | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 |
 | Model routing and behavioral coaching | 🟢 12 detectors, subagent cost breakdown, anti-patterns | 🔴 | 🔴 | — | 🔴 | 🟡 Basic suggestions |
@@ -299,7 +299,7 @@ These ten rows are the ones where Token Optimizer is the only 🟢 in the row: w
 | Signed and checksum-verified install | 🟢 `CHECKSUMS.sha256` per release, verified at install, CI-enforced | — | — | 🔴 Installer verifies neither a checksum nor a signature | — | N/A |
 
 </details>
-An em dash means the capability was not verified from first-party material in the 2026-07-26 source audit (Boost's first-party material re-verified 2026-08-26); it is not a claim that the capability is absent. This page scores command-output compression only; JFrog Boost's separately-shipped BoostGraph, a local code-map its agent queries on request, is a different capability and out of scope here. Boost's "pre-shell" and "shell-level" cells are sourced from its documented wrapper form (`boost <command>`); the mechanism `boost init` uses to wire an agent is not described in its first-party material. Token Optimizer's compression claims are tested against real sessions and a 90-fixture suite you can run yourself. **[Full benchmark methodology and results →](BENCHMARK.md)** Compaction timing now has a separate, session-grouped evaluator for advisory precision, future context need, and checkpoint/cold-resume coverage. **[Run the compaction timing evaluator →](docs/evals/README.md)**
+An em dash means the capability was not verified from first-party material in the 2026-07-26 source audit (Boost's first-party material re-verified 2026-08-26); it is not a claim that the capability is absent. This page scores command-output compression only; JFrog Boost's separately-shipped BoostGraph, a local code-map its agent queries on request, is a different capability and out of scope here. Boost's "pre-shell" and "shell-level" cells are sourced from its documented wrapper form (`boost <command>`); the mechanism `boost init` uses to wire an agent is not described in its first-party material. Token Optimizer's compression claims are tested against real sessions and a 91-fixture suite you can run yourself. **[Full benchmark methodology and results →](BENCHMARK.md)** Compaction timing now has a separate, session-grouped evaluator for advisory precision, future context need, and checkpoint/cold-resume coverage. **[Run the compaction timing evaluator →](docs/evals/README.md)**
 
 <p align="center">
   <a href="https://alexgreensh.github.io/token-optimizer/reference/comparison/"><img src="https://img.shields.io/badge/Read%20the%20official%20full%20comparison-in%20our%20docs-0b7285?style=for-the-badge" alt="Read the official full comparison page in our documentation"></a>
@@ -353,8 +353,8 @@ Under the hood, **PreToolUse hooks** intercept every Read call before it enters 
 | Lean-Output Nudges | Steers model to concise output when context fills | Estimated 10-15%; not counterfactually measured |
 | Quality Nudges | Warns when context quality drops | Prevents compaction loss |
 | Loop Detection | Catches retry loops before they burn tokens | Measured per loop |
-| Activity Mode | Adapts compaction to your session phase | Prevents decision loss |
-| Decision Extraction | Preserves decisions across compactions | Prevents decision drift |
+| Activity Mode | Adapts compaction to your session phase | Aims to prevent decision loss |
+| Decision Extraction | Asks the compaction summary to keep your decisions | Aims to prevent decision drift |
 
 Toggle from the dashboard Manage tab, CLI (`measure.py v5 enable|disable <feature>`), or env vars. The `v5` verb is a legacy command name that controls current features.
 
@@ -379,11 +379,11 @@ Disable: `TOKEN_OPTIMIZER_READ_CACHE_MODE=shadow`
 
 ### First-Read Skeleton
 
-As of v5.12, the target file is always served in full on the first read; savings come from periphery skeletons (one-hop relationships, PageRank-ordered) injected alongside the target, not from withholding the target itself. This eliminates the re-read flip-flop that demoted cohorts under the old tripwire.
+As of v5.12, the target file is always served in full on the first read; optional periphery skeletons (one-hop relationships, PageRank-ordered) can come alongside the target, which is never withheld. This eliminates the re-read flip-flop that demoted cohorts under the old tripwire.
 
 This applies to **code only**. Markdown and other prose are **not** skeletoned on first read (as of v5.11.27): a headings-only outline drops load-bearing prose, so docs always come back complete. A runtime tripwire auto-demotes a code cohort back to measure-only if its live edit-rate climbs.
 
-Disable serving (keep measurement): `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=0`. Disable entirely: `TOKEN_OPTIMIZER_FIRST_READ_SHADOW=0`. Both are also visible and toggleable via `measure.py v5 status` and the dashboard Manage tab.
+The maps are off by default: they add context to every such read, and no saving from them has been measured. Turn them on with `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=1`. Disable entirely: `TOKEN_OPTIMIZER_FIRST_READ_SHADOW=0`. Both are also visible and toggleable via `measure.py v5 status` and the dashboard Manage tab.
 
 ### Bash Output Compression
 
@@ -449,6 +449,12 @@ Disable: `TOKEN_OPTIMIZER_LOOP_DETECTION=0`
 Every prompt fires the `UserPromptSubmit` hook, which runs the per-turn work: prompt-continuity hint, verbosity steer, quality-cache warn tick, and (in remote/container/Cowork and Codex sessions) the once-per-session ensure-health, forced cache warm, and compact-restore pointer. These six subcommands share one `measure.py` import inside a single dispatcher (`hooks/userpromptsubmit_runner.py`), so one prompt spawns three processes, not eighteen. The dispatcher uses one shared deadline (18s, 2s margin under the 20s hooks.json timeout) with fair-share budgeting across subcommands, and buffers all stdout through a single emitter for controlled, host-consumable output.
 
 Disable the entire `UserPromptSubmit` path: `TOKEN_OPTIMIZER_HOOKS_USERPROMPTSUBMIT=0`. Checked before `measure.py` is imported, so the opt-out costs zero per prompt. The other hook events (PreToolUse, PostToolUse, SessionStart, Stop, etc.) are unaffected.
+
+### Warm Hook Worker
+
+On macOS and Linux, a small background process keeps Python and the hook code loaded, so a hook does not start Python each time. Each hook runs in its own short-lived child and does exactly what it did before. The process starts by itself with the first hook, leaves after 30 idle minutes, and any problem with it sends the hook the ordinary way. How it works: [docs/state-machines/hook-worker.md](docs/state-machines/hook-worker.md).
+
+Disable: `TOKEN_OPTIMIZER_HOOK_WORKER=0`, or `touch ~/.cache/token-optimizer/hook-worker/off` to switch it off for running sessions too.
 
 ### Activity Mode Detection
 
@@ -518,13 +524,13 @@ Default is empty — nothing is exempt unless you opt a tool in.
 
 ## Session Continuity
 
-Compression matters, but the most important thing Token Optimizer does is keep your work alive across sessions and compactions, automatically.
+Your work stays available across sessions and compactions, and it costs next to nothing until you need it.
 
-When you end a session, Token Optimizer checkpoints your state to SQLite: active task, key decisions, modified files, git branch, recent reads. When you start a new session, it scores all recent checkpoints against your prompt and surfaces the most relevant one as a hint. You resume with context, not from zero.
+When you end a session, Token Optimizer checkpoints your state to SQLite: active task, key decisions, modified files, git branch, recent reads. Ask to continue earlier work in a new session, and it scores all recent checkpoints against your prompt and brings back the one that fits best.
 
-**What happens automatically:**
+**What you get:**
 
-- **Cross-session hints**: relevance-scored checkpoints surface when you start a new session. The hint includes the prior session's task, decisions, files, and branch. All fenced as RECOVERED DATA, never instructions.
+- **Earlier work on request**: ask for it ("continue where we left off") and the best matching checkpoint comes back with its task, decisions, files and branch, fenced as RECOVERED DATA, never instructions. Hints nobody asked for are off, because Claude hardly ever used them. `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1` turns them on.
 - **Cold-resume-lean**: reopen a stale session without paying the full transcript cost. Token Optimizer reconstructs a lean context from its checkpoint. No LLM call, no full-transcript cold-resume. Token-free reconstruction from SQLite.
 - **Hint-follow estimate**: when a continuity hint surfaces file paths and the model subsequently reads one, Token Optimizer estimates an avoided exploratory search. The hint->read pair is observed; the avoided-search size is a fixed estimate, reported in the estimated tier, not the measured total.
 
@@ -533,19 +539,19 @@ python3 measure.py resume-lean                    # list reopenable cold session
 python3 measure.py resume-lean <#|session_id> --print  # emit lean context block
 ```
 
-Compression savings only stick if your session survives compaction. Session continuity is what makes that happen.
+A checkpoint costs no tokens while it sits on your disk. It costs something only when it is read back in.
 
 ## Smart Compaction
 
 Auto-compact rewrites the conversation into a summary. How much useful detail survives depends on the compaction and the restore, not on a fixed percentage: the paired-window event study in `research/arxiv-2611.05306/` measured real sessions and found compaction count alone does not predict recovery quality. What Token Optimizer measures instead is what happens *after* each boundary: whether the restore was delivered, whether tool errors spike, whether the session re-reads unchanged files, repeats failed actions, or falls into loops. This release logs that evidence for calibration and shows a neutral `observing` status on every surface. Missing evidence stays unknown, and compaction count carries no quality penalty.
 
-Token Optimizer checkpoints your session before compaction and restores what the summary dropped, automatically, via hooks. It also injects a **context intel digest**: heuristic summaries of large tool outputs the model already processed (file paths touched, errors seen, line counts). After compaction, the model knows what it saw without re-reading everything.
+Token Optimizer checkpoints your session before compaction, automatically, via hooks. Claude Code then writes its own summary and keeps your last messages word for word. So in Claude Code, only the rules you stated, open requirements, errors whose fix was never confirmed and the commands and checks that ran can come back, and only when the summary and the kept messages don't have them. Everything else stays in the checkpoint. Other tools keep the longer note.
 
 **Activity mode detection** classifies your session in real time (code, debug, review, infra, general) using the last 10 tool calls. The mode feeds into compaction guidance so PRESERVE/DROP priorities adapt to what you're doing right now, not a generic heuristic.
 
 **Decision extraction** captures decision statements from tool outputs as they happen and stores them in the session DB. At compaction time, these are injected as CRITICAL DECISIONS the summary must preserve verbatim. Capped at 10 per session.
 
-Compression savings only stick if your session survives compaction. Saving tokens on `git status` doesn't help if the next auto-compact wipes out the decision that made you run it.
+The checkpoint is there for the rare case: if a decision is missing after a compaction, ask for it and it comes back from the file.
 
 <p align="center">
   <img src="skills/token-optimizer/assets/quality-nudges-loops.svg" alt="Quality Nudges and Loop Detection in action" width="800">
@@ -560,7 +566,7 @@ Captures session state at multiple thresholds: 20%, 35%, 50%, 65%, 80% context f
 
 ### Context Intel Digest
 
-After compaction, Token Optimizer injects a digest of the session's largest tool outputs: file paths touched, errors detected, line counts. Generated heuristically in <30ms, no LLM call. The model re-orients without re-reading everything.
+The checkpoint holds a digest of the session's largest tool outputs: file paths touched, errors detected, line counts. It is generated heuristically in under 30 ms, with no LLM call. In Claude Code it stays in the checkpoint. Tools with the longer note get it after a compaction.
 
 ```bash
 python3 measure.py setup-smart-compact    # checkpoint + restore hooks
@@ -681,7 +687,7 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 
 | Detector | What it catches |
 |---|---|
-| PDF/binary ingestion (separate check) | Large files consuming context |
+| PDF/binary ingestion (separate check) | Large files consuming context (recorded only, no note to the model) |
 | Web search overhead (separate check) | Too many web results dumped into context |
 | Retry churn | Same tool retried 3+ times with errors |
 | Tool cascade | 3+ consecutive tool errors |
@@ -696,7 +702,7 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 
 ### Keep-Warm
 
-Keep-Warm can refresh a paused session's one-hour cache before it expires. In Claude Code it is on by default. On API billing it has a $3.00 rolling 24-hour budget you can raise, checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. A subscription uses plan allowance, not dollars. Unless you turned it on yourself, it pings nothing until it has shown you one line saying so. Each automatic ping spends plan limits or API credits (a cache read of the whole session), at most 2 per pause, 4 per session and 8 in total per 24 hours.
+Keep-Warm can refresh a paused session's one-hour cache before it expires. In Claude Code it is on by default. On API billing it has a $3.00 rolling 24-hour budget you can raise, checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. A subscription uses plan allowance, not dollars. Unless you turned it on yourself, it pings nothing until it has shown you one line saying so. Each automatic ping spends plan limits or API credits (a cache read of the whole session), at most 2 per pause, 4 per session and 8 in total per 24 hours. The open session sends it, in the terminal and the desktop app, so nothing is spent once Claude Code is closed. It covers every model with a known price. If a ping does not keep the cache, it is booked as a loss and pings stop for that session, and a second miss on the same model within a week stops that model.
 
 ```bash
 python3 measure.py keepwarm-decide set off        # turn off any time

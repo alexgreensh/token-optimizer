@@ -33,13 +33,14 @@ def _node(script, payload):
     node = shutil.which('node')
     if not node:
         pytest.skip('Node required to execute the dashboard renderer')
-    r = subprocess.run([node, '-', json.dumps(payload)], input=script,
+    # The data goes in with the script: a whole page is too long for a Windows command line.
+    r = subprocess.run([node, '-'], input='process.argv[2] = ' + json.dumps(json.dumps(payload)) + ';\n' + script,
                        capture_output=True, text=True, encoding="utf-8", check=True)
     return r.stdout
 
 
 def call(expr, data):
-    script = ESC + STORY.read_text() + '\nconst data = JSON.parse(process.argv[2]);\nprocess.stdout.write(' + expr + ');'
+    script = ESC + STORY.read_text() + (ASSETS / 'coverage_funnel.js').read_text() + '\nconst data = JSON.parse(process.argv[2]);\nprocess.stdout.write(' + expr + ');'
     return _node(script, data)
 
 
@@ -241,6 +242,12 @@ def test_unavailable_reread_price_is_not_claimed_as_part_of_total():
     assert 'came from re-reads avoided' not in out
 
 
+def test_rereads_without_a_price_are_not_worth_zero():
+    s = full(); s['counted_period']['reread_usd'] = 30
+    assert '. Worth $30 at API prices.' in story({'savings': s})
+    s['counted_period'].update(reread_usd=0, reread_unpriced_tokens=80000000)
+    card = story({'savings': s}).split('st-reread__body')[1].split('</p></div>')[0]
+    assert 'from being re-sent on later turns' in card and 'Worth' not in card
 def test_since_install_fold_names_exclusions_from_payload():
     s = full()
     s['since_install']['excluded_usd'] = {'routing': 101, 'lean_resumes': 20, 'verbosity': 9}
@@ -446,7 +453,7 @@ def test_archive_fold_shows_net_and_bash_debit_separately():
                         'bash_compress_pipeline': {'tokens_saved': 5000, 'cost_saved_usd': 5},
                         'bash_archive_reexpand': {'tokens_saved': -3000, 'cost_saved_usd': -2}}
     out = story({'savings': s})
-    assert 'Tool archive, net of re-expands' in out and '-$1' in out
+    assert 'Tool archive, net of re-expands' in out and '-$' not in out
     assert 'Bash compression, net of re-expands: $3' in out
 
 
@@ -523,14 +530,15 @@ def test_still_on_the_table_sums_routing_and_skill_listing_in_warm_accent():
     assert out.index('class="card st-hero"') < out.index('class="card st-table"') < out.index('class="st-grid"')
     t = table(out)
     # Section 6: the total is ink/info, not warm type; the card keeps its amber edge.
-    assert 'st-mega st-mega--route st-mega--card">$170</span>' in t and 'st-mega--usd' not in t
+    # The total is the sum of the whole dollars shown in the rows: 61 + 108.
+    assert 'st-mega st-mega--route st-mega--card">$169</span>' in t and 'st-mega--usd' not in t
     assert 'st-fixcell' in t
     assert re.findall(r'<li><span>([^<]+)<span class="st-sub">([^<]+)</span></span><span class="st-fixcell"><span class="st-v">([^<]+)</span>', t) == [
         ('Model routing', 'Send routine work to Sonnet', '$61'), ('Skill listing', 'Trim the skill list budget', '$108')]
     assert 'your skill list grew from 6,000 to 30,000 characters per message since Apr 2026' in t and '12,000 calls' in t
     assert 'waste' not in t.lower()
     # Opportunity never joins a savings figure.
-    assert '$170' not in hero(out) and 'savings total' in t
+    assert '$169' not in hero(out) and 'savings total' in t
 
 
 def test_unsized_skill_listing_is_hidden_and_stays_out_of_the_sum():
@@ -623,7 +631,7 @@ def test_subdollar_amounts_read_naturally():
     s['action_savings']['estimates_usd']['expand_overhead'] = -0.6
     out = story({'savings': s})
     assert 'at the recent rate: under $1.' in out and 'about under' not in out
-    assert 'overhead: under $1.' in out and '-under' not in out
+    assert 'overhead' not in out and '-under' not in out
 
 
 def test_compounding_card_names_its_priced_removal_basis():
@@ -714,7 +722,7 @@ def test_setup_rows_group_by_day_and_sum_to_the_breakdown_lines():
     out = story({'savings': s})
     assert 'measured by the first-call step' in out
     assert 'agent-a<span class="st-sub">' not in out  # grouped, not one archive row per agent
-    assert "main-thread calls since the trim, at each call&rsquo;s cache-read rate" in out
+    assert "main-thread calls since the trim, at the cache-read rate, or the cache-write rate where a call wrote the setup text" in out
     bands = json.loads(call('JSON.stringify(savingsStoryBands(data))', {'savings': s}))
     assert any(r['label'].endswith('(realized, measured)') for r in bands['measured'])
 

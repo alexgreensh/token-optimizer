@@ -2,9 +2,7 @@ import { canKeepWarm, type ClockState } from './clock.ts'
 import type { CacheView } from './contracts.ts'
 import { parseUsage } from './parse.ts'
 
-export const HEADLESS_TIMEOUT_MS = 190_000
 export const PROOF_STOP = 'Automatic keep-warm stopped for this session: the warm-up did not read the cache.'
-export const HEADLESS_STOP = 'Headless keep-warm stopped for this installation: a warm-up failed the cache proof.'
 
 export function shouldAsk(clock: ClockState, view: CacheView, now: number, lastAskedAnchor: number | null): boolean {
   return view.state === 'warning' && view.measured && clock.lifetime !== null
@@ -37,21 +35,6 @@ function readObject(stdout: string): Record<string, unknown> | null {
 
 export function parseDecision(stdout: string): 'ping' | 'stop' {
   return readObject(stdout)?.action === 'ping' ? 'ping' : 'stop'
-}
-
-export function allowsHeadlessFallback(stdout: string): boolean {
-  const decision = readObject(stdout)
-  return decision?.action === 'stop' && decision.reason === 'off'
-}
-
-export function parseHeadlessResult(stdout: string): { fired: boolean; proof: boolean; cacheRead: number } {
-  const result = readObject(stdout)
-  const read = result?.cache_read
-  return {
-    fired: result?.fired === true,
-    proof: result?.proof === true && typeof read === 'number' && Number.isSafeInteger(read) && read > 0,
-    cacheRead: typeof read === 'number' ? read : 0,
-  }
 }
 
 export function proofOk(usage: unknown, tokens: number): boolean {

@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality
+from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality, page_at_once
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -346,20 +346,9 @@ def _serve_dashboard(filepath, port=None, host=None):
                 else:
                     ok = _measure_facade._manage_skill("restore", name)
                     msg = f"Restored skill: {name}" if ok else f"Failed to restore: {name}"
-            elif path == "/api/mcp/disable":
-                if _measure_facade.detect_runtime() == "codex":
-                    ok = _measure_facade._manage_codex_mcp("disable", name)
-                    msg = f"Disabled Codex MCP server: {name}" if ok else f"Failed to disable Codex MCP: {name}"
-                else:
-                    ok = _measure_facade._manage_mcp("disable", name)
-                    msg = f"Disabled MCP server: {name}" if ok else f"Failed to disable: {name}"
-            elif path == "/api/mcp/enable":
-                if _measure_facade.detect_runtime() == "codex":
-                    ok = _measure_facade._manage_codex_mcp("enable", name)
-                    msg = f"Enabled Codex MCP server: {name}" if ok else f"Failed to enable Codex MCP: {name}"
-                else:
-                    ok = _measure_facade._manage_mcp("enable", name)
-                    msg = f"Enabled MCP server: {name}" if ok else f"Failed to enable: {name}"
+            elif path in ("/api/mcp/disable", "/api/mcp/enable"):
+                from config_mutation import dashboard_mcp
+                ok, msg = dashboard_mcp(_measure_facade, path.rsplit("/", 1)[1], name, body.get("binding"))
             elif path == "/api/v5/toggle":
                 # v5 feature toggle: body has {"name": "feature_name", "enabled": true/false}
                 enabled = bool(body.get("enabled", False))
@@ -622,6 +611,8 @@ def codex_state_report(as_json=None):
 def generate_dashboard(coord_path):
     """Generate an interactive HTML dashboard from audit results."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "generate_dashboard", coord_path)
     coord = _measure_facade.Path(coord_path)
     if not coord.exists():
         print(f"Error: coord-path does not exist: {coord_path}")
@@ -1386,10 +1377,7 @@ def _collect_codex_skill_inventory(cfg: dict, *, project: Path) -> dict[str, lis
     if plugin_cache.exists():
         candidates.extend((p, "plugin") for p in plugin_cache.rglob("skills/*/SKILL.md"))
 
-    # Plugins disabled in config.toml ([plugins."name@marketplace"] enabled=false)
-    # do not expose their cached skills to the model — they belong in "disabled",
-    # not "active", or the inventory reports an advertised surface larger than
-    # what Codex actually loads.
+    # A disabled plugin's cached skills are also disabled.
     disabled_plugin_keys: set[str] = set()
     plugins_cfg = cfg.get("plugins")
     if isinstance(plugins_cfg, dict):
@@ -1449,6 +1437,7 @@ def _collect_codex_skill_inventory(cfg: dict, *, project: Path) -> dict[str, lis
             continue
         seen.add(resolved)
         meta = _measure_facade._parse_skill_frontmatter(path)
+        protected = any(_measure_facade._is_own_tool_skill(n) for n in (path, resolved, meta.get("name")))
         item = {
             "name": meta.get("name") or path.parent.name,
             "skill_name": meta.get("name") or path.parent.name,
@@ -1456,7 +1445,7 @@ def _collect_codex_skill_inventory(cfg: dict, *, project: Path) -> dict[str, lis
             "tokens": meta.get("tokens", 0),
             "source": source,
             "path": _measure_facade._display_path(resolved),
-            "disable_cmd": f"{_measure_facade._runtime_cli('codex')} codex-skill disable --path {_measure_facade.shlex.quote(resolved)}",
+            "disable_cmd": None if protected else f"{_measure_facade._runtime_cli('codex')} codex-skill disable --path {_measure_facade.shlex.quote(resolved)}",
             "enable_cmd": f"{_measure_facade._runtime_cli('codex')} codex-skill enable --path {_measure_facade.shlex.quote(resolved)}",
         }
         _pkey = _plugin_key_for(resolved)
@@ -1515,7 +1504,7 @@ def _safe_codex_config_path() -> Path:
     _measure_facade = _compat.facade()
     home = _measure_facade.runtime_home().resolve(strict=False)
     path = _measure_facade._codex_config_path()
-    if path.exists() and path.is_symlink():
+    if path.is_symlink():
         raise ValueError(f"{path} must not be a symlink")
     parent = path.parent
     if parent.exists():
@@ -1531,7 +1520,7 @@ def _codex_config_lock():
     """Bounded portable lease for config.toml writes.
 
     Serializes concurrent read-modify-write cycles on config.toml (skill
-    enable/disable, MCP toggles). Contenders skip the mutation after 75ms
+    enable/disable, MCP toggles). Contenders skip the mutation after 50ms
     rather than blocking a hook.
     """
     _measure_facade = _compat.facade()
@@ -1539,7 +1528,7 @@ def _codex_config_lock():
     with _measure_facade.lease_lock(
         lease_path,
         deadline=_measure_facade.current_deadline(),
-        acquire_timeout=0.075,
+        acquire_timeout=0.05, cohort_throttle=False, reclaim_released=True,
     ) as acquired:
         yield acquired
 
@@ -1563,12 +1552,8 @@ def _skill_mgmt_lock():
 
 
 def _write_codex_config(text: str) -> None:
-    _measure_facade = _compat.facade()
-    path = _measure_facade._safe_codex_config_path()
-    with _measure_facade._codex_config_lock() as acquired:
-        if not acquired:
-            return
-        _measure_facade.codex_io.atomic_write(path, text)
+    """Retired facade entry. A complete string cannot prove which edit was requested."""
+    raise ValueError("unbound config.toml replacement refused, use config_mutation.mutate_config")
 
 
 def _toml_string(value: str) -> str:
@@ -1608,8 +1593,7 @@ def _decode_toml_string(raw: str) -> str:
 def _codex_skill_target(raw_path: str | None = None, name: str | None = None) -> Path | None:
     _measure_facade = _compat.facade()
     project = _measure_facade.Path.cwd().resolve(strict=False)
-    cfg = _measure_facade._read_codex_config()
-    inventory = _measure_facade._collect_codex_skill_inventory(cfg, project=project)
+    inventory = _measure_facade._collect_codex_skill_inventory({}, project=project)
     all_items = inventory["active"] + inventory["disabled"]
     if raw_path:
         target = _measure_facade.Path(raw_path).expanduser().resolve(strict=False)
@@ -1627,41 +1611,21 @@ def _codex_skill_target(raw_path: str | None = None, name: str | None = None) ->
 
 
 def _manage_codex_skill(action: str, *, raw_path: str | None = None, name: str | None = None) -> bool:
-    _measure_facade = _compat.facade()
-    target = _measure_facade._codex_skill_target(raw_path=raw_path, name=name)
-    if not target:
+    from config_mutation import mutate_config
+    if action not in ("enable", "disable"):
         return False
-    try:
-        text = _measure_facade._safe_codex_config_path().read_text(encoding="utf-8")
-    except OSError:
-        text = ""
+    _measure_facade = _compat.facade()
 
-    enabled = action == "enable"
-    target_str = str(target)
-    replacement = None
-    for start, end in _measure_facade._iter_toml_array_table_spans(text, "skills.config"):
-        block = text[start:end]
-        path_match = _measure_facade.re.search(r"(?m)^[ \t]*path[ \t]*=[ \t]*(.+?)[ \t]*(?:#.*)?$", block)
-        if not path_match:
-            continue
-        configured = _measure_facade.Path(_measure_facade._decode_toml_string(path_match.group(1))).expanduser().resolve(strict=False)
-        if configured.name != "SKILL.md":
-            configured = configured / "SKILL.md"
-        if configured == target:
-            replacement = text[:start] + _measure_facade._set_toml_key(block, "enabled", "true" if enabled else "false") + text[end:]
-            break
+    def edit(data, text):
+        target = _measure_facade._codex_skill_target(raw_path=raw_path, name=name)
+        if not target:
+            return False
+        if action == "disable" and any(_measure_facade._is_own_tool_skill(n) for n in
+                (raw_path, name, target, _measure_facade._parse_skill_frontmatter(target).get("name"))):
+            return False
+        return _measure_facade.codex_io.toggle_skill(data, text, _measure_facade.tomllib.loads, target, action == "enable")
 
-    if replacement is None:
-        suffix = "" if not text or text.endswith("\n") else "\n"
-        replacement = (
-            text
-            + suffix
-            + "\n[[skills.config]]\n"
-            + f"path = {_measure_facade._toml_string(target_str)}\n"
-            + f"enabled = {'true' if enabled else 'false'}\n"
-        )
-    _measure_facade._write_codex_config(replacement)
-    return True
+    return mutate_config(_measure_facade, "codex", edit, allow_missing=True)
 
 
 def _toml_table_header_variants(prefix: str, name: str) -> list[str]:
@@ -1671,35 +1635,26 @@ def _toml_table_header_variants(prefix: str, name: str) -> list[str]:
     return [f"[{prefix}.{_measure_facade._toml_string(name)}]"]
 
 
-def _set_codex_named_table_enabled(prefix: str, name: str, enabled: bool) -> bool:
+def _set_codex_named_table_enabled(prefix: str, name: str, enabled: bool, *, approval=None) -> bool:
+    from config_mutation import mutate_config
     _measure_facade = _compat.facade()
-    path = _measure_facade._safe_codex_config_path()
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+
+    def edit(data, text):
+        return _measure_facade.codex_io.toggle_named_table(
+            data, text, _measure_facade.tomllib.loads, prefix, name, enabled)
+
+    return mutate_config(_measure_facade, "codex", edit, approval=approval)
+
+
+def _manage_codex_mcp(action: str, name: str, *, approval=None) -> bool:
+    if action not in ("enable", "disable"):
         return False
-    next_header = _measure_facade.re.compile(r"(?m)^[ \t]*\[[^\]\n]+\][ \t]*(?:#.*)?$")
-    for header in _measure_facade._toml_table_header_variants(prefix, name):
-        pattern = _measure_facade.re.compile(rf"(?m)^[ \t]*{_measure_facade.re.escape(header)}[ \t]*(?:#.*)?$")
-        match = pattern.search(text)
-        if not match:
-            continue
-        next_match = next_header.search(text, match.end())
-        end = next_match.start() if next_match else len(text)
-        block = text[match.start():end]
-        updated = _measure_facade._set_toml_key(block, "enabled", "true" if enabled else "false")
-        _measure_facade._write_codex_config(text[:match.start()] + updated + text[end:])
-        return True
-    return False
-
-
-def _manage_codex_mcp(action: str, name: str) -> bool:
-    _measure_facade = _compat.facade()
-    return _measure_facade._set_codex_named_table_enabled("mcp_servers", name, action == "enable")
+    return _compat.facade()._set_codex_named_table_enabled("mcp_servers", name, action == "enable", approval=approval)
 
 
 def _collect_management_data(components=None, trends=None):
     """Collect data for the Manage tab: active/archived skills, MCP servers."""
+    from config_mutation import dashboard_snapshot
     _measure_facade = _compat.facade()
     if components is None:
         components = _measure_facade.measure_components()
@@ -1709,9 +1664,11 @@ def _collect_management_data(components=None, trends=None):
         project = _measure_facade.Path.cwd().resolve(strict=False)
         project_arg = _measure_facade.shlex.quote(str(project))
         base = f"{_measure_facade._runtime_cli('codex')} codex-install --project {project_arg}"
-        cfg = _measure_facade._read_codex_config()
+        cfg, bind = dashboard_snapshot(_measure_facade, "codex")
         codex_skills = _measure_facade._collect_codex_skill_inventory(cfg, project=project)
         codex_mcp = _measure_facade._collect_codex_mcp_inventory(cfg)
+        for row in codex_mcp:
+            row["binding"] = bind("disable" if row["enabled"] else "enable", row["name"])
         codex_mcp_active = [item for item in codex_mcp if item.get("enabled", True)]
         codex_mcp_disabled = [item for item in codex_mcp if not item.get("enabled", True)]
         codex_plugins = _measure_facade._collect_codex_plugin_inventory(cfg)
@@ -1828,7 +1785,7 @@ def _collect_management_data(components=None, trends=None):
                 })
 
     # MCP servers (local settings.json)
-    settings, _ = _measure_facade._read_settings_json()
+    settings, bind = dashboard_snapshot(_measure_facade, "claude")
     mcp_servers_config = settings.get("mcpServers", {})
     disabled_config = settings.get("_disabledMcpServers", {})
 
@@ -1838,6 +1795,7 @@ def _collect_management_data(components=None, trends=None):
         tool_count = len(cfg.get("tools", []))
         active_mcps.append({
             "name": name,
+            "binding": bind("disable", name),
             "source": "local",
             "tool_count": tool_count,
             "command": cfg.get("command", ""),
@@ -1848,6 +1806,7 @@ def _collect_management_data(components=None, trends=None):
     for name in sorted(disabled_config.keys()):
         disabled_mcps.append({
             "name": name,
+            "binding": bind("enable", name),
             "source": "local",
             "enable_cmd": f"{_measure_facade.hint_python()} {mp_cmd} mcp enable {_measure_facade.shlex.quote(name)}",
         })
@@ -2107,6 +2066,9 @@ def _manage_skill_locked(action, name):
     archive_dir = backups_dir / f"skills-archived-{today}"
 
     if action == "archive":
+        if _measure_facade._is_own_tool_skill(name):
+            print("  Optimizer skills are required for cleanup and recovery.")
+            return False
         src = skills_dir / name
         if not src.exists() and not src.is_symlink():
             print(f"  Skill '{name}' not found in {skills_dir}")
@@ -2187,63 +2149,20 @@ def _manage_skill_locked(action, name):
         print(f"  Unknown action: {action}")
         return False
 
-
-def _manage_mcp(action, name):
+def _manage_mcp(action, name, **binding):
     """Disable or enable an MCP server by moving between mcpServers and _disabledMcpServers."""
-    # Defense-in-depth: never mutate ~/.claude/settings.json under
-    # a foreign runtime (OpenCode, Copilot), even when reached outside the CLI
-    # dispatch guard (e.g. the dashboard /api/mcp/{enable,disable} HTTP path),
-    # mirroring _manage_skill_locked.
+    # Dashboard actions can arrive outside the CLI runtime guard.
     _measure_facade = _compat.facade()
     if _measure_facade._is_foreign_runtime():
         print(f"  [!] Refusing to modify ~/.claude settings under the {_measure_facade.runtime_name_for_humans()} runtime.")
         return False
 
-    # Writes `settings` back.
-    settings, _ok = _measure_facade._read_settings_for_write()
-    if not _ok or not settings:
-        print("  settings.json not found, empty, or unreadable")
+    from config_mutation import move_mcp
+    if not move_mcp(_measure_facade, action, name, **binding):
+        print(f"  Could not {action} MCP server '{name}'. Check the source and destination in settings.json.")
         return False
-
-    active = settings.get("mcpServers", {})
-    disabled = settings.get("_disabledMcpServers", {})
-
-    if action == "disable":
-        if name not in active:
-            print(f"  MCP server '{name}' not found in active servers.")
-            return False
-        config = active.pop(name)
-        disabled[name] = config
-        settings["_disabledMcpServers"] = disabled
-        settings["mcpServers"] = active
-        if _measure_facade._write_settings_atomic(settings):
-            print(f"  Disabled MCP server: {name}")
-            return True
-        print(f"  Could not disable MCP server '{name}'; settings.json was not changed.", file=_measure_facade.sys.stderr)
-        return False
-
-    elif action == "enable":
-        if name not in disabled:
-            print(f"  MCP server '{name}' not found in disabled servers.")
-            return False
-        config = disabled.pop(name)
-        active[name] = config
-        settings["mcpServers"] = active
-        if disabled:
-            settings["_disabledMcpServers"] = disabled
-        else:
-            settings.pop("_disabledMcpServers", None)
-        # Deliberate top-level removal (the last disabled server was re-enabled),
-        # declared so the choke-point guard permits exactly this key.
-        if _measure_facade._write_settings_atomic(settings, allow_removing_keys={"_disabledMcpServers"}):
-            print(f"  Enabled MCP server: {name}")
-            return True
-        print(f"  Could not enable MCP server '{name}'; settings.json was not changed.", file=_measure_facade.sys.stderr)
-        return False
-    else:
-        print(f"  Unknown action: {action}")
-        return False
-
+    print(f"  {action.capitalize()}d MCP server: {name}")
+    return True
 
 def _codex_memory_review_data(mem):
     """Dashboard memory card data for the Codex machine-wide memory component.
@@ -2263,19 +2182,16 @@ def _codex_memory_review_data(mem):
         "scan_partial": bool(mem.get("truncated")),
     }
 
-
 def generate_standalone_dashboard(days=None, quiet=None, force=None):
-    """Generate a persistent Trends + Health dashboard (no audit data needed).
-
-    Outputs to DASHBOARD_PATH (~/.claude/_backups/token-optimizer/dashboard.html).
-    Used by the SessionEnd hook for auto-refresh and for standalone viewing.
-    """
+    """Generate the standalone dashboard in a report process."""
     # Skip regeneration if dashboard was updated within the last 60 seconds
     # (prevents rapid /clear cycles from blocking on repeated full pipelines).
     # force=True bypasses the throttle -- used by ensure-health's
     # version-mismatch regen path so a freshly-updated plugin always
     # wins over a recently-written stale file.
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "generate_standalone_dashboard", days, quiet, force)
     if days is None:
         days = dashboard_history.resolve_days(dashboard_history.load(_measure_facade.RUNTIME_DIR), _measure_facade.TRENDS_DB)
     if quiet and not force and _measure_facade.DASHBOARD_PATH.exists():
@@ -2599,7 +2515,7 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
                     _measure_facade.os.fchmod(tmp_fd, 0o600)
                 with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                     f.write(injected)
-                _measure_facade.os.replace(tmp_name, str(wp))
+                page_at_once.swap(tmp_name, str(wp))
             except BaseException:
                 # BaseException, not OSError: the SessionEnd flush worker runs this
                 # under a 20s hook budget that raises _HookTimeout (a BaseException).
@@ -2671,28 +2587,6 @@ def _dispatch_dashboard(args):
                 _measure_facade.sys.exit(1)
             serve = True
 
-    def _note_hook_bounded():
-        """One stderr line when this run is bounded as a hook.
-
-        A piped-stdin invocation (an agent's shell tool, a runner script) is
-        indistinguishable from a real hook, so the 20s budget can kill a heavy
-        rebuild and the run exits 1 with no explanation -- the "dashboard
-        quietly skips itself" report. Real hook launchers pass --quiet, so
-        gating on it keeps hook logs clean while every non-quiet bounded run
-        says why and names the --user escape hatch. stderr only: stdout stays
-        clean for the `Dashboard:` line consumers parse.
-        """
-        if "--quiet" in args or "-q" in args:
-            return
-        print(
-            "[Token Optimizer] dashboard: stdin is not a terminal, so this run "
-            "is treated as a hook and the rebuild is capped at a "
-            f"{_measure_facade._dashboard_hook_budget_seconds():g}s budget; it "
-            "may be killed before it finishes or opens. Pass --user to force "
-            "an interactive run.",
-            file=_measure_facade.sys.stderr,
-        )
-
     if not cp:
         choice = dashboard_history.load(_measure_facade.RUNTIME_DIR)
         explicit = False
@@ -2717,9 +2611,13 @@ def _dispatch_dashboard(args):
             None if (serve or not _measure_facade._running_under_hook()) else _measure_facade._install_hook_budget(_measure_facade._dashboard_hook_budget_seconds())
         )
         if deadline is not None:
-            _note_hook_bounded()
+            page_at_once.note_hook_bounded(args)
         timed_out = False
+        shown = out = None
+        # The last page covers the saved number of days; another number has to wait.
+        at_once = not (quiet or serve or explicit or _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"))
         try:
+            shown = page_at_once.show(_measure_facade) if at_once else None
             lock = (_measure_facade._dashboard_selfheal_build_lock()
                     if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1"
                     else _measure_facade.nullcontext(True))
@@ -2728,14 +2626,17 @@ def _dispatch_dashboard(args):
                     _measure_facade.sys.exit(0)
                 if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
                     from . import selfheal_guard
-                    selfheal_guard.start(_measure_facade.SNAPSHOT_DIR)
+                    selfheal_guard.start(_measure_facade.SNAPSHOT_DIR, _measure_facade.DASHBOARD_PATH)
                 out = _measure_facade.generate_standalone_dashboard(days=days, quiet=quiet, force=force)
                 if out and _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
                     from . import selfheal_guard
-                    selfheal_guard.clear_backoff(_measure_facade.SNAPSHOT_DIR)
+                    selfheal_guard.finished(_measure_facade.SNAPSHOT_DIR, _measure_facade.DASHBOARD_PATH)
         except _measure_facade._HookTimeout:
             out = None
             timed_out = True
+        except BaseException:
+            page_at_once.finish(_measure_facade, shown, None)
+            raise
         finally:
             _measure_facade._clear_hook_budget(deadline)
         # Bug B self-heal: a bounded hook regen that the 20s budget killed leaves
@@ -2745,8 +2646,8 @@ def _dispatch_dashboard(args):
         # the detached retry must ALSO bypass the 60s write throttle or it
         # throttle-skips and the file stays stale (the PR #154 version guard still
         # applies, so a forced heal never clobbers a newer dashboard).
-        if timed_out:
-            _measure_facade._spawn_detached_dashboard_selfheal(days=days, force=force)
+        behind = timed_out and _measure_facade._spawn_detached_dashboard_selfheal(days=days, force=force)
+        page_at_once.finish(_measure_facade, shown, out, timed_out, behind)
         if out and explicit and not _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"):
             try:
                 dashboard_history.save(_measure_facade.RUNTIME_DIR, choice)
@@ -2754,14 +2655,14 @@ def _dispatch_dashboard(args):
                 pass
         if out and serve:
             _measure_facade._serve_dashboard(out, port=serve_port, host=serve_host)
-        elif out and not quiet:
+        elif out and not quiet and shown is None:
             _measure_facade._open_dashboard(fallback_filepath=out)
-        _measure_facade.sys.exit(0 if out else 1)
+        _measure_facade.sys.exit(0 if out or (quiet and page_at_once.being_made(_measure_facade)) else 1)
     deadline = (
         None if (serve or not _measure_facade._running_under_hook()) else _measure_facade._install_hook_budget(_measure_facade._dashboard_hook_budget_seconds())
     )
     if deadline is not None:
-        _note_hook_bounded()
+        page_at_once.note_hook_bounded(args)
     timed_out = False
     try:
         out = _measure_facade.generate_dashboard(cp)
@@ -2776,7 +2677,6 @@ def _dispatch_dashboard(args):
     if serve and out:
         _measure_facade._serve_dashboard(out, port=serve_port, host=serve_host)
 
-
 def _collect_trends_from_db(days=None):
     """Query SQLite trends DB for aggregated usage data.
 
@@ -2784,6 +2684,8 @@ def _collect_trends_from_db(days=None):
     doesn't exist or has no data for the requested period.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "_collect_trends_from_db", days)
     if not _measure_facade.TRENDS_DB.exists():
         return None
 
@@ -2807,7 +2709,6 @@ def _collect_trends_from_db(days=None):
     finally:
         conn.close()
 
-
 def _activity_window_predicate(conn, cutoff):
     """SQL fragment + params limiting session_log scans to rows that can hold
     activity inside the window, or ("", ()) when the activity bounds columns
@@ -2825,7 +2726,6 @@ def _activity_window_predicate(conn, cutoff):
     if "last_activity_day" not in columns:
         return "", ()
     return " AND (last_activity_day IS NULL OR last_activity_day >= ?)", (cutoff,)
-
 
 def _query_trends_db(conn, days):
     """Internal: run all queries against the trends DB. Caller handles errors."""
@@ -2957,31 +2857,21 @@ def _query_trends_db(conn, days):
             pass
     total_tools = dict(sorted(total_tools.items(), key=lambda x: ((_measure_facade := _compat.facade()), -x[1])[1]))
 
-    # Installed skills vs used (normalize names: usage logs use SKILL.md name, install list uses dir name)
+    # Installed skills vs used (shared identity resolution across dir, SKILL.md alias,
+    # project/global collisions, and plugin-qualified names; ambiguity protects all matches).
+    from . import usage_evidence, usage_coverage
     components = _measure_facade.measure_components()
     installed_skills = set(components.get("skills", {}).get("names", []))
-    name_to_dir = components.get("skills", {}).get("name_to_dir", {})
     used_skills_raw = set(skill_sessions.keys())
-    # Map used skill names to directory names where possible.
-    # Handles: exact match, SKILL.md name mapping, and namespaced sub-skills
-    # (e.g., "compound-engineering:ce-brainstorm" counts "compound-engineering" as used).
-    used_skills = set()
-    for s in used_skills_raw:
-        if s in installed_skills:
-            used_skills.add(s)
-        elif s in name_to_dir:
-            used_skills.add(name_to_dir[s])
-        elif ":" in s:
-            parent = s.split(":")[0]
-            if parent in installed_skills:
-                used_skills.add(parent)
-            elif parent in name_to_dir:
-                used_skills.add(name_to_dir[parent])
-            else:
-                used_skills.add(s)
-        else:
-            used_skills.add(s)
-    never_used = set() if _measure_facade.detect_runtime() == "codex" else installed_skills - used_skills  # Codex counts no skill use
+    used_skills = usage_evidence.expand_used_skills(used_skills_raw, components)
+    _rt_now = _measure_facade.detect_runtime()
+    _cov_meta = usage_coverage.read_collect_coverage(conn)
+    _coverage_incomplete = not bool(_cov_meta.get("complete", True))
+    never_used = (
+        set()
+        if (_rt_now != "claude" or _coverage_incomplete)
+        else installed_skills - used_skills
+    )
     never_used_overhead = len(never_used) * _measure_facade.TOKENS_PER_SKILL_APPROX
 
     # Trajectory
@@ -3179,6 +3069,7 @@ def _query_trends_db(conn, days):
             "never_used": sorted(never_used),
             "never_used_overhead": never_used_overhead,
         },
+        "coverage_incomplete": _coverage_incomplete,
         "subagents": subagents,
         "model_mix": model_mix,
         "billable_model_mix": billable_model_mix,
@@ -3201,7 +3092,6 @@ def _query_trends_db(conn, days):
         "source": "sqlite",
         "population_metrics": population_metrics,
     }
-
 
 def _query_dashboard_population_metrics(conn, days):
     """Return explicitly labelled dashboard populations from session_log."""
@@ -3228,7 +3118,6 @@ def _query_dashboard_population_metrics(conn, days):
         "cache_ineligible_hit_rate": round(float(row["ineligible_hit"] or 0), 4),
     }
 
-
 def _collect_trends_from_jsonl(days=None):
     """Use the same dated queries without a persistent DB (read-only fallback).
 
@@ -3236,6 +3125,8 @@ def _collect_trends_from_jsonl(days=None):
     complete history before slicing, including history replayed into a new file.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "_collect_trends_from_jsonl", days)
     if _measure_facade._is_foreign_runtime():
         return None  # its sessions come from its own adapter, never Claude transcripts
     conn = _measure_facade.sqlite3.connect(":memory:")
@@ -3243,16 +3134,31 @@ def _collect_trends_from_jsonl(days=None):
     try:
         conn.executescript(_measure_facade._SCHEMA)
         _measure_facade.ensure_activity_schema(conn)
+        from . import usage_coverage, usage_evidence
         ledger = {}
         best = {}
-        for filepath, mtime, project in _measure_facade._find_all_jsonl_files(None):
+        copy_extras = {}
+        incomplete_files = 0
+        files = _measure_facade._find_all_jsonl_files(None)
+        scan_incomplete = bool(getattr(_measure_facade, "_last_jsonl_scan_incomplete", False))
+        for filepath, mtime, project in files:
             parsed = _measure_facade._parse_session_jsonl(filepath)
-            if not parsed:
-                continue
+            if not parsed or parsed.get("incomplete"):
+                incomplete_files += 1
+                if not parsed:
+                    continue
             key = _measure_facade._canonical_session_uuid(filepath) or str(filepath)
             rank = _measure_facade._session_rank(parsed.get("message_count"), parsed.get("total_input_tokens"), parsed.get("total_output_tokens"))
-            if key not in best or rank > best[key][0]:
-                best[key] = (rank, filepath, mtime, project, parsed)
+            if key not in best:
+                best[key] = (rank, filepath, mtime, project, _measure_facade.copy.deepcopy(parsed))
+            elif rank > best[key][0]:
+                copy_extras.setdefault(key, []).append(best[key][4])
+                best[key] = (rank, filepath, mtime, project, _measure_facade.copy.deepcopy(parsed))
+            else:
+                copy_extras.setdefault(key, []).append(parsed)
+        for key, extras in copy_extras.items():
+            for extra in extras:
+                usage_evidence.merge_parsed_usage(best[key][4], extra)
         for _, filepath, mtime, project, original in best.values():
             subagent_files = _measure_facade._session_subagent_files(filepath)
             merged = _measure_facade._session_merged_requests(filepath, original, subagent_files)
@@ -3303,10 +3209,18 @@ def _collect_trends_from_jsonl(days=None):
             conn.execute("INSERT INTO session_log (" + ",".join(values) + ") VALUES ("
                          + ",".join("?" for _ in values) + ")", tuple(values.values()))
         _measure_facade._rebuild_aggregate_tables(conn)
+        usage_coverage.record_collect_coverage(
+            conn,
+            complete=not (incomplete_files > 0 or scan_incomplete),
+            truncated=False,
+            unreadable_count=1 if scan_incomplete else 0,
+            incomplete_count=incomplete_files,
+            reason=("incomplete_transcripts" if incomplete_files > 0
+                    else ("unreadable_files" if scan_incomplete else "complete")),
+        )
         return _measure_facade._query_trends_db(conn, days)
     finally:
         conn.close()
-
 
 def _collect_git_commits(days=None):
     """Scan known git repos for commits within the time window.
@@ -3377,13 +3291,14 @@ def _collect_git_commits(days=None):
 
     return result
 
-
 def _collect_trends_data(days=None):
     """Collect trends data, preferring SQLite DB when available.
 
     Falls back to live JSONL parsing if DB doesn't exist or is empty."""
     # Try SQLite first (faster, accumulated data)
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "_collect_trends_data", days)
     result = _measure_facade._collect_trends_from_db(days)
     if result is not None:
         from . import first_call_context; result["first_call_context"] = first_call_context.collect(_measure_facade.TRENDS_DB, _measure_facade.SNAPSHOT_DIR); result["git_commits"] = _measure_facade._collect_git_commits(days)
@@ -3400,7 +3315,6 @@ def _collect_trends_data(days=None):
     if result is not None:
         result["git_commits"] = _measure_facade._collect_git_commits(days)
     return result
-
 
 def _build_ttl_period_summary(period_days):
     """Build a compact TTL mix summary for a given period."""
@@ -3449,10 +3363,11 @@ def _build_ttl_period_summary(period_days):
         "one_hour_only_sessions": one_hour_only_sessions,
     }
 
-
 def usage_trends(days=None, as_json=None):
     """Analyze usage trends across all Claude Code sessions."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "usage_trends", days, as_json)
     trends = _measure_facade._collect_trends_data(days)
     if trends is None:
         print(f"\nNo session logs found in the last {days} days.")
@@ -3657,31 +3572,9 @@ def _open_trends_db_readonly(timeout=None):
 
 
 def _dashboard_saved_tokens(summary):
-    """Return the dashboard token total and its measured floor."""
-    _measure_facade = _compat.facade()
-    s = summary or {}
-
-    if isinstance(s.get("action_savings"), dict) and isinstance(s.get("token_headline"), dict):
-        from . import savings_story
-        return savings_story.story_token_total(s), max(0, int(s.get("total_tokens") or 0))
-
-    def num(v):
-        _measure_facade = _compat.facade()
-        try:
-            return max(0, int(float(v or 0)))
-        except (TypeError, ValueError, OverflowError):
-            return 0
-
-    def tok(obj):
-        _measure_facade = _compat.facade()
-        try:
-            return num((obj or {}).get("tokens_saved", 0))
-        except AttributeError:
-            return 0
-
-    estimated = tok(s.get("hint_followed") or s.get("hint_followed_estimated"))
-    measured = num(s.get("total_tokens", 0))
-    return measured + estimated, measured
+    """Keep the dashboard and status bar on the same signed token totals."""
+    from . import savings_story
+    return savings_story.dashboard_tokens(summary or {})
 
 
 def _status_bar_savings_or_reason(session_id, _retried=None):
@@ -3729,6 +3622,8 @@ def _status_bar_savings_or_reason(session_id, _retried=None):
         daily.append({"date": d, "tokens": int(b.get("tokens", 0)),
                       "usd": float(b.get("usd", 0.0))})
     headline = _measure_facade._get_merged_savings(days=_measure_facade._STATUS_BAR_DAYS)
+    if not headline or headline.get("refresh_pending"):
+        return None, "savings database busy"
     from . import headline as headline_module
     from . import savings_headline as savings_headline_module
     counted = _measure_facade._counted_cumulative_summary(days=_measure_facade._STATUS_BAR_DAYS) if has_counted else {"available": False}
@@ -4182,15 +4077,15 @@ def status_bar_payload(session_id, transcript=None, sync=None):
             out["cache_source"] = "prompt_cache"
         elif out["cache_lifetime"] is not None:
             out["cache_source"] = "transcript"
-        # The resolver's compact window for THIS session's model, so the band
-        # can honor /autocompact and autoCompactWindow, not just the env var.
-        # tokens is null when no override is known: the band then uses the
-        # host's own reported number.
+        # The compact window for THIS session's model: tokens is what the user set
+        # (null: nothing), tuned is Claude Code's own default where it applies.
+        from . import lean_resume_threshold as limits
         model = session_model or _measure_facade.os.environ.get("CLAUDE_MODEL") or _measure_facade.os.environ.get("ANTHROPIC_MODEL")
         resolved = _measure_facade._resolve_compact_window(model)
         out["compactWindow"] = {
             "tokens": resolved["tokens"] if resolved["user_override"] else None,
             "source": resolved["source"],
+            "tuned": limits.tuned_window(_measure_facade, model, resolved, path),
         }
     except Exception:
         pass

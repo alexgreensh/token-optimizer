@@ -13,40 +13,13 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 import type { TokenOptimizerDesktopSession } from '../types/index.d.ts'
 import {
-  BUSY_TIMEOUT_MS,
-  CAPTURE_TIMEOUT_MS,
-  DASHBOARD_ARGS,
-  DASHBOARD_FAILED,
-  DASHBOARD_TIMEOUT_MS,
-  HANDOFF_KEY,
-  HANDOFF_TTL_MS,
-  RESUME_TIMEOUT_MS,
-  WARM_PROMPT,
-  attachesHandoff,
-  busyNow,
-  busyTimeoutMs,
-  canOpenDashboard,
-  cleanUpOutcome,
-  dashboardFailed,
-  handoffFate,
-  initialUi,
-  isArmed,
-  isHandoff,
-  lifetimeFromUsage,
-  liveTokens,
-  noteNow,
-  prepareHandoff,
-  requestContextTokens, stillRunning,
-  stripCrossSessionPointer,
-  warmToast,
-  withBusy,
-  withNote,
-  type Busy,
-  type Handoff,
-  type HandoffPort,
-  type UiState,
+  BUSY_TIMEOUT_MS, CAPTURE_TIMEOUT_MS, DASHBOARD_ARGS, DASHBOARD_FAILED, DASHBOARD_TIMEOUT_MS, HANDOFF_KEY, HANDOFF_TTL_MS, RESUME_TIMEOUT_MS,
+  WARM_PROMPT, attachesHandoff, busyNow, busyTimeoutMs, canOpenDashboard, cleanUpOutcome, dashboardFailed, handoffFate,
+  initialUi, isArmed, isHandoff, lifetimeFromUsage, liveTokens, noteNow, prepareHandoff, requestContextTokens, stillRunning,
+  stripCrossSessionPointer, warmToast, withBusy, withNote,
+  type Busy, type Handoff, type HandoffPort, type UiState,
 } from '../src/actions.ts'
-import { LIMITS_KEY, toast, unlessTrial } from './host.ts'
+import { dataIo, LIMITS_KEY, toast, unlessTrial } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
 import { isSent, meetThread, registerSentRows } from './sent-rows.ts'
 import { registerSkills } from './skills.ts'
@@ -63,7 +36,7 @@ import { switchedOff, timeOptions } from '../src/switches.ts'
 import { RECEIPT_DIR, listTools, receipt } from '../src/tool-loading.ts'
 import { startListingTrim } from './listing-trim.ts'
 import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } from '../src/pose.ts'
-import { contextControls, contextReadOrder, contextSettingsKey, controlsScope, usageSummarySampler } from './context.ts'
+import { contextControls, contextReadOrder, contextSettingsKey, controlsScope } from './context.ts'
 import {
   QUALITY_REFRESH_MS, STATUS_AFTER_TURN_MS, STATUS_TIMEOUT_MS, TICK_IDLE_MS, TICK_WARNING_MS, attempt,
   bookModAction, cleanId, findTokenOptimizerRoot, gather, logForkFailure, mergeStored, readHome, runMeasure,
@@ -105,7 +78,7 @@ let autoCompacting = false
 let autoTurnRunning = false
 // Operations stop at any compaction attempt; context changes only when a real compaction lands.
 let sessionGen = 0, contextSession = 0, contextRevision = 0, lastControlSettings: string | null = null
-const contextOrder = contextReadOrder(), sampleUsage = usageSummarySampler(), controls = contextControls()
+const contextOrder = contextReadOrder(), controls = contextControls()
 /**
  * A press is being claimed: a second press meanwhile is ignored (no double
  * compaction). A claim older than the busy timeout is stale: a stuck press
@@ -130,34 +103,6 @@ let compactionsLanded = 0; let modCompactEvidence: { usage?: unknown; before?: n
 let timeOpts = timeOptions(undefined)
 
 // ---- data ----
-
-/** The gatherer's port over `$` (data.ts never sees `$`). */
-function dataIo($: EngineInterface): DataIo {
-  return {
-    now: () => $.clock.now(),
-    sessionId: () => $.session.id(),
-    cwd: () => $.session.cwd(),
-    envHome: () => $.env.get('HOME'),
-    envUserProfile: () => $.env.get('USERPROFILE'),
-    envConfigDir: () => $.env.get('CLAUDE_CONFIG_DIR'),
-    envAutoCompactWindow: () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
-    usage: () => $.session.usage(), sessionModel: () => $.session.model(),
-    usageSummary: (now, identity) => sampleUsage(now, identity, () => $.session.usage({ breakdown: 'summary' }), (ms, expire) => $.clock.after(ms, expire)),
-    savedLimits: () => $.store.get(LIMITS_KEY),
-    saveLimits: limits => $.store.set(LIMITS_KEY, limits),
-    list: path => $.fs.list(path),
-    stat: path => $.fs.stat(path),
-    read: async path => {
-      const text = await $.fs.read(path)
-      return typeof text === 'string' ? text : ''
-    },
-    run: (argv, init) => $.process.run(argv, init),
-    pluginRoot: () => $.plugin.root,
-    log: async text => {
-      await $.ui.log(text, { to: 'debug' })
-    },
-  }
-}
 
 async function refresh($: EngineInterface, options: GatherOptions = {}): Promise<void> {
   const order = contextOrder.begin(), revision = contextRevision, controlRevision = controls.revision; let gen = sessionGen

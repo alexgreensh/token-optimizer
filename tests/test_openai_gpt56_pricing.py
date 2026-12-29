@@ -70,11 +70,18 @@ def test_gpt6_astra_hook_scorer_dates_every_versioned_id_to_the_astra_curve(mode
     assert measure._quality_curve_for_model(model) == measure._quality_curve_for_model("gpt-6-astra")
 
 
-def test_gpt6_astra_window_matcher_covers_every_versioned_id():
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.3-astra", "openai/gpt-6.3-astra"])
+def test_gpt6_astra_versioned_id_gets_the_astra_codex_window(monkeypatch, model):
+    """The Codex window branch must recognize versioned Astra ids, not just the bare one."""
     from _measure import audit
 
-    for model in ("gpt-6-astra", "gpt-6.3-astra", "openai/gpt-6.3-astra", "gpt-6.3-astra-2026-12-01"):
-        assert audit._ASTRA_MODEL_RE.search(model.lower()), model
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "codex")
+    monkeypatch.setattr(measure, "_latest_codex_logged_context_window", lambda: (None, None))
+    monkeypatch.setattr(measure, "_codex_config_int", lambda _key: None)
+    monkeypatch.setattr(measure, "_codex_config_model", lambda: model)
+    monkeypatch.setattr(measure, "_context_window_cache", None, raising=False)
+    window, reason = audit.detect_context_window()
+    assert window >= 1_000_000, (window, reason)
 
 
 @pytest.mark.parametrize(

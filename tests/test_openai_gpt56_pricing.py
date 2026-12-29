@@ -75,6 +75,11 @@ def test_gpt6_astra_versioned_id_gets_the_astra_codex_window(monkeypatch, model)
     """The Codex window branch must recognize versioned Astra ids, not just the bare one."""
     from _measure import audit
 
+    # Hermetic: a leftover env override or CLI flag would answer before the
+    # Codex model branch this test is about.
+    for var in ("CLAUDE_CODE_DISABLE_1M_CONTEXT", "TOKEN_OPTIMIZER_CONTEXT_SIZE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(measure, "_cli_context_size", None, raising=False)
     monkeypatch.setattr(measure, "detect_runtime", lambda: "codex")
     monkeypatch.setattr(measure, "_latest_codex_logged_context_window", lambda: (None, None))
     monkeypatch.setattr(measure, "_codex_config_int", lambda _key: None)

@@ -55,6 +55,19 @@ def test_gpt6_astra_quality_curve_is_uncalibrated():
 
 
 @pytest.mark.parametrize(
+    "model",
+    ["gpt-6-astra", "gpt-6.3-astra", "openai/gpt-6.3-astra", "gpt-6.3-astra-2026-12-01", "codex/gpt-6.3-astra"],
+)
+def test_gpt6_astra_hook_scorer_dates_every_versioned_id_to_the_astra_curve(model):
+    """The hook path and measure must agree: a versioned Astra id is not a Claude."""
+    import hook_quality_score
+
+    hook_score, hook_curve = hook_quality_score._estimate_quality_with_curve(0.655, model, 258_400)
+    assert hook_curve.startswith("openai-gpt-5.5-proxy-for-astra")
+    assert hook_score == hook_quality_score._estimate_quality_with_curve(0.655, "gpt-6-astra", 258_400)[0]
+
+
+@pytest.mark.parametrize(
     ("model", "expected"),
     [
         ("gpt-5.6-sol", 1.47),

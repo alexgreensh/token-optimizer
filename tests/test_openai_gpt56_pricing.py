@@ -65,6 +65,16 @@ def test_gpt6_astra_hook_scorer_dates_every_versioned_id_to_the_astra_curve(mode
     hook_score, hook_curve = hook_quality_score._estimate_quality_with_curve(0.655, model, 258_400)
     assert hook_curve.startswith("openai-gpt-5.5-proxy-for-astra")
     assert hook_score == hook_quality_score._estimate_quality_with_curve(0.655, "gpt-6-astra", 258_400)[0]
+    # measure's own curve selector must agree with the hook, not fall to the
+    # Anthropic default curve, for the same versioned ids.
+    assert measure._quality_curve_for_model(model) == measure._quality_curve_for_model("gpt-6-astra")
+
+
+def test_gpt6_astra_window_matcher_covers_every_versioned_id():
+    from _measure import audit
+
+    for model in ("gpt-6-astra", "gpt-6.3-astra", "openai/gpt-6.3-astra", "gpt-6.3-astra-2026-12-01"):
+        assert audit._ASTRA_MODEL_RE.search(model.lower()), model
 
 
 @pytest.mark.parametrize(

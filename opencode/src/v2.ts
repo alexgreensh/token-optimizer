@@ -127,6 +127,19 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
     throw error;
   }
 
+  // The session's selected model. Step events carry no model of their own, so a
+  // bucket keyed from them alone lands under "unknown" and never prices.
+  const models = new Map<string, string>();
+  const modelOf = (sessionID: unknown): string | undefined => {
+    const id = String(sessionID ?? "");
+    return id ? models.get(id) : undefined;
+  };
+  const rememberModel = (sessionID: unknown, model: unknown): void => {
+    const id = String(sessionID ?? "");
+    const modelID = (model as { modelID?: unknown } | undefined)?.modelID;
+    if (id && typeof modelID === "string" && modelID) models.set(id, modelID);
+  };
+
   const usage = async (id: string, sessionID: unknown, tokens: Usage, cost: unknown, modelID?: string, activityAt?: number) => {
     await legacy.event?.({ event: {
       type: "message.updated", properties: { info: {
@@ -144,25 +157,32 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
         if (event.id && !remember(handled, event.id)) continue;
         try {
           const data = event.data as Record<string, unknown>;
-          const rawTime = (event as unknown as { timestamp?: unknown }).timestamp;
+          // OpenCode 2.x V2 envelopes carry `created` (epoch ms); `timestamp` is
+          // kept for hosts that still send it. Without this every usage row is
+          // stored undated and drops out of the dashboard's period totals.
+          const rawTime = (event as unknown as { created?: unknown; timestamp?: unknown }).created
+            ?? (event as unknown as { timestamp?: unknown }).timestamp;
           const eventTime = typeof rawTime === "string" ? Date.parse(rawTime) : typeof rawTime === "number" ? rawTime : NaN;
           const activityAt = Number.isFinite(eventTime) ? eventTime : undefined;
           if (event.type === "session.created") {
+            rememberModel(data.sessionID, data.model);
             await legacy.event?.({ event: { type: "session.created", properties: { info: { id: data.sessionID } } } } as never);
+          } else if ((event.type as string) === "session.model.selected") {
+            rememberModel(data.sessionID, data.model);
           } else if (event.type === "session.step.ended" || event.type === "session.step.failed") {
             // One final usage per assistant step; a failed step can still have been billed.
-            if (data.tokens || data.cost) await usage(event.id, data.sessionID, data.tokens as Usage, data.cost, undefined, activityAt);
+            if (data.tokens || data.cost) await usage(event.id, data.sessionID, data.tokens as Usage, data.cost, modelOf(data.sessionID), activityAt);
           } else if ((event.type as string) === "session.usage.recorded") {
             // Auxiliary requests (title, compaction). Not in 2.0.18's plugin event
             // list; handled for hosts that deliver it, deduped against compaction.ended.
             const tokens = data.tokens as Usage;
             const id = data.source === "compaction" ? compactionKey(data.sessionID, tokens) : String((event as { id: string }).id);
-            await usage(id, data.sessionID, tokens, data.cost, undefined, activityAt);
+            await usage(id, data.sessionID, tokens, data.cost, modelOf(data.sessionID), activityAt);
           } else if (event.type === "session.compaction.ended") {
             if (data.tokens || data.cost) {
               const tokens = data.tokens as Usage;
               await usage(compactionKey(data.sessionID, tokens), data.sessionID, tokens, data.cost,
-                (data.model as { id?: string } | undefined)?.id, activityAt);
+                (data.model as { id?: string } | undefined)?.id ?? modelOf(data.sessionID), activityAt);
             }
             await legacy["experimental.compaction.autocontinue"]?.({ sessionID: data.sessionID } as never, {} as never);
           } else if (event.type === "session.idle") {

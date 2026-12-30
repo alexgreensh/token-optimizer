@@ -129,7 +129,7 @@ _PLANT_ANCHOR = "def main("
 
 def _copy_tree(dst: Path) -> Path:
     shutil.copytree(REPO, dst, ignore=shutil.ignore_patterns(
-        ".git", "node_modules", "docs-site", "research", "__pycache__", "*.pyc", "tests",
+        ".git", ".outsourcerer", "node_modules", "docs-site", "research", "__pycache__", "*.pyc", "tests",
         "desktop", "vscode-extension", "opencode", "pi", "openclaw", "design", "docs", "plugins"))
     return dst
 

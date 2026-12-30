@@ -187,7 +187,7 @@ SKILL_INSTALL_FILES = (
     "scripts/hint_paths.py",
     "scripts/hook_io.py",
     "scripts/hook_provenance.py", "scripts/shipped_hook_templates.py",
-    "scripts/hook_runtime.py",
+    "scripts/hook_runtime.py", "scripts/hook_state_markers.py",
     "scripts/path_privacy.py",
     "scripts/plugin_env.py",
     "scripts/process_identity.py",

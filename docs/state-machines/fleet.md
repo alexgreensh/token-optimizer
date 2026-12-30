@@ -67,7 +67,7 @@ Schema creation, version seed and additive migration have separate write boundar
 
 ## Concurrency Behavior
 
-The database uses WAL and a 5,000 ms busy timeout. The `fleet_runs` unique key is system, source path and session ID. The preliminary lookup and insertion are separate, so concurrent scans can report an attempted insertion as new even if the unique key made SQLite ignore it. SQLite permits multiple NULL session IDs under this key. Initialization checks the version row and column existence before writing, so simultaneous initializers can race. Audits read source rows before acquiring the replacement transaction's write lock.
+The database uses WAL and a 5,000 ms busy timeout. The `fleet_runs` unique key is system, source path and session ID. The preliminary lookup and insertion are separate, so the unique key decides between concurrent scans, and only the one that inserted the run reports it as new. SQLite permits multiple NULL session IDs under this key. Simultaneous initializers may both write; the second keeps the first one's version row and column. Audits read source rows before acquiring the replacement transaction's write lock.
 
 ## Lifecycle Events
 
@@ -79,4 +79,4 @@ Run scan again to complete a partial collection and regenerate daily totals. Run
 
 ## Defects & Verification
 
-A scoped audit used to delete other hosts' findings. The regression drove the real `cmd_audit` entry point and failed with `assert [] == [('openclaw',)]` before the fix. It passed after scoping the deletion. Scan publication and initialization races above have no failing regression in this change.
+A scoped audit used to delete other hosts' findings. The regression drove the real `cmd_audit` entry point and failed with `assert [] == [('openclaw',)]` before the fix. It passed after scoping the deletion. Two commands started together used to crash in setup or count a run twice as new. See `tests/test_state_machine_fleet.py::test_two_fleet_commands_can_set_up_and_scan_at_once`.

@@ -58,7 +58,7 @@ stateDiagram-v2
 
 The after-tool transaction groups the index, call count, result, optional write and dispatch, and message plus fill update. A failed transaction rolls back that batch. Before-tool reads already committed can survive independently. Compaction increments its counter before the separate reset transaction, so interruption can preserve old signal rows alongside the incremented count.
 
-Migration copies the main database, WAL and shared-memory file in that order, publishing each via a same-directory PID-suffixed temporary file and rename. A crash during copy can leave a temp file. A crash after publishing the main database can leave an incomplete set. Retry skips any set whose destination main database already exists. A crash before release leaves the claim directory behind, even if the marker has already been published.
+Migration copies the WAL, the shared-memory file and then the main database, publishing each via a same-directory PID-suffixed temporary file and rename. A crash during copy can leave a temp file. The main database goes last because a retry skips any set that already has one, so a crash before it leaves a set that is copied again in full. A crash before release leaves the claim directory behind, even if the marker has already been published.
 
 ## Concurrency Behavior
 
@@ -70,8 +70,8 @@ Compaction captures recent paths before autocontinue clears the signals. Idle an
 
 ## Recovery
 
-The next eligible initializer can reclaim a stale empty claim. The legacy directory survives a failed migration and can be selected through `TOKEN_OPTIMIZER_DATA_DIR`. A partial copied set requires recovery from the original because a retry preserves the existing destination database.
+The next eligible initializer can reclaim a stale empty claim. The legacy directory survives a failed migration and can be selected through `TOKEN_OPTIMIZER_DATA_DIR`. A set an older version left without its WAL still needs recovery from the original, because a retry preserves the existing destination database.
 
 ## Defects & Verification
 
-The map records the interruption window between database and WAL publication and the age-only claim recovery. No failing migration regression was run, so the migration implementation was left as-is. The TypeScript tests cited above were not run because Bun is unavailable.
+The main database used to be copied first, so a crash before its WAL lost the newest rows for good. See “a migration cut short before its WAL is retried, not taken as done” in `opencode/src/util/env.datadir.test.ts`.

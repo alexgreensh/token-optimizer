@@ -671,7 +671,7 @@ def _init_fleet_db() -> sqlite3.Connection:
     row = cur.fetchone()
     if not row:
         conn.execute(
-            "INSERT INTO fleet_meta (key, value) VALUES (?, ?)",
+            "INSERT OR IGNORE INTO fleet_meta (key, value) VALUES (?, ?)",
             ("schema_version", SCHEMA_VERSION),
         )
         conn.commit()
@@ -679,14 +679,18 @@ def _init_fleet_db() -> sqlite3.Connection:
     # TABLE IF NOT EXISTS leaves pre-existing databases on the old shape.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(fleet_runs)").fetchall()}
     if "token_source" not in cols:
-        conn.execute("ALTER TABLE fleet_runs ADD COLUMN token_source TEXT")
+        try:
+            conn.execute("ALTER TABLE fleet_runs ADD COLUMN token_source TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc):  # another fleet command added it first
+                raise
         conn.commit()
     return conn
 
 
-def _insert_run(conn: sqlite3.Connection, run: AgentRun):
-    """Insert an AgentRun into fleet_runs."""
-    conn.execute(
+def _insert_run(conn: sqlite3.Connection, run: AgentRun) -> int:
+    """Insert an AgentRun into fleet_runs; 0 when another scan already did."""
+    return conn.execute(
         """INSERT OR IGNORE INTO fleet_runs
         (source_path, system, session_id, date, agent_name, project,
          duration_seconds, input_tokens, output_tokens, cache_read_tokens,
@@ -717,7 +721,7 @@ def _insert_run(conn: sqlite3.Connection, run: AgentRun):
             datetime.now(timezone.utc).isoformat(),
             run.token_source or None,
         ),
-    )
+    ).rowcount
 
 
 def _insert_waste(conn: sqlite3.Connection, finding: WasteFinding):
@@ -2142,8 +2146,7 @@ def cmd_scan(args: list[str]):
         for run in runs:
             all_scanned_runs.append(run)
             if not _is_run_collected(conn, run.system, run.source_path, run.session_id):
-                _insert_run(conn, run)
-                new_count += 1
+                new_count += _insert_run(conn, run)
 
         conn.commit()
         total_new += new_count

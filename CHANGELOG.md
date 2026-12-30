@@ -6,6 +6,13 @@
 - **OpenCode 2 sessions show up with the right day and model (#405, #406).** Usage was stored without a date and under "unknown". A model switched mid-session, and a plugin that starts mid-session, are counted under the model that really ran.
 - **Hermes no longer takes a subagent's instructions for yours (#403).** A finished background task could turn its own orders into rules for your session. New ones are ignored, and ones saved earlier are dropped at the session's next save.
 - **GPT-6 models are scored as OpenAI models (#408).** GPT-6.3 Astra, and every other GPT-6 model such as Sol, Terra and Luna, was scored on the Claude curve in one place or another. They now use the closest OpenAI curve, marked as uncalibrated.
+- **Automatic saves happen once, as meant.** The save taken when a session's quality drops was forgotten every few minutes and taken again, in our own data up to 266 times in one session. Each kind is now remembered for the whole session.
+- **A stuck background job no longer holds up the rest.** One job that kept failing could block everything queued behind it, savings included, and keep a processor core busy. The others now run, retries slow down, and a job still failing after a day is set aside with its reason.
+- **Savings features that cost more than they save pause themselves.** Loading tools later, shorter server guides and shorter skills each stop for a while when your last 30 days show a loss, and try again later.
+- **Your choices survive bad timing.** Turning Token Optimizer off at the moment it saves its settings now sticks, and clearing the dashboard choice reports a failure instead of claiming success.
+- **OpenCode keeps your newest history when it moves to the new folder.** If the move was cut short, the latest entries could be lost. It is now repeated in full.
+- **Checking one tool in the fleet audit keeps the findings of the others.**
+- **More fixes for rare timing problems and damaged files.** We mapped every file and table we keep and closed each gap we found: 29 in all, each with a test. A new check fails when something we save is missing from the maps.
 
 ## [5.13.90] - 2026-12-24
 

@@ -69,7 +69,7 @@ History, baseline and feature updates serialize to temporary files, then rename.
 
 ## Concurrency Behavior
 
-The policy cache is process-local and capped at 2,000 tracked sessions. History and toggles use read-modify-write without a cross-process lock, so concurrent updates can lose each other's changes. Compression append and prune can race, losing an append if it lands between the prune read and rename. Host SQLite databases are opened read-only. Host data can advance between separate discovery and reporting reads.
+The policy cache is process-local and capped at 2,000 tracked sessions. History and toggles use read-modify-write without a cross-process lock, so concurrent updates can lose each other's changes. A prune copies across whatever was appended since it read the log, right before it swaps the file (`openclaw/src/telemetry-prune.test.cjs`). Host SQLite databases are opened read-only. Host data can advance between separate discovery and reporting reads.
 
 ## Lifecycle Events
 
@@ -81,4 +81,4 @@ Later reporting merges available host sessions into history and recomputes a mis
 
 ## Defects & Verification
 
-The map records the concurrent replacement and interruption windows. No failing TypeScript regression was run and the implementation was left as-is. Bun is unavailable, so the cited TypeScript tests were not run.
+Pruning the compression log used to drop an event another process logged meanwhile, and rewrote the log at every start even with nothing old in it. See `openclaw/src/telemetry-prune.test.cjs`. History and toggles still use a plain read and rewrite: a lost update there is a toggle or a history row that the next start or session writes again.

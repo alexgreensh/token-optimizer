@@ -707,14 +707,13 @@ def _log_unexpected_tool(tool_name: str, quiet: bool = False) -> None:
     try:
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         log_path = log_dir / "unexpected_tool_invocations.jsonl"
-        entry = {
-            "ts": time.time(),
-            "tool_name": tool_name,
-            "event": "read_cache_invoked_for_non_read_tool",
-        }
+        entry = {"ts": time.time(), "tool_name": str(tool_name)[:256],
+                 "event": "read_cache_invoked_for_non_read_tool"}
+        record = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
         fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        with os.fdopen(fd, "ab") as handle:
+            if os.fstat(fd).st_size + len(record) <= 1024 * 1024:
+                handle.write(record)
     except OSError:
         pass
     if not quiet:

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [5.13.91] - 2026-12-31
 
 - **Code Mode scripts get their files and results whole (#401).** When Claude Code runs a script that calls tools, we no longer refuse a file the script reads, shorten a result the script works with, or tell the model it already has a file that only the script saw.
 - **OpenCode 2 sessions show up with the right day and model (#405, #406).** Usage was stored without a date and under "unknown". A model switched mid-session, and a plugin that starts mid-session, are counted under the model that really ran.

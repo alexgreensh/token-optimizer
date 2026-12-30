@@ -38,18 +38,25 @@ def _rows(db: Path) -> str:
 
 
 def test_compression_log_redacts_command_pattern_and_detail(tmp_path, monkeypatch):
-    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path / "snap"))
-    sys.modules.pop("compression_log", None)
-    cl = importlib.import_module("compression_log")
-    monkeypatch.setattr(cl, "SNAPSHOT_DIR", tmp_path / "snap")
-    monkeypatch.setattr(cl, "TRENDS_DB", tmp_path / "snap" / "trends.db")
-    cl.log_compression_event(
-        "sess-1", "bash_compress", "x" * 400, "y" * 100,
-        command_pattern=f"cat {SECRET}.txt", detail=f"label {SECRET}")
-    blob = _rows(tmp_path / "snap" / "trends.db")
-    assert "[CREDENTIAL REDACTED" in blob, "the row must exist and carry the marker"
-    assert FRAG not in blob and "ghp_" not in blob
-    sys.modules.pop("compression_log", None)
+    # Reload the module under this test's snapshot dir, then put the module the
+    # rest of the session imported back: another test's monkeypatched
+    # SNAPSHOT_DIR only holds if the object it patched is still the one a later
+    # `from compression_log import ...` finds in sys.modules.
+    original = sys.modules.pop("compression_log", None)
+    try:
+        cl = importlib.import_module("compression_log")
+        monkeypatch.setattr(cl, "SNAPSHOT_DIR", tmp_path / "snap")
+        monkeypatch.setattr(cl, "TRENDS_DB", tmp_path / "snap" / "trends.db")
+        cl.log_compression_event(
+            "sess-1", "bash_compress", "x" * 400, "y" * 100,
+            command_pattern=f"cat {SECRET}.txt", detail=f"label {SECRET}")
+        blob = _rows(tmp_path / "snap" / "trends.db")
+        assert "[CREDENTIAL REDACTED" in blob, "the row must exist and carry the marker"
+        assert FRAG not in blob and "ghp_" not in blob
+    finally:
+        sys.modules.pop("compression_log", None)
+        if original is not None:
+            sys.modules["compression_log"] = original
 
 
 def test_measure_log_compression_event_redacts_command_pattern_and_detail(tmp_path, monkeypatch):

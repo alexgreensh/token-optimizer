@@ -681,6 +681,34 @@ def hermes_tool_to_claude(name: str, args: Any) -> list[tuple[str, dict]]:
     return [(name, args)]
 
 
+_INTERNAL_ROW_WORDS = ("delegation", "notification")
+
+
+def _internal_user_row(msg: dict[str, Any]) -> bool:
+    """True when a ``role=user`` row was written by the harness, not by the person.
+
+    Hermes stores async delegation completions as ``role=user`` with a
+    ``display_kind`` and a ``platform_message_id``; the instructions inside them
+    are the subagent's task, so they must never become user direction.
+    """
+    kind = msg.get("display_kind")
+    if isinstance(kind, str) and any(word in kind.lower() for word in _INTERNAL_ROW_WORDS):
+        return True
+    origin = msg.get("platform_message_id")
+    if isinstance(origin, str) and origin.lstrip().startswith('[\"async_delegation'):
+        return True
+    return _text_of(msg.get("content")).lstrip().startswith("[ASYNC DELEGATION")
+
+
+def _row_id(msg: dict[str, Any]) -> str | None:
+    """A stable id for the record, so a constraint can name the message it came from."""
+    for key in ("id", "platform_message_id"):
+        value = msg.get(key)
+        if isinstance(value, (str, int)) and str(value).strip():
+            return f"hermes:{value}"
+    return None
+
+
 def messages_to_transcript_records(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Translate Hermes message rows into Claude-Code-shaped transcript records.
 
@@ -693,9 +721,15 @@ def messages_to_transcript_records(messages: list[dict[str, Any]]) -> list[dict[
             continue
         role = msg.get("role")
         if role == "user":
+            if _internal_user_row(msg):
+                continue
             text = _text_of(msg.get("content"))
             if text.strip():
-                records.append({"type": "user", "message": {"role": "user", "content": text}})
+                record: dict[str, Any] = {"type": "user", "message": {"role": "user", "content": text}}
+                ident = _row_id(msg)
+                if ident:
+                    record["uuid"] = ident
+                records.append(record)
         elif role == "assistant":
             blocks: list[dict[str, Any]] = []
             text = _text_of(msg.get("content"))

@@ -386,33 +386,32 @@ def _check_consent(plugin_root: Path | None = None) -> bool:
             # consent backfill can wait for a normal session.
             if _sampling():
                 return True
-            config["enterprise_consent_shown"] = True
-            # Atomic write (tempfile + os.replace)
-            import tempfile
-            fd, tmp = tempfile.mkstemp(dir=str(config_path.parent), suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as tf:
-                    json.dump(config, tf, indent=2)
-                    tf.flush()
-                    try:
-                        os.fsync(tf.fileno())
-                    except OSError:
-                        pass
-                os.replace(tmp, str(config_path))
-                if os.name == "posix":
-                    try:
-                        dfd = os.open(str(config_path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                        try:
-                            os.fsync(dfd)
-                        finally:
-                            os.close(dfd)
-                    except OSError:
-                        pass
-            except Exception:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+            root = plugin_root or Path(__file__).resolve().parent.parent
+            scripts = str(root / "skills" / "token-optimizer" / "scripts")
+            if scripts not in sys.path:
+                sys.path.insert(0, scripts)
+            from codex_io import atomic_write
+            from hook_runtime import lease_lock
+
+            # Re-read under the same lease as consent --reset and other flag writers.
+            with lease_lock(config_path.with_name(".config.lease"),
+                            acquire_timeout=0, reclaim_released=True) as held:
+                if config_path.is_symlink():
+                    return True
+                raw = config_path.read_bytes()
+                current = json.loads(raw)
+                if "enterprise_consent_shown" in current:
+                    return bool(current["enterprise_consent_shown"])
+                if not current.get("v5_welcome_shown"):
+                    return "v5_welcome_shown" not in current
+                if held:
+                    current["enterprise_consent_shown"] = True
+                    atomic_write(
+                        config_path, json.dumps(current, indent=2),
+                        replace_symlink=True,
+                        before_replace=lambda: not config_path.is_symlink()
+                        and config_path.read_bytes() == raw,
+                    )
             return True
 
         # Flags ABSENT is the SessionStart race window (v5.11.93 silent

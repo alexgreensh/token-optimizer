@@ -57,6 +57,8 @@ stateDiagram-v2
     QUARANTINED --> REGISTERED_ACTIVE: "re-registered in gap -> rename back"
     QUARANTINED --> RECLAIMED: "revalidated -> rmtree + audit log"
     REGISTERED_ACTIVE --> LEGACY_BACKUP: "all plugin data dirs absent"
+    LEGACY_BACKUP --> [*]: "backup directory resolver returns legacy path"
+    RECLAIMED --> [*]: "reclamation of this directory completes"
 ```
 
 ## Invariants

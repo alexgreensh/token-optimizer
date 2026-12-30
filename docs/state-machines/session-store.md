@@ -7,6 +7,8 @@
   - Spool directory: `<SNAPSHOT_DIR>/session-store/<sid>.spool/` (chmod 0o700).
   - Spool ticket states on disk: `<32hex>.<pid>.writing` -> `<32hex>.pending` (or `<32hex>.deferred` when `hint_serves` has `reset_epoch=None`).
   - SQLite tables: `file_reads`, `tool_outputs`, `tool_outputs_fts` (external-content FTS5 mirror), `command_outputs`, `command_run_streaks`, `cached_content`, `session_meta`, `context_intel_events`, `activity_log`, `hint_serves`, `spool_receipts`.
+  - SQLite's connection-local `temp` schema holds `temp._fts5_probe` during capability detection.
+  - `hook_state_markers` serializes generation updates with `.capture.gen.lock` for capture publish and clear, `.edit.gen.lock` for edit publication, and `.reset.gen.lock` for reset publication.
 - **Writers**: `SessionStore.*`, `session_store_spool.enqueue/drain`, `read_cache`, `context_intel`, `thrash_guard`, `archive_result`.
 - **Readers**: `read_cache`, `thrash_guard`, `continuity`, `session_store_spool.hint_epoch`, `drain_for_read`, `drain_collect`.
 - **Hooks touching it**: `PreToolUse:Read`, `PostToolUse`, `PreCompact`, `SessionStart`, `Stop`, `SessionEnd`.
@@ -33,6 +35,7 @@
 | `ABSENT` | `SessionStore(sid)._connect()` | Valid `sid` (`^[a-zA-Z0-9_-]+$`), else random `fallback-<12hex>` | Open WAL DB, run `_init_schema()`, `apply_deferred_resets()` | `INITIALIZED_V2` |
 | `INITIALIZED_V2` | `enqueue(store, data)` | `reset_epoch` available (or non-`hint_serves`) | `O_EXCL` `.writing`, write JSON, `fsync` (if durable), `os.replace` -> `.pending` | `PENDING` |
 | `INITIALIZED_V2` | `enqueue` for `hint_serves` | `reset_epoch is None` | Write `.writing`, `os.replace` -> `.deferred`, warn stderr | `DEFERRED_NO_EPOCH` |
+| `DEFERRED_NO_EPOCH` | Store retention | Exclusive guard and spool eligible for pruning | Delete spool tickets with or without an accompanying database | Ticket removed |
 | `PENDING` | `drain(store, conn)` | `BEGIN IMMEDIATE`, `path.is_file()`, `INSERT OR IGNORE INTO spool_receipts` has `rowcount == 1` | Apply event (`intel`, `tool_output`, `activity`, `hint_serves` if epoch matches, `file_edit`, `decisions`), `COMMIT` | `APPLIED_PENDING_UNLINK` |
 | `APPLIED_PENDING_UNLINK` | `path.unlink()` + `_sweep_stranded_receipts` | After `COMMIT` | Unlink `.pending`, delete receipt from `spool_receipts` | `DRAINED` |
 | `APPLIED_PENDING_UNLINK` | Crash before `unlink`, then next `drain()` | `spool_receipts` already contains `event_id` | `INSERT OR IGNORE` has `rowcount == 0` (no-op apply), commits, unlinks `.pending`, sweeps receipt | `DRAINED` |
@@ -45,6 +48,7 @@ stateDiagram-v2
     [*] --> WRITING: "enqueue() [O_CREAT|O_EXCL]"
     WRITING --> PENDING: "os.replace() [normal event]"
     WRITING --> DEFERRED_NO_EPOCH: "os.replace() [hint_serves, epoch=None]"
+    DEFERRED_NO_EPOCH --> [*]: "session-store retention prunes spool under exclusive guard"
     WRITING --> ORPHAN_WRITING: "writer crash before replace"
     ORPHAN_WRITING --> [*]: "drain_collect -> _cleanup_interrupted (24h + dead pid)"
     PENDING --> APPLIED_PENDING_UNLINK: "BEGIN IMMEDIATE + receipt + apply + COMMIT"

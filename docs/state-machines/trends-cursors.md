@@ -8,6 +8,7 @@
   - Holdout pending fallback queue: `<SNAPSHOT_DIR>/.holdout-pending/<uuid>.json`, `.guard-<0..f>`, `.sweep.guard`, temp `.candidate-<pid>-<32hex>.tmp`.
   - Codemap lookup follow-up sidecar & ticket queue: `<SNAPSHOT_DIR>/codemap/pending.json` (temp: `pending.tmp`), `<SNAPSHOT_DIR>/codemap/followups/*.json`.
   - Derived connector cache: `<SNAPSHOT_DIR>/connector-records-v1.db`.
+  - The transcript companion `.meta.json` is read by session collection and usage evidence for subagent attribution.
 - **Writers**: `collect_sessions`, `upgrade_drain_control.claim/publish_child/release/commit_transcript/commit_marker_cursor/stamp_unshared_messages`, `FixtureScan.calls`, `holdout_fallback.claim/sweep`, `codemap_ledger.log_lookup/note_read/resolve_pending`.
 - **Readers**: `dashboard`, `savings`, `holdout_fallback.read`, `codemap_ledger.note_read/summary`, `upgrade_drain_control.transcript_progress/retry_ready`.
 - **Hooks touching it**: `PreToolUse:Read` (`codemap_ledger.note_read`), `SessionStart` (`setup_budget_monitor`), `Stop` / `SessionEnd` flush (`collect_sessions`, upgrade drain, codemap resolution), `module_runner` (`prepare_holdout`).
@@ -26,7 +27,7 @@
 `UNASSIGNED` -> `PENDING_FILE` (`.holdout-pending/<uuid>.json` written under striped flock with `fsync` + `os.replace`) -> `COMMITTED_AND_SWEPT` (`sweep` unlinks only after age `>= 30d` AND `trends.db:holdout_sessions` confirms matching arm).
 
 ### 4. Codemap Lookup Resolution (`codemap_ledger.py`)
-`PENDING` (`codemap_events.status='pending'` + `codemap/pending.json` active) -> `FOLLOWUP_TICKET` (`note_read` enqueues `codemap/followups/*.json`) -> `RESOLVED` (`resolve_pending` replays tickets, updates `avoided_tokens`, books net `codemap_lookup` savings in one `BEGIN IMMEDIATE` transaction) -> `CORRECTED` (late read debits only up to previously booked positive net).
+`PENDING` (`codemap_events.status='pending'` + `codemap/pending.json` active) -> `FOLLOWUP_TICKET` (`note_read` enqueues `codemap/followups/*.json`) -> `RESOLVED` (`resolve_pending` replays tickets, updates `avoided_tokens`, books net `codemap_lookup` savings in one `BEGIN IMMEDIATE` transaction). A late read can debit up to previously booked positive net while the row stays `RESOLVED`.
 
 ## Transitions
 
@@ -57,7 +58,7 @@ stateDiagram-v2
     PENDING --> FOLLOWUP_TICKET: "PreToolUse:Read -> note_read()"
     FOLLOWUP_TICKET --> RESOLVED: "resolve_pending() [>600s, atomic commit + book]"
     PENDING --> RESOLVED: "resolve_pending() [>600s, no reads -> full credit]"
-    RESOLVED --> RESOLVED: "late ticket -> _correct_late_reads() debit"
+    RESOLVED --> [*]: "resolution commits; later correction leaves the stored status resolved"
 ```
 
 ## Invariants

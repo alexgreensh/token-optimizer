@@ -46,6 +46,8 @@ stateDiagram-v2
     REPEAT_POINTER_DELIVERED --> OUTSIDE_WINDOW_OR_PRE_RESET: "/clear, compaction, /rewind, or window expiry"
     REPEAT_POINTER_DELIVERED --> CONTENT_CHANGED_OR_UNVERIFIED: "response bytes differ or archive corrupt"
     REPEAT_POINTER_DELIVERED --> UNGUARDED_BYPASS: "tripwire demotes tool"
+    CONTENT_CHANGED_OR_UNVERIFIED --> [*]: "repeat_pointer returns None and caller keeps normal preview"
+    UNGUARDED_BYPASS --> [*]: "repeat guard returns without replacing preview"
     OUTSIDE_WINDOW_OR_PRE_RESET --> REPEAT_POINTER_DELIVERED: "new archive + second identical call"
 ```
 

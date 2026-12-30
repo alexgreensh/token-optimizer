@@ -666,15 +666,8 @@ CREATE TABLE IF NOT EXISTS fleet_meta (
 def _init_fleet_db() -> sqlite3.Connection:
     """Initialize fleet.db with schema and version tracking."""
     conn = init_sqlite_db(FLEET_DB, _FLEET_SCHEMA)
-    # Set schema version if not present
-    cur = conn.execute("SELECT value FROM fleet_meta WHERE key = 'schema_version'")
-    row = cur.fetchone()
-    if not row:
-        conn.execute(
-            "INSERT OR IGNORE INTO fleet_meta (key, value) VALUES (?, ?)",
-            ("schema_version", SCHEMA_VERSION),
-        )
-        conn.commit()
+    conn.execute("INSERT OR IGNORE INTO fleet_meta (key, value) VALUES (?, ?)", ("schema_version", SCHEMA_VERSION))
+    conn.commit()
     # Migration: token_source provenance column (Cursor honesty work). CREATE
     # TABLE IF NOT EXISTS leaves pre-existing databases on the old shape.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(fleet_runs)").fetchall()}

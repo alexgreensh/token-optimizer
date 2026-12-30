@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 
 import hook_context
@@ -114,12 +115,18 @@ def _interpolate_curve(value: float, curve: list[tuple[float, int]]) -> int:
     return curve[-1][1]
 
 
+# Astra ships as both "gpt-6-astra" and versioned ids like "gpt-6.3-astra".
+# A literal substring misses the versioned form and drops it to the Anthropic
+# default curve, which is a different scale entirely.
+_ASTRA_MODEL_RE = re.compile(r"gpt-6(?:[.\-]\d+)?-astra")
+
+
 def _estimate_quality_with_curve(fill_pct: float, model: Optional[str], context_window: int) -> tuple[int, str]:
     fill = max(0.0, min(1.0, fill_pct))
     m = str(model or "").lower()
     if "gpt-5.6" in m or "daybreak" in m or m == "gpt-reserve":
         return _interpolate_curve(fill * max(context_window, 1), _OPENAI_GPT55_MRCR_TOKENS), "openai-gpt-5.5-proxy (uncalibrated)"
-    if "gpt-6-astra" in m:
+    if _ASTRA_MODEL_RE.search(m):
         return _interpolate_curve(fill * max(context_window, 1), _OPENAI_GPT55_MRCR_TOKENS), "openai-gpt-5.5-proxy-for-astra (uncalibrated)"
     if "gemini" in m:
         return _interpolate_curve(fill * max(context_window, 1), _GEMINI_MRCR_TOKENS), "google-gemini"

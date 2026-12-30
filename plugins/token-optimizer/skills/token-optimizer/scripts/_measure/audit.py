@@ -2279,6 +2279,7 @@ def detect_context_window():
     """
     _measure_facade = _compat.facade()
     pass
+    import re
     # Resolve context flags from process env AND settings.json:
     # a user who set these in settings.json env would otherwise get a mis-detected
     # window, corrupting fill-% and every downstream recommendation.
@@ -2333,7 +2334,7 @@ def detect_context_window():
         window = codex_models.effective_window(model)
         if window:
             return remember((window, f'Codex model catalog: {model}'))
-        if _measure_facade._normalize_openai_model_name(model) == 'gpt-6-astra':
+        if re.search(r"gpt-6(?:[.-][0-9]+)?-astra", str(model).lower()) or _measure_facade._normalize_openai_model_name(model) == 'gpt-6-astra':
             return remember((1_050_000, 'OpenAI published GPT-6 Astra context window'))
         model_note = f" for {model}" if model else ""
         return remember((_measure_facade.CODEX_DEFAULT_EFFECTIVE_CONTEXT_WINDOW, f"Codex conservative effective window{model_note} (override: TOKEN_OPTIMIZER_CONTEXT_SIZE)"))
@@ -2400,11 +2401,12 @@ def _interpolate_curve(value, curve):
 
 
 def _quality_curve_for_model(model):
+    import re
     _measure_facade = _compat.facade()
     m = str(model or "").lower()
     if 'gpt-5.6' in m or 'daybreak' in m or m == 'gpt-reserve':
         return 'openai-gpt-5.5-proxy (uncalibrated)', _measure_facade._OPENAI_GPT55_MRCR_TOKENS, 'absolute_tokens'
-    if 'gpt-6-astra' in m:
+    if re.search(r"gpt-6(?:[.-][0-9]+)?-astra", m):
         # No calibrated Astra retrieval curve is bundled. Label the proxy
         # explicitly instead of silently treating Astra as an Anthropic model.
         return 'openai-gpt-5.5-proxy-for-astra (uncalibrated)', _measure_facade._OPENAI_GPT55_MRCR_TOKENS, 'absolute_tokens'

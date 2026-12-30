@@ -55,6 +55,41 @@ def test_gpt6_astra_quality_curve_is_uncalibrated():
 
 
 @pytest.mark.parametrize(
+    "model",
+    ["gpt-6-astra", "gpt-6.3-astra", "openai/gpt-6.3-astra", "gpt-6.3-astra-2026-12-01", "codex/gpt-6.3-astra"],
+)
+def test_gpt6_astra_hook_scorer_dates_every_versioned_id_to_the_astra_curve(model):
+    """The hook path and measure must agree: a versioned Astra id is not a Claude."""
+    import hook_quality_score
+
+    hook_score, hook_curve = hook_quality_score._estimate_quality_with_curve(0.655, model, 258_400)
+    assert hook_curve.startswith("openai-gpt-5.5-proxy-for-astra")
+    assert hook_score == hook_quality_score._estimate_quality_with_curve(0.655, "gpt-6-astra", 258_400)[0]
+    # measure's own curve selector must agree with the hook, not fall to the
+    # Anthropic default curve, for the same versioned ids.
+    assert measure._quality_curve_for_model(model) == measure._quality_curve_for_model("gpt-6-astra")
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.3-astra", "openai/gpt-6.3-astra"])
+def test_gpt6_astra_versioned_id_gets_the_astra_codex_window(monkeypatch, model):
+    """The Codex window branch must recognize versioned Astra ids, not just the bare one."""
+    from _measure import audit
+
+    # Hermetic: a leftover env override or CLI flag would answer before the
+    # Codex model branch this test is about.
+    for var in ("CLAUDE_CODE_DISABLE_1M_CONTEXT", "TOKEN_OPTIMIZER_CONTEXT_SIZE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(measure, "_cli_context_size", None, raising=False)
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "codex")
+    monkeypatch.setattr(measure, "_latest_codex_logged_context_window", lambda: (None, None))
+    monkeypatch.setattr(measure, "_codex_config_int", lambda _key: None)
+    monkeypatch.setattr(measure, "_codex_config_model", lambda: model)
+    monkeypatch.setattr(measure, "_context_window_cache", None, raising=False)
+    window, reason = audit.detect_context_window()
+    assert window >= 1_000_000, (window, reason)
+
+
+@pytest.mark.parametrize(
     ("model", "expected"),
     [
         ("gpt-5.6-sol", 1.47),

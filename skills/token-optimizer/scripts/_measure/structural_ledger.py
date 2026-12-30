@@ -16,7 +16,7 @@ Storage is append-only JSONL in the data dir, so history is never rewritten:
   prefix_history.jsonl     per-component, per-item snapshots, appended only
                            when the itemized prefix changes
   structural_baseline.json first per-component snapshot of an install,
-                           written once (O_EXCL) and never recaptured
+                           published once and never recaptured
 
 Sources and tiers:
   audit_action  TO archived or rewrote the item; a backup made for that change
@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -362,12 +363,22 @@ def capture_install_baseline(data_dir, snapshot, ts):
     existing baseline is left untouched and False is returned (HISTORY rule 8)."""
     path = os.path.join(str(data_dir), BASELINE_FILE)
     os.makedirs(str(data_dir), exist_ok=True)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
+    if os.path.lexists(path):
         return False
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"schema": SCHEMA, "ts": ts, "components": snapshot, "immutable": True}, f)
+    fd, temp = tempfile.mkstemp(prefix=".structural_baseline.", suffix=".tmp", dir=data_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"schema": SCHEMA, "ts": ts, "components": snapshot, "immutable": True}, f)
+        # Publish only a complete snapshot, without replacing a racing winner.
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            return False
+    finally:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
     return True
 
 

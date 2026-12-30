@@ -190,7 +190,7 @@ def _routing_default_fast(ctx: hook_context.HookContext) -> list[str]:
     # First-run audit offer (once per install while trim ledger is empty).
     audit_marker = snap / "once-audit-offer.json"
     if not audit_marker.is_file():
-        trims_file = snap / "structural-trims.jsonl"
+        trims_file = snap / "structural_trims.jsonl"
         has_trims = False
         try:
             if trims_file.is_file() and trims_file.stat().st_size > 0:

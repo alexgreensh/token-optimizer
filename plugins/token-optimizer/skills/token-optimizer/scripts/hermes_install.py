@@ -86,6 +86,7 @@ _ENGINE_SCRIPTS = (
     "instruction_audit.py",
     "prefix_instruction_levers.py",
     "skill_listing_policy.py",
+    "skill_listing_lock.py",
     "skill_listing_classify.py",
     "skill_listing_settings.py",
     "skill_listing_apply.py",

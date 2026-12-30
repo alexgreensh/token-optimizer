@@ -7,6 +7,7 @@
   - Derived parse/metric cache: `<SNAPSHOT_DIR>/report-inputs.db` (+ `-wal`, `-shm`, mode `0600`, `O_NOFOLLOW`, `WITHOUT ROWID` table `inputs(kind, source, stamp, value)`).
   - `trends.db` coordination tables: `report_sources(path, collected, stamp)` and `report_metrics(path, stamp)`.
   - Retention opt-out sentinel: `<dir>/.DO-NOT-DELETE` (checked by `prune()`).
+  - Dashboard publication has a sibling `.meta.json` used to validate cached HTML.
 - **Writers**: `report_work.single_flight`, `report_work.Pass.connect`, `report_work.cached`, `report_work.session_versions`, `report_work.remember`, `report_work.prune`.
 - **Readers**: `report_work.guarded`, `report_work.cached`, `report_work.indexed`, `report_work.metric_candidates`, `report_work.pending_migrations`.
 - **Hooks touching it**: Indirectly via `SessionStart`/`Stop`/`SessionEnd` (`explicit_hook()` detects hook runners and defers heavy report scans without acquiring the lock; `_run_session_end_flush_worker` falls back to checkpoint-only mode if contended).
@@ -52,6 +53,9 @@ stateDiagram-v2
     [*] --> INPUTS_CACHE_MISS
     INPUTS_CACHE_MISS --> INPUTS_CACHE_HIT: "compute valid & fingerprint stable"
     INPUTS_CACHE_MISS --> UNSTAMPABLE_EVOLVING: "file changed mid-compute or needs_resume"
+    DEFERRED_HOOK --> [*]: "hook invocation returns without an inline report"
+    DEFERRED_CONTENDED --> [*]: "contender returns without queuing this pass"
+    UNSTAMPABLE_EVOLVING --> [*]: "computed result returned without a cache stamp"
     INPUTS_CACHE_HIT --> INPUTS_CACHE_CORRUPT_SELF_HEAL: "zlib/JSON decode error"
     INPUTS_CACHE_CORRUPT_SELF_HEAL --> INPUTS_CACHE_HIT: "recompute + INSERT OR REPLACE"
 ```

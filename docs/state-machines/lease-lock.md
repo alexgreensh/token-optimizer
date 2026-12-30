@@ -8,6 +8,7 @@
   - Deterministic reclaim claim: `<dir>/.<name>.reclaim-<sha256[:32]>`.
   - Temporary victim during reclaim rename: `<dir>/.<name>.stale-<16hex>`.
   - Sweep throttle marker: `<qdir>/.qlease-sweep-last` (24h).
+  - `injection` coordinates routing writes with the non-durable `.<target-name>.token-optimizer.lease` (suffix `.token-optimizer.lease`).
 - **Writers**: `LeaseLock.acquire`, `LeaseLock.release`, `LeaseLock._reclaim_path`, `_sweep_stale_leases`, `sweep_stale_lock_candidates`.
 - **Readers**: `LeaseLock._read_owner`, `LeaseLock._reclaim_if_expired`, `_sweep_qlease_is_stale`.
 - **Hooks touching it**: Every hook mutating `settings.json`, `config.json`, `tool-archive`, `quality-cache`, `cold-guard`, `keepwarm`, or Cursor/Codex/Copilot/Grok state.
@@ -18,7 +19,7 @@
 3. `EXPIRED`: Canonical pathname exists with `released: 0` and `now > expires_wall + reclaim_grace` (or `may_reclaim_active(owner)` returns True).
 4. `RELEASED_RESERVED`: Canonical pathname exists as tombstone with `released: 1`, `now <= reuse_wall`, and caller has different PID with `reclaim_released=False`.
 5. `RELEASED_RECLAIMABLE`: Canonical pathname exists with `released: 1` and (`now > reuse_wall` or same PID or `reclaim_released=True`).
-6. `MALFORMED`: Canonical pathname exists, unparseable or invalid bounds (`expires < created`, missing nonce, truncated direct write).
+6. `MALFORMED`: Canonical pathname exists, unparseable, non-object JSON, or invalid bounds (`expires < created`, missing nonce, truncated direct write).
 7. `CLOCK_SKEWED`: Canonical pathname exists with `created_wall > now + reclaim_grace`.
 
 ## Transitions
@@ -35,6 +36,7 @@
 | `RELEASED_RECLAIMABLE` | `acquire()` | Claim-by-generation wins | Reclaim tombstone, then `_try_create()` | `FREE` -> `HELD` |
 | `MALFORMED` | `acquire()` | Stable across two `lstat`s and `age > max(reclaim_grace, 0.25)` | Reclaim malformed inode | `FREE` -> `HELD` |
 | `CLOCK_SKEWED` | `acquire()` | `created_wall > now + reclaim_grace` | Fail open without stealing | `CLOCK_SKEWED` |
+| `CLOCK_SKEWED` | Later acquire | Unreleased time-based lease and wall time passes expiry plus grace | Apply the usual expiry check | `EXPIRED` |
 | `EXPIRED` / `RELEASED_*` / `MALFORMED` | `_sweep_stale_leases()` (24h) | `expires_wall < now - 3600` (valid) or `mtime < now - 86400` (corrupt/candidate/reclaim) | Unlink stale artifact | `FREE` |
 
 ## State Diagram
@@ -42,6 +44,8 @@
 ```mermaid
 stateDiagram-v2
     [*] --> FREE
+    [*] --> MALFORMED: "contender finds invalid lease left by an earlier writer"
+    [*] --> CLOCK_SKEWED: "contender finds lease created in the future beyond grace"
     FREE --> HELD: "acquire() [link or direct create]"
     HELD --> RELEASED_RESERVED: "release() [cohort_throttle=True, reuse_wall>now]"
     HELD --> RELEASED_RECLAIMABLE: "release() [cohort_throttle=False or reuse_wall<=now]"
@@ -52,6 +56,7 @@ stateDiagram-v2
     RELEASED_RECLAIMABLE --> FREE: "reclaim_path() or sweep()"
     MALFORMED --> FREE: "stable + age > grace -> reclaim_path()"
     CLOCK_SKEWED --> CLOCK_SKEWED: "acquire() fails open"
+    CLOCK_SKEWED --> EXPIRED: "wall time passes expiry plus grace for an unreleased time-based lease"
 ```
 
 ## Invariants
@@ -82,5 +87,6 @@ stateDiagram-v2
 Self-heals via generation-pinned reclaim on the next `acquire()` and periodic sweeping (`_sweep_stale_leases` every 24h, `sweep_stale_lock_candidates` on archive cleanup). Manual recovery: unlink stale `*.lease`, `*.qlease`, `.*.candidate-*`, `.*.reclaim-*` after verifying no live Token Optimizer process is running.
 
 ## Defects & Verification
+- **Non-object lease records**: `test_non_object_owner_is_reclaimed_after_grace` and `test_sweep_removes_aged_non_object_owner` verify reclaim and sweep of JSON arrays through the existing malformed-record age gates.
 - Verified by [test_state_machine_lease_lock.py](../../tests/test_state_machine_lease_lock.py).
 - **D12 (FIXED)**: `cursor_bridge_rollup._sweep_stale_locks` and `grok_hook_bridge._sweep_stale_locks` now sweep `.*.lock.reclaim-*` and `.*.lock.stale-*` artifacts alongside `*.lock` and `.*.lock.candidate-*`.

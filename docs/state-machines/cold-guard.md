@@ -52,6 +52,7 @@ stateDiagram-v2
     RESOLVED_COMPACT --> PRUNED: "age >= 14d"
     RESOLVED_FRESH --> PRUNED: "age >= 14d"
     RESOLVED_UNKNOWN --> PRUNED: "age >= 14d"
+    PRUNED --> [*]: "marker unlinked"
 ```
 
 ## Invariants

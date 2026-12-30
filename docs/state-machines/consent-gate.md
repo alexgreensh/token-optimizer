@@ -14,7 +14,7 @@
 ## States
 1. `UNINITIALIZED_NO_FILE`: `config.json` does not exist yet (or is a symlink). Fail-open (`True`) so bootstrap and hooks work out of the box.
 2. `BOOTSTRAP_RACE_WINDOW`: `config.json` exists (written by another flag such as `last_hook_heal_check`), with neither `enterprise_consent_shown` nor `v5_welcome_shown` present. Fail-open (`True`) so non-exempt hooks do not silently no-op before `ensure-health` runs.
-3. `LEGACY_V5_WELCOME`: `v5_welcome_shown` is truthy and `enterprise_consent_shown` is absent. `_check_consent` backfills `enterprise_consent_shown: true` atomically (skipped during holdout sampling) and returns `True`.
+3. `LEGACY_V5_WELCOME`: `v5_welcome_shown` is truthy and `enterprise_consent_shown` is absent. `_check_consent` backfills `enterprise_consent_shown: true` atomically under `.config.lease` when available. During holdout sampling it allows the hook and leaves the file alone.
 4. `CONSENTED`: `enterprise_consent_shown` is truthy. All hooks run.
 5. `OPTED_OUT`: `enterprise_consent_shown` is explicitly `false` (or `v5_welcome_shown` is `false` with `enterprise_consent_shown` absent). All non-exempt hooks exit 0 silently; only exempt bootstrap commands (`ensure-health`, `consent`, `v5`) and bootstrap runners (`sessionstart_runner`, `userpromptsubmit_runner` in harness mode) are allowed past `run.py` so the user can re-enable or bootstrap cleanly.
 6. `HOST_DISABLED`: `settings.json` has `enabledPlugins["<name>@<marketplace>"] === false`. `run.py` returns 0 before consent or dispatch.
@@ -28,7 +28,7 @@
 | `UNINITIALIZED_NO_FILE` | `ensure-health` (`SessionStart` / `UserPromptSubmit`) | Not opted out | Writes `v5_welcome_shown` and `enterprise_consent_shown: true` | `CONSENTED` |
 | `UNINITIALIZED_NO_FILE` | Any non-consent config writer | Flag written before bootstrap | Creates `config.json` without consent keys | `BOOTSTRAP_RACE_WINDOW` |
 | `BOOTSTRAP_RACE_WINDOW` | `ensure-health` or `consent --grant` | - | Writes `enterprise_consent_shown: true` | `CONSENTED` |
-| `LEGACY_V5_WELCOME` | Any hook through `run.py` | Not in holdout sampling (`_sampling() == False`) | Atomic `mkstemp` + `os.replace` setting `enterprise_consent_shown: true` | `CONSENTED` |
+| `LEGACY_V5_WELCOME` | Any hook through `run.py` | Outside holdout, lease acquired, and fresh read still shows legacy consent | Atomically publish `enterprise_consent_shown: true` | `CONSENTED` |
 | `CONSENTED` / `LEGACY_V5_WELCOME` / `BOOTSTRAP_RACE_WINDOW` | `measure.py consent --reset` | User CLI | Writes `enterprise_consent_shown: false` | `OPTED_OUT` |
 | `OPTED_OUT` | Any non-exempt hook | `not is_exempt` | `run.py` returns 0 immediately | `OPTED_OUT` |
 | `OPTED_OUT` | `measure.py consent --grant` | User CLI | Writes `enterprise_consent_shown: true` | `CONSENTED` |
@@ -39,10 +39,13 @@
 ```mermaid
 stateDiagram-v2
     [*] --> UNINITIALIZED_NO_FILE
+    [*] --> LEGACY_V5_WELCOME: "existing config from v5 has only the welcome flag"
     UNINITIALIZED_NO_FILE --> BOOTSTRAP_RACE_WINDOW: "non-consent flag write"
     UNINITIALIZED_NO_FILE --> CONSENTED: "ensure-health or consent --grant"
     BOOTSTRAP_RACE_WINDOW --> CONSENTED: "ensure-health or consent --grant"
     LEGACY_V5_WELCOME --> CONSENTED: "run._check_consent backfill"
+    LEGACY_V5_WELCOME --> LEGACY_V5_WELCOME: "sampling, contention or write failure leaves legacy config intact"
+    LEGACY_V5_WELCOME --> OPTED_OUT: "consent --reset"
     CONSENTED --> OPTED_OUT: "consent --reset"
     BOOTSTRAP_RACE_WINDOW --> OPTED_OUT: "consent --reset"
     OPTED_OUT --> CONSENTED: "consent --grant"
@@ -59,12 +62,12 @@ stateDiagram-v2
 - **I-CG6 (No stderr pollution)**: Unexpected errors in `_check_consent` append to `consent_diagnostics.log` (256 KB cap), never stderr.
 
 ## Crash Behavior at Each Write Step
-1. **Crash during legacy backfill temp write in `run._check_consent`**: `mkstemp` temp file `.tmp` is `os.fsync`ed before `os.replace` and parent dir is `os.fsync`ed after rename (**Fixed in D14**); unlinked in `except` on failure so `config.json` remains `LEGACY_V5_WELCOME` and next hook retries.
+1. **Crash during legacy backfill temp write in `run._check_consent`**: `codex_io.atomic_write` attempts file sync before replacement and directory sync afterward (**D14**). On caught failure it removes its temp file. If the legacy file survives, the next eligible hook can retry.
 2. **Crash during `consent_diagnostics.log` truncation**: Truncation reads last 256 KB and calls `path.write_bytes(data)` directly (non-atomic, diagnostic log only).
 3. **Crash during `ensure-health` bootstrap**: In `userpromptsubmit_runner.py`, `_sub_ensure_health` unlinks its `once-ensure-health-<sid>.json` marker on exception so the next prompt retries.
 
 ## Concurrency Behavior
-- **Two hooks during `LEGACY_V5_WELCOME` backfill**: `run._check_consent` does NOT acquire `_config_lock` before backfilling `enterprise_consent_shown: true`. A concurrent `_write_config_flag` writing another flag can be overwritten by the unlocked backfill (classic RMW race, mitigated by atomic rename so JSON stays valid, though a concurrent flag write can be lost).
+- **Concurrent legacy backfill and config writer**: Backfill attempts the same `.config.lease` as flag writers with zero wait. A fresh read honors an opt-out that committed after the initial read. Backfill publishes only with the lease, and checks the input bytes again before replacement.
 - **Two sessions**: Consent is per-install (`config.json`), shared across all sessions under that runtime/plugin identity.
 
 ## Lifecycle Events
@@ -77,5 +80,6 @@ Run `python3 measure.py consent --grant` to restore `CONSENTED`, or `python3 mea
 
 ## Defects & Verification
 - Verified by [test_state_machine_consent_gate.py](../../tests/test_state_machine_consent_gate.py).
+- **Concurrent opt-out**: `test_legacy_backfill_preserves_concurrent_opt_out` verifies that an opt-out published after the initial read blocks the hook and stays on disk.
 - **D5 (FIXED)**: `_write_config_flag` fails closed on corrupt JSON / invalid UTF-8 without clobbering `config.json`.
 - **D14 (FIXED)**: `run._check_consent` legacy backfill now `os.fsync`s the temp file and parent directory around `os.replace`.

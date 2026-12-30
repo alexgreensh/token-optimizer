@@ -3,7 +3,7 @@
 ## Overview & Storage
 - **Owner modules**: `skills/token-optimizer/scripts/codemap_hint.py`, `skills/token-optimizer/scripts/codemap_index.py`, `skills/token-optimizer/scripts/codemap.py` (ledger cross-referenced in [trends-cursors.md](trends-cursors.md)).
 - **File path patterns**:
-  - Per-project SQLite code index: `<SNAPSHOT_DIR>/codemap/<sha256(root)[:16]>.db` (+ `-wal`, `-shm`; tables `meta`, `files`, `defs`, `imports`, `refs`).
+  - Per-project SQLite code index: `<SNAPSHOT_DIR>/codemap/<sha256(root)[:16]>-bounded-v1.db` (suffix `-bounded-v1.db`, plus `-wal`, `-shm`; tables `meta`, `files`, `defs`, `imports`, `refs`).
   - Build-in-progress marker lock: `<SNAPSHOT_DIR>/codemap/<sha256(root)[:16]>.building`.
   - Per-session once-hint marker: `<SNAPSHOT_DIR>/codemap/hint-<sha256(session_id[:agent_id])>`.
   - Daily legacy-index cleanup throttle: `<SNAPSHOT_DIR>/codemap/.legacy-cleanup-timestamp`.
@@ -12,11 +12,11 @@
 - **Hooks touching it**: `SessionStart` (`session_text`), `SubagentStart` (`subagent_payload` -> `codemap_hint.main`), `PreToolUse:Read` (re-read outline lookup), `SessionEnd` (`cleanup_old_indexes_daily`).
 
 ## States
-### Per-Project Index (`<hash>.db` + `<hash>.building`)
-1. `INDEX_ABSENT`: Neither `<hash>.db` nor fresh `<hash>.building` exists.
-2. `BUILDING`: `<hash>.building` exists with `mtime < LOCK_FRESH_S` (300 s); detached `codemap.py refresh` is expected to build `<hash>.db`.
+### Per-Project Index (`<hash>-bounded-v1.db` + `<hash>.building`)
+1. `INDEX_ABSENT`: Neither `<hash>-bounded-v1.db` nor fresh `<hash>.building` exists.
+2. `BUILDING`: `<hash>.building` exists with `mtime < LOCK_FRESH_S` (300 s); detached `codemap.py refresh` is expected to build `<hash>-bounded-v1.db`.
 3. `BUILDING_STUCK`: Eliminated (**Fixed in D16**): failed `spawn_detached` immediately unlinks `<hash>.building`.
-4. `INDEX_COMPLETE`: `<hash>.db` exists with `meta.schema == SCHEMA_VERSION ("2")` and `meta.complete == "1"`.
+4. `INDEX_COMPLETE`: `<hash>-bounded-v1.db` exists with `meta.schema == SCHEMA_VERSION ("2")` and `meta.complete == "1"`.
 5. `INDEX_CORRUPT_DISCARDED`: Corrupt SQLite DB inside `codemap/` fails open, is unlinked via `_discard_index_file` (with `-wal`/`-shm`), and rebuilt by `open_synced()`.
 
 ### Per-Session Hint Dedup (`hint-<sha256>`)
@@ -53,6 +53,7 @@ stateDiagram-v2
     [*] --> HINT_UNSENT
     HINT_UNSENT --> HINT_SENT_DEDUPED: "session_text() [O_CREAT|O_EXCL hint marker]"
     HINT_SENT_DEDUPED --> HINT_SENT_DEDUPED: "replay [FileExistsError -> empty]"
+    HINT_SENT_DEDUPED --> HINT_UNSENT: "later eligible session_text() sweeps marker older than 7 days"
 ```
 
 ## Invariants
@@ -68,11 +69,11 @@ stateDiagram-v2
 3. **Crash leaving corrupt `.db`**: Next `open_synced` catches `sqlite3.DatabaseError`, calls `_discard_index_file`, and rebuilds from scratch.
 
 ## Concurrency Behavior
-- **Two sessions in different projects**: Disjoint `<hash>.db`, `<hash>.building`, and `hint-<sha256>` files; daily legacy cleanup serialized via `flock` on `.legacy-cleanup-timestamp`.
+- **Two sessions in different projects**: Disjoint `<hash>-bounded-v1.db`, `<hash>.building`, and `hint-<sha256>` files; daily legacy cleanup serialized via `flock` on `.legacy-cleanup-timestamp`.
 - **Two hooks in the same project (`SessionStart` + `SubagentStart`)**: Both `hint-<sha256>` (`open("x")`) and `.building` (`_claim_building_lock` via `O_CREAT|O_EXCL` + hardlink-pin stale reclaim) allow strictly one winner (**Fixed in D15**).
 
 ## Lifecycle Events
-- **`/clear` & Compaction**: Index `<hash>.db` is project-scoped and remains valid (re-sweeps changed files on query); `hint-<sha256>` stays scoped to `session_id`.
+- **`/clear` & Compaction**: Index `<hash>-bounded-v1.db` is project-scoped and remains valid (re-sweeps changed files on query); `hint-<sha256>` stays scoped to `session_id`.
 - **`SessionEnd`**: Runs `cleanup_old_indexes_daily()` (throttled to once per 24 h).
 - **`uninstall`**: `<SNAPSHOT_DIR>/codemap/` is preserved by `cleanup` until full data purge.
 

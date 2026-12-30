@@ -502,7 +502,7 @@ def dedup_additional_context(
                 "pending_receipts": pending, "updated_at": now_s,
             })
             return text, False
-    except OSError:
+    except (OSError, TypeError, ValueError, OverflowError):
         return text, False
 
 
@@ -844,25 +844,29 @@ def _resolve_dedup_ledgers(sdir: Path, snapshot_dir: Path, trends_db: Path, orig
             rkey, sid = str(rec.get("receipt_key") or ""), str(rec.get("session_id") or "")
             if not rkey or not sid or usd is None:
                 continue
-            status = _record_savings_event_idempotent(
-                trends_db, receipt_key=rkey, tokens_saved=tok, cost_saved_usd=usd,
-                session_id=sid, att_class=str(rec.get("att_class") or "hook_additional_context_to"),
-                model=rec.get("model"), origin=origin, tier="observed",
-            )
+            try:
+                status = _record_savings_event_idempotent(
+                    trends_db, receipt_key=rkey, tokens_saved=tok, cost_saved_usd=usd,
+                    session_id=sid, att_class=str(rec.get("att_class") or "hook_additional_context_to"),
+                    model=rec.get("model"), origin=origin, tier="observed",
+                )
+            except (OSError, sqlite3.Error):
+                break  # Retry the batch. Already committed receipts are idempotent.
             if status == "inserted":
                 inserted += 1
-        try:
-            with _acquire_lock(snapshot_dir) as held:
-                if not held:
-                    continue
-                latest = _read_json_safe(entry)
-                if latest is None or latest.get("generation") != ledger.get("generation"):
-                    continue
-                latest["pending_receipts"] = []
-                latest["generation"] = int(latest.get("generation") or 0) + 1
-                _atomic_write_json(entry, latest)
-        except OSError:
-            continue
+        else:
+            try:
+                with _acquire_lock(snapshot_dir) as held:
+                    if not held:
+                        continue
+                    latest = _read_json_safe(entry)
+                    if latest is None or latest.get("generation") != ledger.get("generation"):
+                        continue
+                    latest["pending_receipts"] = []
+                    latest["generation"] = int(latest.get("generation") or 0) + 1
+                    _atomic_write_json(entry, latest)
+            except OSError:
+                continue
     return inserted
 
 

@@ -339,35 +339,36 @@ def resolve(
 
                 The database lock comes first, so a hook waiting for the session lock waits
                 for one insert at most. The booking is committed last: after a crash in between
-                a file may be settled without its saving, never the other way round.
+                a file may be settled without its saving, never the other way round. (With a caller's `conn`, committing is up to the caller.)
                 """
                 if priced is not None and own_conn and not db_conn.in_transaction:
                     db_conn.execute("BEGIN IMMEDIATE")
                 try:
-                    done = _settle_locked(pk, fstate, new_state, priced, extra)
+                    done, booked = _settle_locked(pk, fstate, new_state, priced, extra)
                 except BaseException:
                     if own_conn and db_conn is not None:
                         db_conn.rollback()
                     raise
                 if own_conn and db_conn is not None:
-                    db_conn.commit()
+                    db_conn.commit() if done else db_conn.rollback()
+                if done or not own_conn:
+                    out["inserted"] += booked
                 return done
 
-            def _settle_locked(pk, fstate, new_state, priced, extra) -> bool:
+            def _settle_locked(pk, fstate, new_state, priced, extra) -> tuple[bool, int]:
                 with _prr._session_lock(snapshot_dir, sid):
                     cur = _prr.read_ledger(snapshot_dir, sid)
                     ce = (cur.get("files") or {}).get(pk)
                     if (cur.get("state") != _prr.SESSION_ACTIVE
                             or cur.get("boundary_key") != bkey or ce != files.get(pk)):
-                        return False
+                        return False, 0
                     _prr.validate_file_transition(fstate, new_state)
                     pgen = int(cur.get("generation") or 0)
                     _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
-                    if priced is not None:
-                        out["inserted"] += _book(ce, pk, priced)
+                    booked = _book(ce, pk, priced) if priced is not None else 0
                     nf = dict(cur["files"])
                     nf[pk] = dict(ce, file_state=new_state, **extra)
-                    return _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
+                    return _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf)), booked
 
             def _book(entry, pk, priced) -> int:
                 return record_event_idempotent(

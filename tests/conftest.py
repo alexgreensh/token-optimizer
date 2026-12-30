@@ -89,6 +89,24 @@ _home_guard.install_subprocess_guard()
 _home_guard.install_windows_home_alias()
 
 
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent) + os.sep
+
+
+@pytest.fixture(autouse=True)
+def _product_modules_stay_the_same():
+    """Put back every product module a test removed or imported afresh.
+
+    A later test that patches the module it imported at the top would otherwise
+    patch one copy while the code under test imports another.
+    """
+    before = {name: mod for name, mod in list(sys.modules.items())
+              if str(getattr(mod, '__file__', None) or '').startswith(_REPO_ROOT)}
+    yield
+    for name, mod in before.items():
+        if sys.modules.get(name) is not mod:
+            sys.modules[name] = mod
+
+
 @pytest.fixture(autouse=True)
 def _canonical_measure_fixture(request):
     """Restore canonical identity even when a legacy fixture pops/reloads it.

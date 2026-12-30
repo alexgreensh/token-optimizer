@@ -62,8 +62,7 @@ export declare function getCompressionSummary(days?: number): CompressionSummary
  * Another OpenClaw process may append while this one filters, and the rename
  * would drop its line. So whatever arrived since the read is copied across
  * right before the swap, and once more after it from the old file, which stays
- * readable while it is open. If another process swapped the file first, this one
- * leaves it alone. What can still be lost: a line written to the old file after the
+ * readable while it is open. One process prunes at a time; the others skip it. What can still be lost: a line written to the old file after the
  * second look, or in the swap itself if we are killed there. (Windows cannot replace
  * an open file, so there the second look is left out.)
  */

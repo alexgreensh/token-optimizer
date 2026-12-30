@@ -134,9 +134,7 @@ def read_collect_coverage(conn: sqlite3.Connection) -> Dict[str, Any]:
 
 def db_observed_history(conn: sqlite3.Connection, days: int = 30, now: Optional[datetime] = None) -> Dict[str, Any]:
     """Inspect session_log to determine real observed days and DB completeness."""
-    now_dt = now or datetime.now(timezone.utc)
-    if now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_dt = (now or datetime.now()).astimezone()  # the days in session_log are local days
     cutoff_day = (now_dt - timedelta(days=days)).date().isoformat()
     today_day = now_dt.date().isoformat()
 
@@ -368,9 +366,7 @@ def assess_window_coverage(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Combine DB and live coverage into one authoritative state."""
-    now_dt = now or datetime.now(timezone.utc)
-    if now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_dt = (now or datetime.now()).astimezone()  # the days in session_log are local days
     cutoff_day = (now_dt - timedelta(days=days)).date().isoformat()
     cutoff_ts = now_dt - timedelta(days=days)
 

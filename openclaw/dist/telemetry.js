@@ -198,19 +198,48 @@ function getCompressionSummary(days = 30) {
         period_days: days,
     };
 }
+const PRUNE_LOCK_STALE_MS = 60 * 60 * 1000;
 /** Prune events older than `days`. Used by a background maintenance task.
  *
  * Another OpenClaw process may append while this one filters, and the rename
  * would drop its line. So whatever arrived since the read is copied across
  * right before the swap, and once more after it from the old file, which stays
- * readable while it is open. If another process swapped the file first, this one
- * leaves it alone. What can still be lost: a line written to the old file after the
+ * readable while it is open. One process prunes at a time; the others skip it. What can still be lost: a line written to the old file after the
  * second look, or in the swap itself if we are killed there. (Windows cannot replace
  * an open file, so there the second look is left out.)
  */
 function pruneOldEvents(days = 90) {
     if (!fs.existsSync(TELEMETRY_PATH))
         return 0;
+    const lock = `${TELEMETRY_PATH}.prune.lock`;
+    try {
+        // A leftover from a killed process goes; the next start prunes.
+        if (Date.now() - fs.statSync(lock).mtimeMs > PRUNE_LOCK_STALE_MS)
+            fs.rmdirSync(lock);
+        return 0;
+    }
+    catch {
+        // nobody is pruning
+    }
+    try {
+        fs.mkdirSync(lock);
+    }
+    catch {
+        return 0;
+    }
+    try {
+        return pruneLocked(days);
+    }
+    finally {
+        try {
+            fs.rmdirSync(lock);
+        }
+        catch {
+            // already gone
+        }
+    }
+}
+function pruneLocked(days) {
     try {
         const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
         const kept = [];

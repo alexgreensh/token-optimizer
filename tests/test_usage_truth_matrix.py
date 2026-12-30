@@ -122,7 +122,7 @@ def _seed_apply_safe_env(tmp_path: Path, monkeypatch, days_ago_list: list[int],
         "date TEXT, daily_metrics_json TEXT, incomplete INTEGER DEFAULT 0)"
     )
     conn.execute("CREATE TABLE skill_daily (date TEXT, skill TEXT, invocations INTEGER)")
-    now = datetime.now(timezone.utc)
+    now = datetime.now().astimezone()  # session_log keeps local days
     sessions = []
     for idx, d_ago in enumerate(days_ago_list):
         dt = now - timedelta(days=d_ago)
@@ -223,6 +223,27 @@ def test_f1_exact_30_day_boundary_29d_observing_30d_eligible(tmp_path, monkeypat
     facade_30 = _seed_apply_safe_env(tmp_path / "d30", monkeypatch, days_ago_list=[30, 15, 0], skill_names=("stale",))
     plan_30 = apply_safe.build_plan(facade_30)
     assert [i["id"] for i in plan_30["items"] if i["kind"] == "unused_skill"] == ["unused_skill:stale"]
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="no per-process time zone")
+@pytest.mark.parametrize("zone", ["XXX-14", "XXX12"])  # one of them is on another date than UTC at any hour
+def test_f1_the_30_days_are_the_users_own_days(monkeypatch, zone):
+    from _measure import usage_coverage
+
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        for days, state in ((29, usage_coverage.STATE_OBSERVING), (30, usage_coverage.STATE_COMPLETE_ZERO)):
+            day = (datetime.now() - timedelta(days=days)).date().isoformat()
+            for now in (None, datetime.now()):
+                conn = sqlite3.connect(":memory:")
+                conn.execute("CREATE TABLE session_log (parent_daily_usage_json TEXT, date TEXT)")
+                conn.execute("INSERT INTO session_log VALUES (?, ?)", (json.dumps({day: {"m": {"requests": 1}}}), day))
+                cov = usage_coverage.db_observed_history(conn, days=30, now=now)
+                assert (cov["state"], cov["span_days"]) == (state, days)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_f1_prefix_cost_missing_uses_or_short_history_is_unknown():

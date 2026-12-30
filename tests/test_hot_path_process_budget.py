@@ -506,8 +506,12 @@ def healthy_install(tmp_path, monkeypatch):
 
 def _run_runner(name, payload, monkeypatch):
     """hooks/<name>.py run exactly as module_runner runs it (as __main__)."""
-    raw = json.dumps(payload).encode("utf-8")
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8"))
+    # A real pipe: hook_io selects on the descriptor, and an in-memory stdin has
+    # none, so the hook would run with no input at all.
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(write_fd, "wb") as writer:
+        writer.write(json.dumps(payload).encode("utf-8"))
+    monkeypatch.setattr(sys, "stdin", os.fdopen(read_fd, "r", encoding="utf-8"))
     monkeypatch.setattr(sys, "argv", [name])
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
@@ -515,6 +519,8 @@ def _run_runner(name, payload, monkeypatch):
         runpy.run_path(str(HOOKS / f"{name}.py"), run_name="__main__")
     except SystemExit:
         pass
+    finally:
+        sys.stdin.close()
     return out.getvalue()
 
 

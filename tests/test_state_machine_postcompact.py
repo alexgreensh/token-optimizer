@@ -87,4 +87,13 @@ def test_a_check_that_lost_its_claim_books_nothing(tmp_path, monkeypatch):
         patch.setattr(savings, "_steer_loss", compact_meanwhile)
         assert savings.resolve(_FakeFacade(), **where)["inserted"] == 0
     assert reread._atomic_write_json(reread.state_path_for(snap, sid), ledger)
+
+    db = tmp_path / "trends.db"
+    count = "SELECT COUNT(*) FROM savings_events"
+    conn.commit()
+    own = {k: v for k, v in where.items() if k != "conn"} | {"trends_db": db}
+    with monkeypatch.context() as patch:  # a full disk: the ledger cannot be written, so nothing is booked
+        patch.setattr(reread, "_atomic_write_json", lambda *a, **kw: False)
+        assert savings.resolve(_FakeFacade(), **own)["inserted"] == 0
+    assert conn.execute(count).fetchone()[0] == 0
     assert savings.resolve(_FakeFacade(), **where)["inserted"] == 1

@@ -1,10 +1,12 @@
 import {
   existsSync,
   mkdirSync,
+  constants,
   copyFileSync,
   openSync,
   readSync,
   closeSync,
+  fstatSync,
   readdirSync,
   lstatSync,
   writeFileSync,
@@ -59,6 +61,7 @@ export function migrateLegacyDataDir(
   if (legacy === target) return false;
 
   let lockDir = "";
+  let claim = "";
   try {
     if (!isRealDirectory(legacy)) return false;
     // Marker lives in the target, so migration is attempted at most once even if
@@ -83,6 +86,11 @@ export function migrateLegacyDataDir(
       }
     }
 
+    claim = lockId(lockDir);
+    const checkClaim = (): void => {
+      if (!claim || lockId(lockDir) !== claim) throw new Error("another process took over");
+    };
+
     // Re-check under the lock: the holder may have completed between our first
     // marker check and acquiring the lock.
     if (existsSync(join(target, MARKER))) return false;
@@ -92,7 +100,7 @@ export function migrateLegacyDataDir(
     // One database that cannot be copied must not keep the others behind.
     const copy = (from: string, to: string, name: string): void => {
       try {
-        copied += copyDatabase(from, to, name);
+        copied += copyDatabase(from, to, name, checkClaim);
       } catch (err) {
         failed.push(`${name} (${err instanceof Error ? err.message : String(err)})`);
       }
@@ -113,6 +121,7 @@ export function migrateLegacyDataDir(
       }
     }
 
+    checkClaim();
     if (failed.length) throw new Error(`not copied: ${failed.join(", ")}`);
     writeMarker(target);
 
@@ -131,7 +140,7 @@ export function migrateLegacyDataDir(
     );
     return false;
   } finally {
-    if (lockDir) {
+    if (lockDir && claim && lockId(lockDir) === claim) {
       try {
         rmdirSync(lockDir);
       } catch {
@@ -149,9 +158,13 @@ export function migrateLegacyDataDir(
  * than a truncated database that `existsSync` would later mistake for a
  * completed migration and skip forever.
  *
+ * A process that slept past LOCK_STALE_MS may wake up here while another one has
+ * finished and its database is in use. So `checkClaim` throws right before every
+ * change at the new place unless the lock is still ours.
+ *
  * @returns 1 if the main .db was copied, else 0.
  */
-function copyDatabase(srcDir: string, destDir: string, name: string): number {
+function copyDatabase(srcDir: string, destDir: string, name: string, checkClaim: () => void): number {
   // Skip the whole set if the destination DB is already there; a rerun must
   // never clobber data that is newer than the legacy copy.
   if (!isRealFile(join(srcDir, name))) return 0;
@@ -159,8 +172,10 @@ function copyDatabase(srcDir: string, destDir: string, name: string): number {
   if (existsSync(existing)) {
     if (isDatabase(existing)) return 0;
     // Cut short by an older version: set aside, never deleted.
-    renameSync(existing, `${existing}.damaged-${Date.now()}`);
+    checkClaim();
+    if (!setAside(existing)) return 0;
   }
+  checkClaim();
   // With no database beside them these belong to an earlier try. SQLite would replay
   // them into the copy.
   for (const suffix of ["-wal", "-shm"]) rmSync(`${existing}${suffix}`, { force: true });
@@ -169,9 +184,9 @@ function copyDatabase(srcDir: string, destDir: string, name: string): number {
   // does not belong together. Copy again until nothing changed meanwhile.
   for (let tries = 1; ; tries++) {
     const before = fingerprint(srcDir, name);
-    const mainTmp = copySet(srcDir, destDir, name);
+    const mainTmp = copySet(srcDir, destDir, name, checkClaim);
     if (fingerprint(srcDir, name) === before) {
-      return publish(mainTmp, existing);
+      return publish(mainTmp, existing, checkClaim);
     }
     rmSync(mainTmp, { force: true });
     if (tries === 3) throw new Error("still being written to");
@@ -180,12 +195,15 @@ function copyDatabase(srcDir: string, destDir: string, name: string): number {
 
 /** Give the copy its name, unless a database got there first: another process that took over
  *  our lock may have finished, and its database may hold newer rows. */
-export function publish(tmp: string, dest: string): number {
+export function publish(tmp: string, dest: string, checkClaim: () => void): number {
   try {
+    checkClaim();
     linkSync(tmp, dest);
-  } catch {
+  } catch (err) {
     if (existsSync(dest)) return 0;
-    renameSync(tmp, dest); // a disk without hard links
+    if ((err as NodeJS.ErrnoException).code === undefined) throw err; // not ours any more
+    // A disk without hard links. A copy cut short here fails isDatabase, so the next start redoes it.
+    copyFileSync(tmp, dest, constants.COPYFILE_EXCL);
     return 1;
   } finally {
     rmSync(tmp, { force: true });
@@ -193,12 +211,23 @@ export function publish(tmp: string, dest: string): number {
   return 1;
 }
 
+/** Move a damaged database out of the way. False when the file turns out to be a real one that
+ *  another process put there after we looked: it goes back, the same file under the same name. */
+export function setAside(path: string): boolean {
+  const aside = `${path}.damaged-${Date.now()}`;
+  renameSync(path, aside);
+  if (!isDatabase(aside, `${path}-wal`)) return true;
+  if (!existsSync(path)) renameSync(aside, path);
+  return false;
+}
+
 /** Put the sidecars in place and the database under a temp name, which is returned. */
-function copySet(srcDir: string, destDir: string, name: string): string {
+function copySet(srcDir: string, destDir: string, name: string, checkClaim: () => void): string {
   for (const suffix of SQLITE_SET) {
     const src = join(srcDir, `${name}${suffix}`);
     const dest = join(destDir, `${name}${suffix}`);
     if (!isRealFile(src)) {
+      checkClaim();
       rmSync(dest, { force: true });
       continue;
     }
@@ -206,7 +235,7 @@ function copySet(srcDir: string, destDir: string, name: string): string {
     try {
       copyFileSync(src, tmp);
       if (suffix === "") return tmp;
-      if (existsSync(join(destDir, name))) throw new Error("another process put a database there");
+      checkClaim();
       renameSync(tmp, dest);
     } catch (err) {
       try {
@@ -236,16 +265,16 @@ function fingerprint(dir: string, name: string): string {
 
 /** False for an empty or cut-short file: no header, less than a page, or, with no write-ahead
  *  log to fill it up, fewer pages than the header counts. Anything unreadable counts as a database, to leave it alone. */
-function isDatabase(path: string): boolean {
+function isDatabase(path: string, wal = `${path}-wal`): boolean {
   try {
     const head = Buffer.alloc(100);
     const fd = openSync(path, "r");
     try {
       if (readSync(fd, head, 0, 100, 0) < 100 || head.toString("latin1", 0, 16) !== "SQLite format 3\0") return false;
       const page = head.readUInt16BE(16) === 1 ? 65536 : head.readUInt16BE(16);
-      const size = lstatSync(path).size;
+      const size = fstatSync(fd).size;
       // The page count holds only when the last writer was one that keeps it.
-      const counted = head.readUInt32BE(24) === head.readUInt32BE(92) && !existsSync(`${path}-wal`);
+      const counted = head.readUInt32BE(24) === head.readUInt32BE(92) && !existsSync(wal);
       return size >= page * (counted ? Math.max(1, head.readUInt32BE(28)) : 1);
     } finally {
       closeSync(fd);
@@ -257,6 +286,16 @@ function isDatabase(path: string): boolean {
 
 /** A lock older than this is assumed to belong to a process that died. */
 const LOCK_STALE_MS = 5 * 60 * 1000;
+
+/** Tells our lock directory from one that another process made in its place. */
+function lockId(lockDir: string): string {
+  try {
+    const st = lstatSync(lockDir);
+    return `${st.ino}:${st.mtimeMs}`;
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Reclaim an abandoned lock directory. Returns true if this call now owns it.

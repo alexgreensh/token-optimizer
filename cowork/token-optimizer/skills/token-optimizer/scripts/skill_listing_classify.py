@@ -9,7 +9,7 @@ decide relevance (never legacy trackers). Python 3.9+ stdlib only.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -234,9 +234,7 @@ def classify_skills(
     window_days: int = _slp.DEFAULT_WINDOW_DAYS,
 ) -> Dict[str, Any]:
     """Classify every installed skill into 'on' (complete) vs 'name-only' (shortened)."""
-    now_dt = now or datetime.now(timezone.utc)
-    if now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_dt = (now or datetime.now()).astimezone()  # stored days are local days
 
     skill_info = components.get("skills") if isinstance(components.get("skills"), Mapping) else {}
     plugin_info = components.get("plugin_skills") if isinstance(components.get("plugin_skills"), Mapping) else {}
@@ -511,9 +509,7 @@ def classify_from_facade(
     from _measure import own_price_card, usage_coverage, usage_evidence  # noqa: PLC0415
     import skill_listing_settings as _sls  # noqa: PLC0415
 
-    now_dt = now or datetime.now(timezone.utc)
-    if now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_dt = (now or datetime.now()).astimezone()  # stored days are local days
     runtime = str(facade.detect_runtime() or "claude")
 
     components = facade.measure_components()

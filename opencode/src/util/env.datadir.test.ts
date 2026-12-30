@@ -18,7 +18,7 @@ import {
   platformDataDir,
   type HostContext,
 } from "./env.js";
-import { migrateLegacyDataDir, publish } from "./migrate.js";
+import { migrateLegacyDataDir, publish, setAside } from "./migrate.js";
 
 const ENV_KEYS = ["TOKEN_OPTIMIZER_DATA_DIR", "XDG_DATA_HOME", "LOCALAPPDATA"];
 const saved: Record<string, string | undefined> = {};
@@ -291,11 +291,43 @@ test("REGRESSION: a copy never replaces a database another process put there fir
   const root = mkdtempSync(join(tmpdir(), "to-migrate-late-"));
   const [tmp, dest] = [join(root, "trends.db.tmp-1"), join(root, "trends.db")];
   writeFileSync(tmp, "COPY");
-  expect(publish(tmp, dest)).toBe(1);
+  const ours = () => {};
+  expect(publish(tmp, dest, ours)).toBe(1);
   writeFileSync(tmp, "LATE COPY");
-  expect(publish(tmp, dest)).toBe(0);
+  expect(publish(tmp, dest, ours)).toBe(0);
   expect(readFileSync(dest, "utf8")).toBe("COPY");
   expect(existsSync(tmp)).toBe(false);
+
+  const late = join(root, "abc.db");
+  writeFileSync(tmp, "COPY");
+  let refused = "";
+  try {
+    publish(tmp, late, () => { throw new Error("another process took over"); });
+  } catch (err) {
+    refused = String(err);
+  }
+  expect(refused.includes("took over")).toBe(true);
+  expect(existsSync(late)).toBe(false);
+});
+
+test("REGRESSION: a real database that appears after the look is put back, a linked one stays", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-aside-"));
+  const db = join(root, "trends.db");
+  writeFileSync(db, sqliteFile(2, 2));
+  expect(setAside(db)).toBe(false);
+  expect(readFileSync(db, "utf8")).toBe(sqliteFile(2, 2));
+  writeFileSync(db, "SQLite for");
+  expect(setAside(db)).toBe(true);
+  expect(existsSync(db)).toBe(false);
+
+  const project = seedLegacy(root);
+  const target = join(root, "global", "token-optimizer");
+  mkdirSync(target, { recursive: true });
+  const elsewhere = join(root, "elsewhere.db");
+  writeFileSync(elsewhere, sqliteFile(9, 9));
+  symlinkSync(elsewhere, join(target, "trends.db"));
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe(sqliteFile(9, 9));
 });
 
 test("REGRESSION: a database cut short after its header is replaced, one with a log is not", () => {

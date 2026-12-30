@@ -69,6 +69,32 @@ test('when another process prunes first, its result stands', { skip: process.pla
   assert.deepStrictEqual(fs.readdirSync(dir), ['compression-events.jsonl']);
 });
 
+test('while one process prunes, another skips it', () => {
+  fs.writeFileSync(log, line('old', 200) + line('recent', 1));
+  const [rename, lock] = [fs.renameSync, `${log}.prune.lock`];
+  let second;
+  fs.renameSync = (from, to) => {
+    fs.renameSync = rename;
+    second = pruneOldEvents(90);
+    rename(from, to);
+  };
+  try {
+    assert.strictEqual(pruneOldEvents(90), 1);
+  } finally {
+    fs.renameSync = rename;
+  }
+  assert.strictEqual(second, 0);
+  assert.strictEqual(fs.existsSync(lock), false);
+
+  fs.writeFileSync(log, line('old', 200) + line('recent', 1));
+  fs.mkdirSync(lock); // left by a killed process
+  assert.strictEqual(pruneOldEvents(90), 0);
+  assert.strictEqual(fs.existsSync(lock), true);
+  fs.utimesSync(lock, 1, 1);
+  assert.strictEqual(pruneOldEvents(90), 0); // clears it
+  assert.strictEqual(pruneOldEvents(90), 1);
+});
+
 test('with nothing old the log is left alone', () => {
   const before = fs.statSync(log).ino;
   assert.strictEqual(pruneOldEvents(90), 0);

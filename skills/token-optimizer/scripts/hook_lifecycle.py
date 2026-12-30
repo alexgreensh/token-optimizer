@@ -79,18 +79,20 @@ def _ensure_health_fast(ctx: hook_context.HookContext, sid: str, *, once_per_ses
 
     notices: list[str] = []
     # Surface any permanent daemon-install-failed notice recorded by a prior worker.
-    fail_marker = ctx.SNAPSHOT_DIR / "daemon-install-failed.json"
-    if fail_marker.is_file():
-        data = hook_context.read_json_dict(fail_marker)
-        reason = str(data.get("reason") or "").strip()
-        if reason:
-            notices.append(json.dumps({
-                "systemMessage": (
-                    "  [Token Optimizer] Dashboard daemon self-heal disabled: "
-                    f"install failed permanently ({reason}). "
-                    "Retry: measure.py setup-daemon"
-                )
-            }))
+    fail_marker = ctx.SNAPSHOT_DIR / ".daemon-install-failed"
+    try:
+        with fail_marker.open(encoding="utf-8", errors="replace") as handle:
+            reason = handle.readline(1024).strip()
+    except OSError:
+        reason = ""
+    if reason:
+        notices.append(json.dumps({
+            "systemMessage": (
+                "  [Token Optimizer] Dashboard daemon self-heal disabled: "
+                f"install failed permanently ({reason}). "
+                "Retry: measure.py setup-daemon"
+            )
+        }))
 
     # Enqueue durable maintenance off the foreground response path (throttled per 5 min).
     if not ctx._remote_lean_profile():

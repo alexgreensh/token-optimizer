@@ -332,14 +332,18 @@ def _open_receipt_db(db_path: Path, timeout: float = 0.05) -> Any:
     import sqlite3
     db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     conn = sqlite3.connect(str(db_path), timeout=timeout)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS bg_job_receipts ("
-        "id TEXT PRIMARY KEY, "
-        "kind TEXT NOT NULL, "
-        "committed_at REAL NOT NULL)"
-    )
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS bg_job_receipts ("
+            "id TEXT PRIMARY KEY, "
+            "kind TEXT NOT NULL, "
+            "committed_at REAL NOT NULL)"
+        )
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -352,8 +356,9 @@ def _apply_savings_job(snapshot_dir: Path, record: dict[str, Any], *,
     import sqlite3
     payload = record.get("payload") or {}
     trends_db = Path(snapshot_dir) / "trends.db"
-    conn = _open_receipt_db(trends_db, timeout=0.05)
+    conn = None
     try:
+        conn = _open_receipt_db(trends_db, timeout=0.05)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS savings_events ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -390,15 +395,12 @@ def _apply_savings_job(snapshot_dir: Path, record: dict[str, Any], *,
             on_after_commit()
         return True
     except sqlite3.OperationalError as exc:
-        try:
-            conn.rollback()
-        except sqlite3.Error:
-            pass
         if "locked" in str(exc).lower() or "busy" in str(exc).lower():
             return False
         raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def _apply_clear_session_reads_job(snapshot_dir: Path, record: dict[str, Any]) -> bool:
@@ -701,6 +703,9 @@ def drain_queue(
             rec = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(rec, dict) or rec.get("id") != path.stem:
                 _mark_job_failed(path, "malformed record or id mismatch")
+                continue
+            if not isinstance(rec.get("payload"), dict):
+                _mark_job_failed(path, "malformed payload: expected an object")
                 continue
             records.append((float(rec.get("ts") or 0.0), int(rec.get("seq") or 0), path, rec))
         except (ValueError, TypeError) as exc:

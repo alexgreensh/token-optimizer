@@ -33,7 +33,6 @@ _MAX_LINE_BYTES = 8 * 1024 * 1024
 _MAX_CURSOR_ITEMS = 12
 _PATCH_FILE_RE = None
 _SAFE_TRIGGER_RE = None
-_CHECKPOINT_COOLDOWN_S = 300.0
 
 
 def _patch_files(raw_patch: str) -> list[str]:
@@ -777,10 +776,10 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
 
 
 def _cooldown_remaining_s(cache_data: dict, now: float) -> float:
-    """Return remaining checkpoint cooldown seconds (canonical 300s window)."""
+    """Return remaining checkpoint cooldown seconds (the setting measure.py reads)."""
     last_ep = cache_data.get("last_checkpoint_epoch")
     if isinstance(last_ep, (int, float)) and last_ep > 0:
-        return max(0.0, _CHECKPOINT_COOLDOWN_S - (now - float(last_ep)))
+        return max(0.0, hook_state_markers.checkpoint_cooldown_s() - (now - float(last_ep)))
     last_iso = cache_data.get("last_checkpoint_time")
     if isinstance(last_iso, str) and last_iso:
         from datetime import datetime, timezone
@@ -788,7 +787,7 @@ def _cooldown_remaining_s(cache_data: dict, now: float) -> float:
             dt = datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
-            return max(0.0, _CHECKPOINT_COOLDOWN_S - (now - dt.timestamp()))
+            return max(0.0, hook_state_markers.checkpoint_cooldown_s() - (now - dt.timestamp()))
         except ValueError:
             pass
     return 0.0

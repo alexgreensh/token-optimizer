@@ -42,6 +42,7 @@ stateDiagram-v2
     [*] --> COLD
     COLD --> COMPILING: "take_lock + spawn_detached"
     COLD --> DEGRADED_INLINE: "ro cache dir or spawn fails"
+    DEGRADED_INLINE --> [*]: "gate returns True and caller proceeds to normal import"
     COMPILING --> WARM: "all .pyc fresh + unlink lock"
     COMPILING --> FAILED_FOR_SOURCE: "compile error -> write .failed"
     COMPILING --> LOCK_STALE: "compiler killed, age >= 120s"

@@ -666,27 +666,24 @@ CREATE TABLE IF NOT EXISTS fleet_meta (
 def _init_fleet_db() -> sqlite3.Connection:
     """Initialize fleet.db with schema and version tracking."""
     conn = init_sqlite_db(FLEET_DB, _FLEET_SCHEMA)
-    # Set schema version if not present
-    cur = conn.execute("SELECT value FROM fleet_meta WHERE key = 'schema_version'")
-    row = cur.fetchone()
-    if not row:
-        conn.execute(
-            "INSERT INTO fleet_meta (key, value) VALUES (?, ?)",
-            ("schema_version", SCHEMA_VERSION),
-        )
-        conn.commit()
+    conn.execute("INSERT OR IGNORE INTO fleet_meta (key, value) VALUES (?, ?)", ("schema_version", SCHEMA_VERSION))
+    conn.commit()
     # Migration: token_source provenance column (Cursor honesty work). CREATE
     # TABLE IF NOT EXISTS leaves pre-existing databases on the old shape.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(fleet_runs)").fetchall()}
     if "token_source" not in cols:
-        conn.execute("ALTER TABLE fleet_runs ADD COLUMN token_source TEXT")
+        try:
+            conn.execute("ALTER TABLE fleet_runs ADD COLUMN token_source TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc):  # another fleet command added it first
+                raise
         conn.commit()
     return conn
 
 
-def _insert_run(conn: sqlite3.Connection, run: AgentRun):
-    """Insert an AgentRun into fleet_runs."""
-    conn.execute(
+def _insert_run(conn: sqlite3.Connection, run: AgentRun) -> int:
+    """Insert an AgentRun into fleet_runs; 0 when another scan already did."""
+    return conn.execute(
         """INSERT OR IGNORE INTO fleet_runs
         (source_path, system, session_id, date, agent_name, project,
          duration_seconds, input_tokens, output_tokens, cache_read_tokens,
@@ -717,8 +714,7 @@ def _insert_run(conn: sqlite3.Connection, run: AgentRun):
             datetime.now(timezone.utc).isoformat(),
             run.token_source or None,
         ),
-    )
-
+    ).rowcount
 
 
 def _insert_waste(conn: sqlite3.Connection, finding: WasteFinding):
@@ -2143,8 +2139,7 @@ def cmd_scan(args: list[str]):
         for run in runs:
             all_scanned_runs.append(run)
             if not _is_run_collected(conn, run.system, run.source_path, run.session_id):
-                _insert_run(conn, run)
-                new_count += 1
+                new_count += _insert_run(conn, run)
 
         conn.commit()
         total_new += new_count
@@ -2270,8 +2265,8 @@ def cmd_audit(args: list[str]):
     # because the model is unpriced, so the audit doesn't present a fake $0 total.
     audit_unpriced = unpriced_summary([r for rs in runs_by_system.values() for r in rs])
 
-    # Clear old waste findings
-    conn.execute("DELETE FROM fleet_waste")
+    conn.execute("DELETE FROM fleet_waste WHERE ? IS NULL OR system = ?",
+                 (target_system, target_system))
 
     # Run detectors per system
     all_findings: list[WasteFinding] = []

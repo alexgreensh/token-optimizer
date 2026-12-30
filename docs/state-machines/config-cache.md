@@ -6,17 +6,18 @@
   - Config file: `<plugin_data>/config/config.json` or `<runtime_home>/token-optimizer/config.json`.
   - Write lease: `<config_dir>/.config.lease` (`LeaseLock`, `acquire_timeout=0.075`, `reclaim_released=True`).
   - Temp file: `<config_dir>/.config-<rand>.json`.
-  - In-process caches: `config_cache._cache` (single-entry dict keyed by `(str(path), st_dev, st_ino, st_mtime_ns, st_size)`), `plugin_env._load_version` (`lru_cache(maxsize=8)` keyed by `(path, (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns))`).
+  - In-process caches: `config_cache._cache` (one entry per path, validated by `(st_dev, st_ino, st_mtime_ns, st_size)`), `plugin_env._load_version` (`lru_cache(maxsize=8)` keyed by `(path, (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns))`).
   - ContextVars: `_tier` (`status_bar_pricing_tier`), `_skip_scan` (`status_bar_skip_cache_scan`).
+  - Project overrides are tried in order by `read_with_project_override` and `hook_config_cache`: `<project>/.claude/token-optimizer.json` then `<project>/.token-optimizer.json` (basenames `token-optimizer.json` and `.token-optimizer.json`).
 - **Writers**: `lifecycle._write_config_flag`, `config_cache.clear`, `config_cache.read` (populates `_cache`).
 - **Readers**: `config_cache.read`, `config_cache.approval_path`, `config_cache.check_path`, `plugin_env.is_v5_flag_enabled`.
 - **Hooks touching it**: Every hook reading v5 feature flags (`PreToolUse`, `PostToolUse`, `SessionStart`, `UserPromptSubmit`, `Stop`) and CLI/dashboard toggles.
 
 ## States
 1. `EMPTY`: `_cache` has no entry.
-2. `CACHED_FRESH`: `_cache` holds a parsed dict matching the current file's `(path, mtime_ns, size)` AND real file content.
-3. `CACHED_STALE`: Unreachable since **D4** added `(st_dev, st_ino)` to the cache key.
-4. `INVALIDATED`: `config_cache.clear()` ran (or read encountered `OSError`/`ValueError`/`TypeError`), returning `_cache` to `EMPTY`.
+2. `CACHED_FRESH`: `_cache` holds a parsed dict matching the file's current identity stamp.
+3. `CACHED_STALE`: An entry survives file replacement in memory, but the changed identity stamp makes it a miss on the next read. **D4** added device and inode to detect same-size, same-mtime atomic replacements.
+4. `INVALIDATED`: `config_cache.clear()` ran (or read encountered `OSError`/`ValueError`/`TypeError`), clearing all entries on explicit clear or only the affected path on a read error.
 5. `ON_DISK_VALID`: `config.json` is a regular JSON object file.
 6. `ON_DISK_CORRUPT`: `config.json` contains malformed JSON or invalid UTF-8 bytes.
 7. `ON_DISK_UNSUPPORTED`: `config.json` is a symlink or directory (`approval_path` raises `Changed`).
@@ -25,9 +26,10 @@
 
 | From | Event / Trigger | Guard | Action | To |
 |---|---|---|---|---|
-| `EMPTY` | `config_cache.read(path, json)` | Regular readable JSON dict | Stat, load, store under `(str(path), mtime_ns, size)`, return `deepcopy` | `CACHED_FRESH` |
-| `CACHED_FRESH` | `config_cache.read(path, json)` | Same `(str(path), mtime_ns, size)` | Return `deepcopy(_cache[key])` without re-reading disk | `CACHED_FRESH` |
-| `CACHED_FRESH` | File replaced with new size or mtime | Key misses `_cache` | Clear `_cache`, re-read disk, store new key | `CACHED_FRESH` |
+| `EMPTY` | `config_cache.read(path, json)` | Regular readable JSON dict | Stat, load, store under `(path, dev, ino, mtime_ns, size)`, return `deepcopy` | `CACHED_FRESH` |
+| `CACHED_FRESH` | `config_cache.read(path, json)` | Same `(path, dev, ino, mtime_ns, size)` | Return `deepcopy(_cache[key])` without re-reading disk | `CACHED_FRESH` |
+| `CACHED_FRESH` | File replaced or changed | Identity stamp differs | Existing entry becomes ineligible for a cache hit | `CACHED_STALE` |
+| `CACHED_STALE` | Read | File parses | Replace the cached entry for this path | `CACHED_FRESH` |
 | `CACHED_FRESH` | `_write_config_flag(key, value)` | Acquires `.config.lease`, writes temp + `os.replace` | Calls `config_cache.clear()` | `EMPTY` |
 | `CACHED_FRESH` | `config_cache.read` on missing/corrupt file | `OSError` / `ValueError` / `TypeError` | Calls `clear()`, returns `{}` | `EMPTY` |
 | `ON_DISK_VALID` | `approval_path(facade)` | Regular file, valid JSON object with unique keys | Returns resolved path string | `ON_DISK_VALID` |
@@ -41,7 +43,9 @@ stateDiagram-v2
     EMPTY --> CACHED_FRESH: "read() [valid JSON]"
     CACHED_FRESH --> CACHED_FRESH: "read() [stat key hit]"
     CACHED_FRESH --> EMPTY: "clear() or _write_config_flag() or read error"
-    CACHED_FRESH --> CACHED_STALE: "external same-size same-mtime replace (D4)"
+    CACHED_FRESH --> CACHED_STALE: "file stamp changes, including inode after atomic replacement"
+    CACHED_STALE --> CACHED_FRESH: "next read reloads on stamp mismatch"
+    CACHED_STALE --> EMPTY: "clear() or failed read evicts the path"
 ```
 
 ## Invariants
@@ -49,7 +53,7 @@ stateDiagram-v2
 - **I-CC2 (Linearizable reads after replace)**: A `read()` starting after a completed atomic file replacement observes the new file content via `(st_dev, st_ino, st_mtime_ns, st_size)`. (**Fixed in D4.**)
 - **I-CC3 (No clobber of corrupt config)**: `_write_config_flag` never overwrites corrupt/non-UTF-8/non-dict/symlink `config.json` (returns `False` on corrupt/non-dict/symlink/unreadable; raises `UnicodeDecodeError` while leaving the file untouched on invalid UTF-8 per `test_config_write_unlocked_race`). (**Fixed in D5.**)
 - **I-CC4 (Duplicate-key & symlink rejection for guarded mutations)**: `approval_path` rejects symlinks, non-files, non-dict JSON, and duplicate keys (`_unique_object`).
-- **I-CC5 (Single-entry bounded memory)**: `_cache` clears before inserting a new key so memory stays O(1).
+- **I-CC5 (One entry per path)**: A fresh read replaces the previous stamp and value for that path.
 
 ## Crash Behavior at Each Write Step
 1. **Crash before `os.replace` in `_write_config_flag`**: Temp `.config-*.json` is removed by `finally` (or left orphaned on SIGKILL); `config.json` stays intact.

@@ -38,6 +38,7 @@
 | `LOCKED` | Worker finishes (`release()`) | `owner` text matches self | Unlink `owner`, `rmdir`, unlock & close guard fd | `IDLE` |
 | `STALE_DEAD_OWNER` | Next worker `acquire()` | `owner` valid format and `owner_is_gone(pid)` | Unlink `owner`, `rmdir`, `mkdir`, write new `owner` | `LOCKED` |
 | `STALE_NO_OWNER` | Next worker `acquire()` | `age > max_age_seconds` (120s) | `rmdir`, `mkdir`, write new `owner` | `LOCKED` |
+| `STALE_CORRUPT_OWNER` | Next worker `acquire()` | Newer of marker and owner mtimes is older than 120s by default | Remove malformed owner and leftover owner temp files, then republish | `LOCKED` |
 | `UNBACKFILLED` | Flush runs (`not .initial-backfill-done`) | Always | Increment `.initial-backfill-attempts` BEFORE `collect_sessions`; if `>= 5` or `collect_sessions` finishes, touch `.initial-backfill-done` | `ATTEMPTING` or `BACKFILL_DONE` |
 | `IDLE` (self-heal) | Hook dashboard regen hits `_HookTimeout` | `not backoff_active` and `not inflight` | `dashboard_heal_claim.claim()` creates `dashboard.heal.lock` (`O_EXCL`), spawns detached child | `CLAIMED` |
 | `IDLE` (self-heal) | Session-end worker built the page, sessions of the last 30 days still unread | First time, or fewer left than at the last handover and 15 min later, or 24h later | `selfheal_guard.hand_over()` notes count and time in `dashboard.heal.handover`, then the same claim and child, after the report lock is free | `CLAIMED` |
@@ -56,7 +57,8 @@ stateDiagram-v2
     LOCKED --> IDLE: "release() [owner matches]"
     LOCKED --> STALE_DEAD_OWNER: "worker killed after writing owner"
     LOCKED --> STALE_NO_OWNER: "worker killed between mkdir and write_text"
-    LOCKED --> DEADLOCKED_CORRUPT_OWNER: "truncated/corrupt owner file (D1)"
+    [*] --> STALE_CORRUPT_OWNER: "worker encounters malformed owner left on disk"
+    STALE_CORRUPT_OWNER --> LOCKED: "acquire() [newest marker or owner mtime older than 120s]"
     STALE_DEAD_OWNER --> LOCKED: "acquire() [owner_is_gone -> reclaim]"
     STALE_NO_OWNER --> LOCKED: "acquire() [age > 120s -> reclaim]"
 ```
@@ -72,7 +74,7 @@ stateDiagram-v2
 ## Crash Behavior at Each Write Step
 1. **Crash in `session_flush_lock.acquire` after `mkdir`, before `owner` write completes**:
    - If `owner` was not created at all: recovers after 120s (`STALE_NO_OWNER`).
-   - If `owner` exists as empty/partial bytes (non-atomic `write_text`): **permanently deadlocked forever** (**Defect D1**), because `owner_path.exists()` skips the age check and malformed format returns `None`.
+   - If an old writer left an empty or partial `owner`, D1 recovery reclaims it after 120s measured from the newer marker or owner mtime. The current writer replaces `owner` atomically.
 2. **Crash in `dashboard_heal_claim.claim` on unwritable `SNAPSHOT_DIR`**: `except OSError: return True` grants the claim on every hook call, causing a spawn storm (**Defect D7**).
 3. **Crash in `status_bar_lock._publish`**: Uses `O_EXCL` temp + `fsync` + `os.replace`; orphan temps older than 24h from dead PIDs are swept by `_sweep`.
 
@@ -88,7 +90,7 @@ stateDiagram-v2
 - **`uninstall`**: `cleanup` stops dashboard daemon and removes OS schedulers; data markers remain unless full wipe.
 
 ## Recovery
-If `.session-end-flush.lock/` is wedged by a corrupt `owner` (Defect **D1**), remove `<SNAPSHOT_DIR>/.session-end-flush.lock`. To force an immediate self-heal retry, remove `dashboard.heal.backoff` and `dashboard.hook.backoff`.
+The next eligible worker reclaims an aged corrupt `owner` while holding the guard flock. To force an immediate self-heal retry, remove `dashboard.heal.backoff` and `dashboard.hook.backoff`.
 
 ## Defects & Verification
 - **D1 (FIXED)**: `session_flush_lock.acquire` now falls back to `max(marker_mtime, owner_mtime)` against `max_age_seconds` on corrupt/empty `owner` files and publishes `owner` atomically. Verified by passing regression test `test_defect_d1_truncated_owner_permanently_deadlocks_flush_lock` in [test_state_machine_session_end_flush.py](../../tests/test_state_machine_session_end_flush.py).

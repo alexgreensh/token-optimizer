@@ -122,3 +122,30 @@ def test_crash_during_backfill_replace_leaves_valid_config(tmp_path, monkeypatch
     # No leftover .tmp files and original config still valid JSON
     assert list(cfg_dir.glob("*.tmp")) == []
     assert json.loads(cfg_path.read_text(encoding="utf-8")) == {"v5_welcome_shown": True}
+
+
+def test_legacy_backfill_preserves_concurrent_opt_out(tmp_path, monkeypatch):
+    run = _load_run_module()
+    cfg_path = tmp_path / "token-optimizer" / "config.json"
+    cfg_path.parent.mkdir()
+    cfg_path.write_text('{"v5_welcome_shown": true}', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    for key in ("CLAUDE_PLUGIN_DATA", "CODEX_HOME", "TOKEN_OPTIMIZER_RUNTIME",
+                "TOKEN_OPTIMIZER_HOLDOUT", "TOKEN_OPTIMIZER_HOLDOUT_JOB"):
+        monkeypatch.delenv(key, raising=False)
+    load = json.load
+
+    def concurrent_reset(file, *args, **kwargs):
+        config = load(file, *args, **kwargs)
+        if config == {"v5_welcome_shown": True}:
+            replacement = cfg_path.with_suffix(".new")
+            replacement.write_text(
+                '{"v5_welcome_shown": true, "enterprise_consent_shown": false}',
+                encoding="utf-8",
+            )
+            os.replace(replacement, cfg_path)
+        return config
+
+    monkeypatch.setattr(json, "load", concurrent_reset)
+    assert run._check_consent(REPO) is False
+    assert json.loads(cfg_path.read_text(encoding="utf-8"))["enterprise_consent_shown"] is False

@@ -15,6 +15,12 @@
 - **Readers**: `plugin_env.resolve_plugin_data_dir`, `hooks/run.py`, bridge `_locate_measure_py`, `runtime_env.detect_runtime`.
 - **Hooks touching it**: Every hook (resolves `SNAPSHOT_DIR` and runtime), `SessionStart` (`ensure-health` -> `detect_and_reconcile`), `SessionEnd` flush (`reclaim_orphaned_plugin_data_dirs`), per-host `Stop` (`_locate_measure_py`).
 
+### Hook installer and host detection records
+
+- Cursor and Grok installer and uninstaller mutations use a hook-path-derived `.to-install.lock` lease base. Acquisition waits up to 5 seconds and a claim lasts 120 seconds. A clean release is immediately reclaimable. A crashed claim can hold until expiry.
+- `hooks/fast_dispatch.py` caches a verified negative OpenCode ancestor check in `fast-anc.json` under the user cache directory. It keys the hit to parent and process-group identity, UID, plugin root and config directory. Linux revalidates parent start for hits younger than 300 seconds. The macOS fast hit window is 60 seconds, with parent-start revalidation for renewal before 300 seconds.
+- `cloud_kit.py` atomically publishes the opt-in managed fallback `50-token-optimizer-cloud.json`. Reads tolerate an absent or unreadable file. Uninstall removes the drop-in only when it carries the runner marker.
+
 ## States
 ### Plugin-Data Identity (`resolve_plugin_data_dir` & `reclaim_orphaned_plugin_data_dirs`)
 1. `DEDICATED_ENV`: `TOKEN_OPTIMIZER_PLUGIN_DATA` points to a real non-symlink subdir strictly under `plugins/data`.
@@ -57,6 +63,8 @@ stateDiagram-v2
     QUARANTINED --> REGISTERED_ACTIVE: "re-registered in gap -> rename back"
     QUARANTINED --> RECLAIMED: "revalidated -> rmtree + audit log"
     REGISTERED_ACTIVE --> LEGACY_BACKUP: "all plugin data dirs absent"
+    LEGACY_BACKUP --> [*]: "backup directory resolver returns legacy path"
+    RECLAIMED --> [*]: "reclamation of this directory completes"
 ```
 
 ## Invariants

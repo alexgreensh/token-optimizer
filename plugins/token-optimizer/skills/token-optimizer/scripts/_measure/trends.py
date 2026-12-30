@@ -2228,39 +2228,36 @@ def _cohort_tripwire_state():
 
 
 def cohorts_promote(cohort_args):
-    """CLI: clear a tripwire demotion for one or more `lang:band` cohorts.
-
-    The ONLY runtime path that re-promotes a demoted cohort (hysteresis).
-    """
+    """Explicitly re-promote demoted cohorts under the same lease as evaluation."""
     _measure_facade = _compat.facade()
-    sidecar = _measure_facade._read_tripwire_sidecar()
-    demoted = set(
-        tuple(c) for c in sidecar.get("demoted", [])
-        if isinstance(c, (list, tuple)) and len(c) == 2
-    )
-    promoted_at = sidecar.get("promoted_at", {})
-    if not isinstance(promoted_at, dict):
-        promoted_at = {}
-    promoted_at = dict(promoted_at)
-    cleared = 0
-    now = _measure_facade.time.time()
-    for arg in cohort_args:
-        if ":" not in arg:
-            # T7: a malformed arg (missing the lang:band separator) is almost
-            # always a typo; warn rather than silently skip so the operator
-            # learns nothing was re-promoted.
-            print(f"  [warn] ignoring malformed cohort arg '{arg}' "
-                  "(expected lang:band, e.g. python:64-256KB)", file=_measure_facade.sys.stderr)
-            continue
-        lang, band = arg.split(":", 1)
-        cohort = (lang.strip(), band.strip())
-        if cohort in demoted:
-            demoted.discard(cohort)
-            cleared += 1
-            # A fresh promotion also authorizes target-outline replacement.
-            promoted_at[f"{cohort[0]}|{cohort[1]}"] = now
-            promoted_at[f"target_skeleton_v1|{cohort[0]}|{cohort[1]}"] = now
-    if cleared:
-        rates = {}
-        _measure_facade._write_tripwire_sidecar(demoted, rates, promoted_at=promoted_at)
-    return cleared
+    with _measure_facade._tripwire_lock() as acquired:
+        if not acquired:
+            print("Cohort tripwire is busy. Retry promotion.", file=_measure_facade.sys.stderr)
+            return 0
+        sidecar = _measure_facade._read_tripwire_sidecar()
+        demoted = set(
+            tuple(c) for c in sidecar.get("demoted", [])
+            if isinstance(c, (list, tuple)) and len(c) == 2
+        )
+        promoted_at = sidecar.get("promoted_at", {})
+        if not isinstance(promoted_at, dict):
+            promoted_at = {}
+        promoted_at = dict(promoted_at)
+        cleared = 0
+        now = _measure_facade.time.time()
+        for arg in cohort_args:
+            if ":" not in arg:
+                print(f"  [warn] ignoring malformed cohort arg '{arg}' "
+                      "(expected lang:band, e.g. python:64-256KB)", file=_measure_facade.sys.stderr)
+                continue
+            lang, band = arg.split(":", 1)
+            cohort = (lang.strip(), band.strip())
+            if cohort in demoted:
+                demoted.discard(cohort)
+                cleared += 1
+                # A fresh promotion also authorizes target-outline replacement.
+                promoted_at[f"{cohort[0]}|{cohort[1]}"] = now
+                promoted_at[f"target_skeleton_v1|{cohort[0]}|{cohort[1]}"] = now
+        if cleared:
+            _measure_facade._write_tripwire_sidecar(demoted, {}, promoted_at=promoted_at)
+        return cleared

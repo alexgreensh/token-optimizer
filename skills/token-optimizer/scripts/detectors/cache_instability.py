@@ -313,7 +313,7 @@ def _scan_mcp_servers(cwd):
     prev_servers = None
     if isinstance(prev_entry, dict):
         ps = prev_entry.get("servers")
-        if isinstance(ps, list):
+        if isinstance(ps, list) and all(isinstance(server, str) for server in ps):
             prev_servers = set(ps)
 
     # First run for this cwd: record baseline, no churn to report yet.

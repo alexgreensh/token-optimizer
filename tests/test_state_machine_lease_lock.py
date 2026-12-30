@@ -209,3 +209,28 @@ def test_concurrency_mutual_exclusion_and_single_reclaimer(tmp_path):
         t.join()
 
     assert len(reclaim_winners) == 1
+
+
+def test_non_object_owner_is_reclaimed_after_grace(tmp_path):
+    path = tmp_path / "malformed.lease"
+    path.write_text("[]", encoding="utf-8")
+    old = time.time() - 5.0
+    os.utime(path, (old, old))
+
+    lock = LeaseLock(path, acquire_timeout=0.0, reclaim_grace=0.25)
+    assert lock.acquire()
+    try:
+        assert json.loads(path.read_text(encoding="utf-8"))["nonce"] == lock.nonce
+    finally:
+        lock.release()
+
+
+def test_sweep_removes_aged_non_object_owner(tmp_path):
+    path = tmp_path / "malformed.qlease"
+    path.write_text("[]", encoding="utf-8")
+    now = time.time()
+    old = now - 90000
+    os.utime(path, (old, old))
+
+    assert _sweep_stale_leases(tmp_path, now=now) == 1
+    assert not path.exists()

@@ -402,12 +402,14 @@ def _fail_loudly(qdir: Path, pending: Path, job_id: str, reason: str, raw_payloa
     try:
         _atomic_write_json(failed, record)
     except OSError:
-        pass
-    try:
-        pending.unlink()
-        _fsync_dir(qdir)
-    except OSError:
-        pass
+        # Keep the original job until the failure record can be published.
+        reason += " (could not save failure record; pending job retained)"
+    else:
+        try:
+            pending.unlink()
+            _fsync_dir(qdir)
+        except OSError:
+            pass
     try:
         sys.stderr.write(f"[Token Optimizer] lever_materialize job {job_id} failed: {reason}\n")
     except OSError:

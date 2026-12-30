@@ -8,10 +8,13 @@ invariants, crash behavior, concurrency behavior, lifecycle handling (`/clear`,
 compaction, `SessionEnd`, `uninstall`), and recovery rules.
 
 Any flag combination or on-disk shape outside a machine's named states is a bug.
-All 17 defects found during mapping are resolved and tracked in [DEFECTS.md](DEFECTS.md)
-with permanent passing regression tests.
+Every defect found while mapping is fixed and listed in [DEFECTS.md](DEFECTS.md) with its regression test.
 
-## 1. Inventory (26 State Machines)
+`scripts/check_state_maps.py` keeps this true, and runs with the tests. It fails when code names a
+table or state file that no map covers, when a diagram has a state nobody can reach or leave, when a
+map cites a test that is gone, or when a map is missing below.
+
+## 1. Inventory (39 State Machines)
 
 | # | Name | Owner Module(s) | File Path Pattern(s) | Writers | Readers | Hooks Touching It | Doc & Tests |
 |---|---|---|---|---|---|---|---|
@@ -41,6 +44,19 @@ with permanent passing regression tests.
 | 24 | `next-actions` | `_measure/next_actions.py`, `_measure/apply_safe.py` | `<snap>/next_report.json`, `next_apply_plan.json`, `next_declined.json`, `next_action.json`, `next_action_history.json`, `next_refresh.lock`, `next_refresh_pid.json`, `apply_safe_receipts.jsonl` | `next_actions._refresh`, `main` (`decline`/`restore`), `on_savings_refresh`, `_start_refresh`, `apply_safe` | `next_actions._foreground_report`, `status_action`, `_result`, `status_bar_refresh` | `SessionEnd` savings refresh (`on_savings_refresh`), status bar (`status_action`), CLI `next` / `apply-safe` | [next-actions.md](next-actions.md), `test_state_machine_next_actions.py` |
 | 25 | `codemap-index` | `codemap_hint.py`, `codemap_index.py`, `codemap.py` | `<snap>/codemap/<hash>.db` (+ `-wal`, `-shm`), `<hash>.building`, `hint-<sha256>`, `.legacy-cleanup-timestamp` | `codemap_index.open_synced`, `_discard_index_file`, `codemap_hint.warm_index`, `session_text`, `cleanup_old_indexes_daily` | `codemap_hint.warm_index`, `hint_text`, `session_text`, `codemap_index.CodeIndex`, `read_cache._codemap` | `SessionStart`, `SubagentStart`, `PreToolUse:Read` (re-read outline), `SessionEnd` (daily cleanup) | [codemap-index.md](codemap-index.md), `test_state_machine_codemap_index.py` |
 | 26 | `hook-worker` | `hooks/hook_client.pl`, `hooks/hook_worker.py` | `<cache>/token-optimizer/hook-worker/w<hash>` (socket), `.lock`, `.try`, `off` | `hook_client.pl` (`.try`), `hook_worker.serve` | `hook_client.pl`, `hook_worker._supervise` | Every command in `hooks/hooks.json` (macOS, Linux) | [hook-worker.md](hook-worker.md)<br>`tests/test_hook_worker.py`, `tests/test_hook_worker_parity.py` |
+| 27 | `advice-guards` | `attachment_guard.py`, `task_boundary_guard.py`, `deterministic_candidates.py`, `read_cache.py` | `.guard.lease`, `unexpected_tool_invocations.jsonl`, `deterministic-candidates-cache.json`, `trends.db` (`attachment_guard_receipts`, `task_boundary_receipts`) | The guards, when advice is shown and settled | The guards, savings | `UserPromptSubmit`, `PreToolUse:Read`, `SessionEnd` | [advice-guards.md](advice-guards.md), `test_state_machine_advice_guards.py` |
+| 28 | `background-queue` | `hook_bg_queue.py`, `coverage_funnel.py`, `_measure/structure_funnel.py` | `session-store/.bg-queue/*`, `.bg-worker.lease`, `structure_funnel.jsonl`, `trends.db` (`bg_job_receipts`, `bash_coverage`) | `publish_job` in every fast hook, the worker | `drain_queue`, `coverage_report` | Every fast hook that defers work, detached worker | [background-queue.md](background-queue.md), `test_state_machine_background_queue.py` |
+| 29 | `baselines` | `_measure/install_baseline.py`, `_measure/structural_ledger.py`, `_measure/baseline_provenance.py` | `baseline_state.json`, `structural_baseline.json`, `structural_trims.jsonl`, `prefix_history.jsonl`, `transcript-index.db`, and the rest in its map | Baseline capture, trim ledger, stream index | Savings, dashboard, audit offer | `SessionStart`, `SessionEnd`, CLI audit | [baselines.md](baselines.md), `test_state_machine_baselines.py` |
+| 30 | `cache-cohorts` | `cache_ttl_cohorts.py`, `cache_ttl_launch.py`, `detectors/cache_instability.py` | `state.json`, `launches.json`, `cache_health.json`, `subagent_cache_state.json`, and the rest in its map | Cohort assignment, launch receipts, cache scan | Cohort decision, savings | `SessionStart`, `SessionEnd`, launcher | [cache-cohorts.md](cache-cohorts.md), `test_state_machine_cache_cohorts.py` |
+| 31 | `dashboard-daemon` | `_measure/daemon.py`, `_measure/dashboard.py`, `_measure/dashboard_restart.py`, `_measure/cli.py` | `.daemon-install-failed`, `.dashboard-restart-state.json`, `dashboard-restarts.jsonl`, and the rest in its map | Daemon setup, page builds, `daemon-consent` | Daemon, `ensure-health`, dashboard | `SessionStart` (`ensure-health`), `SessionEnd`, CLI | [dashboard-daemon.md](dashboard-daemon.md), `test_state_machine_dashboard_daemon.py` |
+| 32 | `fleet` | `skills/fleet-auditor/scripts/fleet.py`, `shared.py` | `fleet.db` (`fleet_runs`, `fleet_daily`, `fleet_waste`, `fleet_meta`) | `fleet scan`, `fleet audit` | `fleet report`, dashboard | None (CLI only) | [fleet.md](fleet.md), `test_state_machine_fleet.py` |
+| 33 | `mcp-brakes` | `detectors/cache_instability.py`, `_measure/mcp_archive_tripwire.py` | `mcp_stability_state.json`, `cache_instability_mcp_state.json`, `mcp-live.sqlite3`, `trends.db` (`mcp_archive_*`) | Stability detector, archive brake | `refetch-guard`, archive decision | `PostToolUse:mcp__.*`, `SessionEnd` | [mcp-brakes.md](mcp-brakes.md), `test_state_machine_mcp_brakes.py` |
+| 34 | `postcompact` | `postcompact_note.py`, `postcompact_reread*.py`, `postcompact_restore.py`, `postcompact_savings.py` | `postcompact-reread/`, `postcompact-note/`, `postcompact-restore/`, `trends.db` (`postcompact_*_receipts`) | Note, reread and restore ledgers | The next prompt, savings | `PreCompact`, `SessionStart` (`compact`), `UserPromptSubmit`, `PreToolUse:Read` | [postcompact.md](postcompact.md), `test_state_machine_postcompact.py` |
+| 35 | `savings-ledger` | `_measure/lever_materialize.py`, `_measure/savings.py`, `nudge_followthrough.py` | `trends.db` (`savings_events`, `compression_events`, `counted_*`, `lever_*`), `headline_history.json`, and the rest in its map | Every lever, day close, corrections | Dashboard, reports, status bar | `SessionEnd` flush, background worker, CLI | [savings-ledger.md](savings-ledger.md), `test_state_machine_savings_ledger.py` |
+| 36 | `savings-levers` | `_measure/tool_loading.py`, `_measure/listing_trim.py`, `_measure/skill_bodies.py`, `skill_listing_policy.py`, `_measure/routing_default.py` | `tool-loading.json`, `listing-trim.json`, `skill-bodies.json`, `skill-listing-policy/*`, and the rest in its map | Daily policy refresh, desktop tool hooks | Desktop tool, savings | `SessionStart`, `SessionEnd`, desktop tool hooks | [savings-levers.md](savings-levers.md), `test_state_machine_savings_levers.py` |
+| 37 | `trials` | `holdout.py`, `_measure/pilot_report.py`, `_measure/lean_resume_receivers.py`, `_measure/first_read_revive.py`, `_measure/trends.py` | Trial database (`jobs`, `paused`, `requests`), `<job>.running`, `<job>.partial`, `periphery_exposures.jsonl`, `first_read_pending.jsonl`, `.cohort_tripwire.lock` | `pilot-report --run/--finish/--restore`, trial dispatcher | Trial dispatcher, `pilot-report --pairs` | Every tool hook inside a trial, `SessionEnd` | [trials.md](trials.md), `test_state_machine_trials.py` |
+| 38 | `opencode` | `opencode/src/storage/session-store.ts`, `opencode/src/util/migrate.ts` | `sessions/<project>/<sid>.db`, `trends.db`, `.migrated-from-project-dir`, `.migrate.lock` | OpenCode plugin hooks, one-time migration | Quality score, restore, trends | OpenCode message, tool, compaction and idle hooks | [opencode.md](opencode.md), `opencode/src/util/env.datadir.test.ts` |
+| 39 | `openclaw` | `openclaw/src/telemetry.ts`, `savings.ts`, `read-cache.ts`, `v5-features.ts` | `compression-events.jsonl`, `savings-events.jsonl`, `session-history.json`, `baseline-state.json` | OpenClaw plugin hooks, startup prune | Savings, dashboard, continuity | OpenClaw tool, compaction and startup hooks | [openclaw.md](openclaw.md), `openclaw/src/telemetry-prune.test.cjs` |
 
 ## 2. Cross-Machine Dependency Map
 
@@ -97,11 +113,31 @@ flowchart LR
     BC --> TC
     BA --> TC
     BO --> TC
+
+    SEF --> BQ["background-queue"]
+    BQ --> SL["savings-ledger"]
+    BL["baselines"] --> SL
+    LV["savings-levers"] --> SL
+    CO["cache-cohorts"] --> SL
+    PC["postcompact"] --> SL
+    AG["advice-guards"] --> SL
+    TR["trials"] --> SL
+    SL --> TC
+    SL --> DD["dashboard-daemon"]
+    CR --> PC
+    TA --> MB["mcp-brakes"]
+    MB --> RG
+    TR --> RC
+    OC["opencode"]
+    OW["openclaw"]
+    FL["fleet"]
 ```
+
+`opencode`, `openclaw` and `fleet` keep their own stores and share none with the rest.
 
 ## 3. Shared Cross-Cutting Contracts
 
 1. **Fail-open on hot hooks, fail-closed on safety gates**: PreToolUse/PostToolUse/Stop hooks exit 0 on storage errors rather than wedging the host. Safety gates (keepwarm tripwire on corrupt sidecar, Antigravity/Cursor rollup throttle on write failure, settings key-loss guard, hook provenance deletion gate) fail closed.
 2. **Redaction before persistence**: Every user/tool payload written to `tool-archive`, `session-store`, `checkpoints`, `thrash-guard`, and `bridge-cursor` passes through `credential_patterns.redact_credentials` before hitting disk.
 3. **Uninstall preservation**: `measure.py cleanup --confirm` removes daemons, host hook entries, stale manifest keys, and derived `connector-records-v1.db`. User session data (`trends.db`, `checkpoints/`, `quality-cache`, `session-store/`, `tool-archive/`) is preserved by design until explicit purge.
-4. **Defects register**: See [DEFECTS.md](DEFECTS.md) for all 17 resolved defects ranked by user harm, each backed by a permanent passing regression test.
+4. **Defects register**: See [DEFECTS.md](DEFECTS.md) for every resolved defect, each with its regression test.

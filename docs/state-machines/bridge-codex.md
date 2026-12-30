@@ -13,6 +13,10 @@
 - **Readers**: `codex_hook_bridge._open_subagent_count`, `codex_doctor`, `codex_state`.
 - **Hooks touching it**: Codex `SessionStart`, `UserPromptSubmit`, `SubagentStart`, `SubagentStop`.
 
+### Subagent count cache
+
+The bridge and fast dispatcher use `hook_state_markers.subagent_count_incremental` with a `.state.json` sidecar derived from the subagent log path. It atomically caches the file identity, byte offset through the last complete line and start/stop totals. Rotation, truncation or unreadable cache state triggers a rescan. The bridge falls back to recounting start and stop rows when the incremental path fails.
+
 ## States
 ### 1. Subagent Sprawl Tracker (`codex-subagents-<sid>.jsonl`)
 1. `ZERO_OPEN`: File absent or `max(0, starts - stops) == 0`.

@@ -15,6 +15,13 @@
 - **Readers**: Respective bridges, doctors, and `measure.py` rollup subcommands.
 - **Hooks touching it**: Copilot (`sessionStart`, `preToolUse`, `postToolUse`, `sessionEnd`), Grok (`sessionStart`, `userPromptSubmit`, `preToolUse`, `postToolUse`, `stop`), Hermes (`on_session_start`, `on_session_end`, tool hooks), Devin (`devin_compress`, `devin_hooks`).
 
+### Additional host inputs and bridge records
+
+- Copilot writes `events.jsonl`, `messages.json` and `checkpoint.json` under its per-session state directory. `copilot_state.py` uses shutdown events for usage, message content as estimate input and the optional checkpoint token estimate. Missing or malformed sources degrade independently. The bridge also stats the event stream as a context-growth proxy.
+- Devin's `devin_state.py` appends estimated metrics to `events` in `metrics.db` and prunes within the same SQLite transaction to 30 days and at most 10,000 records. Its read-only summary aggregates the retained window.
+- `devin_hooks.py` tracks delivery bindings in `hook-bindings.json` and coordinates updates with an exclusive file lock. `devin_compress.py` takes an exclusive flock on `auto-captures.json.lock` for capture-index updates. The index trims entries older than 7 days and keeps at most 200. Installer cleanup removes the lock leaf. It stages `devin-config-backup.json` before rewiring the user's config and removes the backup after unwiring. The doctor checks the project's `hooks.v1.json` under `.devin/` for policy that may affect hook delivery.
+- The Hermes desktop bar installer copies the shipped dashboard `manifest.json` with the bar payload. Cowork doctor only probes host `bridge-state.json` and `audit.jsonl` under the session tree. A bridge marker is evidence of local VM sessions and an audit file's absence generates a warning.
+
 ## States
 ### 1. Copilot & Grok Inflight Session Tally (`inflight-<sid>.json`)
 1. `ABSENT`: No inflight tally.

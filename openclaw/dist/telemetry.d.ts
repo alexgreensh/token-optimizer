@@ -59,11 +59,9 @@ export declare function readRecentEvents(days: number): CompressionEvent[];
 export declare function getCompressionSummary(days?: number): CompressionSummary;
 /** Prune events older than `days`. Used by a background maintenance task.
  *
- * Atomic replace via tmp-file + rename so a concurrent `logCompressionEvent`
- * append during the prune window lands either in the pre-prune file (and
- * gets replaced) or against the post-prune file (and survives). Without
- * the atomic swap, an append that races with the read-filter-writeFileSync
- * sequence would be silently dropped.
+ * Another OpenClaw process may append while this one filters, and the rename
+ * would drop its line. So whatever arrived since the read is copied across
+ * right before the swap.
  */
 export declare function pruneOldEvents(days?: number): number;
 //# sourceMappingURL=telemetry.d.ts.map

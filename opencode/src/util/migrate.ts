@@ -16,8 +16,10 @@ const MARKER = ".migrated-from-project-dir";
 const LOCK = ".migrate.lock";
 
 /** SQLite in WAL mode keeps committed-but-uncheckpointed rows in the sidecars.
- *  Copying only the .db silently drops whatever never got checkpointed. */
-const SQLITE_SIDECARS = ["", "-wal", "-shm"];
+ *  Copying only the .db silently drops whatever never got checkpointed.
+ *  The .db goes last: once it exists the set counts as copied and is never retried,
+ *  so a crash before its sidecars were in place would lose their rows for good. */
+const SQLITE_SET = ["-wal", "-shm", ""];
 
 /**
  * One-time, non-destructive migration from the old project-local data location
@@ -142,7 +144,7 @@ function copyDatabase(srcDir: string, destDir: string, name: string): number {
   if (!isRealFile(join(srcDir, name))) return 0;
 
   let mainCopied = 0;
-  for (const suffix of SQLITE_SIDECARS) {
+  for (const suffix of SQLITE_SET) {
     const src = join(srcDir, `${name}${suffix}`);
     const dest = join(destDir, `${name}${suffix}`);
     if (!isRealFile(src)) continue;

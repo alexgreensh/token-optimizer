@@ -352,6 +352,7 @@ def refresh_policy(facade, conn: sqlite3.Connection, *, deadline: Optional[float
     path = folder / POLICY_FILE
     current = _read_policy(path)
     names: dict[str, list[str]] = {"servers": [], "known": []}
+    off = False
     if switched_off():
         if not current:
             return {"state": "ABSENT", "servers": []}
@@ -365,9 +366,11 @@ def refresh_policy(facade, conn: sqlite3.Connection, *, deadline: Optional[float
         rows = [[json.loads(x) for x in row] for row in conn.execute(
             "SELECT servers, used_servers FROM listing_trim_sessions WHERE started >= ? AND started <= ?",
             (now - tool_loading.WINDOW_S, now + 86400))]
-        names["servers"] = decide(({"offered": r[0], "used": r[1]} for r in rows), current.get("servers") or ())
+        off = tool_loading.losing(conn, EVENT, now)
+        if not off:
+            names["servers"] = decide(({"offered": r[0], "used": r[1]} for r in rows), current.get("servers") or ())
         names["known"] = sorted({name for r in rows for name in r[0] if 0 < len(name) <= 200})[:MAX_NAMES]
-    out = {"state": "FRESH", "servers": names["servers"]}
+    out = {"state": "LOSING" if off else "FRESH", "servers": names["servers"]}
     if current and all(current[k] == names[k] for k in names) and 0 <= now - current["built_at"] < tool_loading.REFRESH_S:
         return out
     from .lever_materialize import _atomic_write_json

@@ -919,3 +919,26 @@ def fast_v5_flag(
                 flag_name, env_var, default=default, env_truthy_value=env_truthy_value
             )
     return default
+
+
+# What a session's quality cache remembers across a refresh. A refresh builds a new record, so a
+# field missing here is forgotten every two minutes: a once-per-session save then repeats all day.
+QUALITY_CARRY_KEYS = (
+    "_nudge_fill_pct_at_fire", "_nudge_fire_epoch", "_nudge_count", "_nudge_last_epoch",
+    "_nudge_previous_score", "nudge_count", "last_nudge_time", "_fresh_nudge_fired",
+    "_loop_warning_count", "progressive_bands_captured", "_last_fill_warn_level",
+    "_last_tool_call_warn_level", "_warn_count", "_warn_last_epoch", "_warn_last_band",
+    "_context_advisory_fired", "quality_thresholds_captured", "milestones_captured",
+    "milestone_history", "edit_batch_marker", "last_checkpoint_epoch", "last_checkpoint_time",
+    "last_checkpoint_trigger", "last_checkpoint_path", "last_checkpoint_fill_pct",
+    "last_checkpoint_quality_score",
+    "progressive_last_checkpoint", "progressive_capture_ms",
+)
+
+
+def checkpoint_cooldown_s() -> float:
+    """Seconds between two automatic saves, as measure.py's _CHECKPOINT_COOLDOWN_SECONDS."""
+    try:
+        return float(int(os.environ.get("TOKEN_OPTIMIZER_CHECKPOINT_COOLDOWN_SECONDS", "90")))
+    except ValueError:
+        return 90.0

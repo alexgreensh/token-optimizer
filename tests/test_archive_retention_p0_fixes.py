@@ -94,6 +94,10 @@ def isolated_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_CLEANUP_INTERVAL_SECONDS", "60")
     monkeypatch.delenv("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_VERSION", raising=False)
+    # Other tests reload these modules. The code under test imports them again
+    # when called, so make that import find the same objects patched here.
+    for module in (archive_result, archive_retention, measure, read_delivery, ss):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(archive_result, "SNAPSHOT_DIR", snap)
     monkeypatch.setattr(archive_result, "TRENDS_DB", snap / "trends.db")
     monkeypatch.setattr(archive_result, "snapshot_dir_candidates", lambda: [snap])

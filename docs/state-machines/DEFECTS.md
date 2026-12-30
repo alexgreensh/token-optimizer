@@ -1,7 +1,7 @@
 # Token Optimizer State-Machine Defects Register
 
 Every entry below was a **confirmed invariant violation** on baseline commit `21f1cbee`,
-ranked from highest to lowest **user harm**. All 17 defects (19 regression tests, plus
+ranked from highest to lowest **user harm**. The first 17 defects (19 regression tests, plus
 non-vacuous concurrency/durability assertions) have now been fixed on branch
 `docs/state-machines`, with every `@pytest.mark.xfail(strict=True)` marker removed so
 each test acts as a permanent passing regression guard.
@@ -27,6 +27,42 @@ each test acts as a permanent passing regression guard.
 | 15 | **D11** | **FIXED** | P2 (Concurrent Thread Temp Collision) | `install-pointer` | `skills/token-optimizer/scripts/runtime_env.py` (`_store_ancestor_negative`) | `tests/test_state_machine_install_pointer.py::test_defect_d11_ancestor_cache_concurrent_threads_temp_collision` |
 | 16 | **D12** | **FIXED** | P3 (Unbounded Lock Artifact Leak) | `bridge-cursor`, `bridge-other-hosts`, `lease-lock` | `skills/token-optimizer/scripts/cursor_bridge_rollup.py` (`_sweep_stale_locks`), `skills/token-optimizer/scripts/grok_hook_bridge.py` (`_sweep_stale_locks`) | `tests/test_state_machine_bridge_cursor.py::test_defect_d12_sweep_stale_locks_misses_reclaim_artifacts`, `tests/test_state_machine_bridge_other_hosts.py::test_defect_d12_grok_sweep_stale_locks_misses_reclaim_artifacts` |
 | 17 | **D14** | **FIXED** | P3 (Power-Loss Durability Gap) | `settings-write`, `config-cache`, `consent-gate`, `checkpoint`, `keepwarm`, `next-actions`, `bridge-codex`, `bridge-cursor`, `bridge-other-hosts` | `_measure/lifecycle.py`, `hooks/run.py`, `codex_io.py`, `_measure/quality_archive.py`, `_measure/cache_policy.py`, `_measure/next_actions.py`, `cursor_read_cache.py` | `tests/test_state_machine_settings_write.py::test_defect_d14_settings_atomic_write_omits_fsync` |
+
+## Found while completing the maps, December 2026 (29 Defects Fixed)
+
+Each test below fails on the code before its fix.
+
+| ID | Status | Severity | What went wrong | Map | Regression test |
+|---|---|---|---|---|---|
+| **D18** | **FIXED** | P1 | A refresh forgot which automatic saves were taken, so a once-per-session save repeated (up to 266 times in one session) | [quality-cache](quality-cache.md) | `tests/test_state_machine_quality_cache.py::test_every_field_a_save_leaves_is_carried` |
+| **D19** | **FIXED** | P1 | One failing background job blocked every job behind it | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_a_job_that_raises_does_not_hold_up_the_rest` |
+| **D20** | **FIXED** | P1 | A job that could not finish was retried thousands of times a second, by one worker after another | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_a_worker_gives_up_on_a_stuck_job_without_spinning_or_respawning` |
+| **D21** | **FIXED** | P1 | A consent refresh could overwrite an opt-out made at the same moment | [consent-gate](consent-gate.md) | `tests/test_state_machine_consent_gate.py::test_legacy_backfill_preserves_concurrent_opt_out` |
+| **D22** | **FIXED** | P1 | OpenCode: a migration cut short before its write-ahead log lost the newest rows for good | [opencode](opencode.md) | `opencode/src/util/env.datadir.test.ts` |
+| **D23** | **FIXED** | P1 | A daily savings feature that lost money stayed on | [savings-levers](savings-levers.md) | `tests/test_state_machine_savings_levers.py::test_tool_loading_pauses_and_retries` |
+| **D24** | **FIXED** | P1 | One action could be credited to two nudges | [savings-ledger](savings-ledger.md) | `tests/test_state_machine_savings_ledger.py::test_late_nudge_does_not_book_an_already_credited_boundary` |
+| **D25** | **FIXED** | P2 | A savings job was dropped when its failure could not be recorded | [savings-ledger](savings-ledger.md) | `tests/test_state_machine_savings_ledger.py::test_failed_lever_job_survives_full_disk_until_quarantined` |
+| **D26** | **FIXED** | P2 | A malformed job payload, or a busy receipt database, aborted the queue | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_malformed_payload_does_not_block_following_savings_job` |
+| **D27** | **FIXED** | P2 | Two workers could both take over one stale worker lease | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_reclaiming_a_stale_lease_puts_back_one_that_replaced_it` |
+| **D28** | **FIXED** | P2 | A killed trial stayed "running", and could be neither scored nor rerun | [trials](trials.md) | `tests/test_state_machine_trials.py::test_a_killed_trial_can_be_scored_or_run_again_but_never_counts_as_clean` |
+| **D29** | **FIXED** | P2 | Promoting a cohort could overwrite a verdict being written | [trials](trials.md) | `tests/test_state_machine_trials.py::test_promotion_cannot_write_while_tripwire_lease_is_busy` |
+| **D30** | **FIXED** | P2 | A half-written install baseline stayed damaged | [baselines](baselines.md) | `tests/test_state_machine_baselines.py::test_a_damaged_baseline_is_rebuilt_from_the_first_history_row` |
+| **D31** | **FIXED** | P2 | People who had already trimmed their setup were offered the first audit again | [baselines](baselines.md) | `tests/test_state_machine_baselines.py::test_session_start_skips_audit_offer_after_recorded_trim` |
+| **D32** | **FIXED** | P2 | A permanent dashboard install failure was never shown | [dashboard-daemon](dashboard-daemon.md) | `tests/test_state_machine_dashboard_daemon.py::test_fast_health_surfaces_sticky_daemon_install_failure` |
+| **D33** | **FIXED** | P2 | Dashboard consent: overlapping writes lost one, damaged text crashed it, and a failed unset reported success | [dashboard-daemon](dashboard-daemon.md) | `tests/test_state_machine_dashboard_daemon.py::test_overlapping_daemon_consent_writes_keep_separate_staging_files` |
+| **D34** | **FIXED** | P2 | A fleet audit of one host erased the findings of the others | [fleet](fleet.md) | `tests/test_state_machine_fleet.py::test_scoped_audit_preserves_other_hosts_findings` |
+| **D35** | **FIXED** | P2 | Two fleet commands started together crashed in setup, or both counted a run as new | [fleet](fleet.md) | `tests/test_state_machine_fleet.py::test_two_fleet_commands_can_set_up_and_scan_at_once` |
+| **D36** | **FIXED** | P2 | A late check could settle the reread of the next compaction | [postcompact](postcompact.md) | `tests/test_state_machine_postcompact.py::test_old_resolver_cannot_settle_the_next_compactions_reread` |
+| **D37** | **FIXED** | P2 | A note was used up when the hook could not deliver it | [postcompact](postcompact.md) | `tests/test_state_machine_postcompact.py::test_invalid_hook_context_leaves_note_recoverable` |
+| **D38** | **FIXED** | P2 | An interrupted lock left the skill-list policy unwritable | [savings-levers](savings-levers.md) | `tests/test_state_machine_savings_levers.py::test_listing_policy_can_write_after_interrupted_lock_creation` |
+| **D39** | **FIXED** | P2 | A cut-short line in the routing history swallowed the next one | [savings-levers](savings-levers.md) | `tests/test_state_machine_savings_levers.py::test_routing_history_survives_an_interrupted_append` |
+| **D40** | **FIXED** | P2 | Two hooks could show the same audit offer, and a malformed listing cache crashed its check | [savings-levers](savings-levers.md) | `tests/test_state_machine_savings_levers.py::test_audit_offer_requires_winning_the_marker_claim` |
+| **D41** | **FIXED** | P2 | A malformed lease crashed whoever wanted it and was never swept | [lease-lock](lease-lock.md) | `tests/test_state_machine_lease_lock.py::test_non_object_owner_is_reclaimed_after_grace` |
+| **D42** | **FIXED** | P2 | Malformed cohort, launch or server records crashed, or counted as proof | [cache-cohorts](cache-cohorts.md) | `tests/test_state_machine_cache_cohorts.py::test_malformed_launch_receipt_cannot_prove_attribution` |
+| **D43** | **FIXED** | P2 | Malformed guard ledgers and failed receipt writes broke the guards, and old candidates were reused | [advice-guards](advice-guards.md) | `tests/test_state_machine_advice_guards.py::test_malformed_dedup_ledger_fails_open` |
+| **D44** | **FIXED** | P2 | OpenClaw: pruning the event log dropped an event logged meanwhile | [openclaw](openclaw.md) | `openclaw/src/telemetry-prune.test.cjs` |
+| **D45** | **FIXED** | P3 | The two hook routes waited 90 and 300 seconds between saves | [quality-cache](quality-cache.md) | `tests/test_state_machine_quality_cache.py::test_both_routes_wait_as_long_between_saves` |
+| **D46** | **FIXED** | P3 | Failed jobs, receipts and diagnostics logs grew without limit | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_month_old_failures_and_receipts_go_but_not_while_a_job_waits` |
 
 ---
 

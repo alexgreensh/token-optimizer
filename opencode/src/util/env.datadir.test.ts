@@ -9,7 +9,7 @@
 import { test, expect, afterEach } from "bun:test";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import {
   resolveDataDir,
@@ -232,6 +232,23 @@ test("REGRESSION: WAL sidecars migrate with their database", () => {
   const to = join(newBase, "token-optimizer");
   expect(readFileSync(join(to, "trends.db-wal"), "utf8")).toBe("TRENDS_WAL");
   expect(readFileSync(join(to, "sessions", SLUG, "abc.db-wal"), "utf8")).toBe("SESSION_WAL");
+});
+
+test("REGRESSION: a migration cut short before its WAL is retried, not taken as done", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-cut-"));
+  const project = seedLegacy(root);
+  writeFileSync(join(project, "token-optimizer", "trends.db-wal"), "UNCHECKPOINTED");
+  const target = join(root, "global", "token-optimizer");
+  const obstacle = join(target, "trends.db-wal"); // a folder here makes that one file fail
+  mkdirSync(obstacle, { recursive: true });
+
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
+  expect(existsSync(join(target, "trends.db"))).toBe(false);
+
+  rmdirSync(obstacle);
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
+  expect(readFileSync(obstacle, "utf8")).toBe("UNCHECKPOINTED");
 });
 
 test("migration runs at most once and never clobbers newer data", () => {

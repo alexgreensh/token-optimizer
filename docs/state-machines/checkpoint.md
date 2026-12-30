@@ -9,6 +9,9 @@
   - Telemetry ledger: `<SNAPSHOT_DIR>/checkpoint-events.jsonl` (rotated by `_rotate_checkpoint_events`).
   - Resume dedup markers: `<QUALITY_CACHE_DIR>/resume-dedup-*` (cleared on `/clear` and compaction).
   - Run-once new-session pointer marker: `<QUALITY_CACHE_DIR>/once-compact-restore-new-session-<safe_sid>.json`.
+  - Fast capture cursor `<SNAPSHOT_DIR>/session-store/<safe_sid>.cp_cursor.json` (suffix `.cp_cursor.json`) stores incremental transcript state redacted before publication by `hook_checkpoint_fast`.
+  - `quality_archive` checks the existence of `durable-memory.json` (or `TO_EXTERNAL_MEMORY_MARKER`) for external memory ownership. Its explicit `jsonl_trim --apply` path writes `.trimmed.jsonl` with original trimmed content.
+  - `credential_patterns` manages `redact-patterns.json`, `redact-patterns-status.json` and `redact-probe-cache.json`. Fast checkpoint capture reads the custom patterns before persisting transcript-derived state.
 - **Writers**: `compact_capture`, `checkpoint_trigger`, `_write_resumable_flag`, `_clear_resumable_flag`, `_clear_resume_dedup_markers`, `_cleanup_checkpoints`, `_rotate_checkpoint_events`.
 - **Readers**: `compact_restore`, `_continuity_prompt_hint`, `list_checkpoints`, `_best_checkpoint_for_session`, `cold_guard._checkpoint_saved`, dashboard band.
 - **Hooks touching it**: `PreToolUse:Agent|Task` (`pre-fanout`), `PreCompact` (`--trigger auto`), `Stop` (`--trigger stop`), `StopFailure` (`--trigger stop-failure`), `SessionStart` (`--compact`, `--new-session-only`), `UserPromptSubmit` (`prompt-continuity`, `--new-session-only`).
@@ -50,6 +53,8 @@ stateDiagram-v2
     RESTORED_INJECTED --> CAPTURED_RESTORABLE: "/clear or compact clears resume dedup"
     CAPTURED_RESTORABLE --> PRUNED: "_cleanup_checkpoints [age/count cap]"
     PLACEHOLDER --> PRUNED: "_cleanup_checkpoints"
+    PRUNED --> [*]: "checkpoint removed"
+    SKIPPED_UNSAFE --> [*]: "capture returns without publication"
 ```
 
 ## Invariants

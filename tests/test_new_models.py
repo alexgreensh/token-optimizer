@@ -31,7 +31,7 @@ GROUPS = {
 def copy_repo(target):
     """Every file of this checkout except the website, as a repo of its own that cannot reach the real one."""
     shutil.copytree(REPO, target, ignore=shutil.ignore_patterns(
-        ".git", "node_modules", "docs-site", ".venv", ".pytest_cache", "__pycache__", "*.pyc"))
+        ".git", ".outsourcerer", "node_modules", "docs-site", ".venv", ".pytest_cache", "__pycache__", "*.pyc"))
     for step in (["init", "-q"], ["add", "-A"]):  # some tests ask git which files are tracked
         subprocess.run(["git", *step], cwd=target, check=True, capture_output=True)
     return target

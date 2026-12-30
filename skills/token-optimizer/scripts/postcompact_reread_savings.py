@@ -338,15 +338,15 @@ def resolve(
                 with _prr._session_lock(snapshot_dir, sid):
                     cur = _prr.read_ledger(snapshot_dir, sid)
                     ce = (cur.get("files") or {}).get(pk)
-                    if cur.get("state") != _prr.SESSION_ACTIVE or not isinstance(ce, dict) or ce.get("file_state") != fstate:
+                    if (cur.get("state") != _prr.SESSION_ACTIVE
+                            or cur.get("boundary_key") != bkey or ce != files.get(pk)):
                         return False
                     _prr.validate_file_transition(fstate, new_state)
                     pgen = int(cur.get("generation") or 0)
                     _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
                     nf = dict(cur["files"])
                     nf[pk] = dict(ce, file_state=new_state, **extra)
-                    _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
-                    return True
+                    return _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
 
             def _book(entry, pk, priced) -> int:
                 n_ins = record_event_idempotent(
@@ -438,10 +438,10 @@ def resolve(
                     continue
 
                 n_ins = _book(entry, pk, priced)
-                _set_state(pk, fstate, _prr.FILE_RESOLVED_ESTIMATED,
-                           resolved_tier="estimated", resolved_usd=priced["cost_saved_usd"])
+                if _set_state(pk, fstate, _prr.FILE_RESOLVED_ESTIMATED,
+                              resolved_tier="estimated", resolved_usd=priced["cost_saved_usd"]):
+                    out["resolved_estimated"] += 1
                 out["inserted"] += n_ins
-                out["resolved_estimated"] += 1
     finally:
         if own_conn and db_conn is not None:
             db_conn.close()

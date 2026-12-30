@@ -127,7 +127,11 @@ def test_a_week_of_activity_is_parsed_once_per_window(measure, tmp_path, monkeyp
                  (str(path), "2026-09-04", 1, 0, 1))
     conn.commit()
     monkeypatch.setattr(measure, "_find_subagent_jsonl_files", lambda p: [])
-    parsed = _counted(monkeypatch, measure, "_parse_session_jsonl")
+    calls = _counted(monkeypatch, measure, "_parse_session_jsonl")
+
+    def parsed():  # this file only: a worker left by an earlier test may parse its own
+        return sum(1 for args in calls if str(args[0]) == str(path))
+
     start, now = datetime(2026, 9, 3, tzinfo=timezone.utc), datetime.now(timezone.utc) + timedelta(minutes=1)
 
     def price(since, until):
@@ -135,12 +139,12 @@ def test_a_week_of_activity_is_parsed_once_per_window(measure, tmp_path, monkeyp
             return measure._price_parent_activity_window(conn, since, until, "anthropic")
 
     first = price(start, now)
-    assert first["api_calls"] == 2 and len(parsed) == 1
-    assert price(start, now + timedelta(minutes=5)) == first and len(parsed) == 1
+    assert first["api_calls"] == 2 and parsed() == 1
+    assert price(start, now + timedelta(minutes=5)) == first and parsed() == 1
     # Another start is another slice, and an end before the last write is never kept.
-    assert price(start + timedelta(days=2), now)["api_calls"] == 1 and len(parsed) == 2
-    assert price(start, datetime(2026, 9, 5, tzinfo=timezone.utc))["api_calls"] == 1 and len(parsed) == 3
-    assert price(start, now) == first and len(parsed) == 4, "the cut week was not kept as the whole one"
+    assert price(start + timedelta(days=2), now)["api_calls"] == 1 and parsed() == 2
+    assert price(start, datetime(2026, 9, 5, tzinfo=timezone.utc))["api_calls"] == 1 and parsed() == 3
+    assert price(start, now) == first and parsed() == 4, "the cut week was not kept as the whole one"
     conn.close()
 
 

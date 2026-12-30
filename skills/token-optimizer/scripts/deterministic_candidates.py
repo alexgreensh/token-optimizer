@@ -1343,10 +1343,8 @@ _CACHE_MAX_ENTRIES = 6
 
 
 def cache_key(runtime: str, days: int, cap: int, tier: str, files: list[tuple[Path, float]]) -> str:
-    newest = 0
-    for _, mt in files:
-        newest = max(newest, int(mt * 1e9))
-    raw = f"{ALGO_VERSION}|{runtime}|{days}|{cap}|{tier}|{newest}|{len(files)}"
+    selection = [(str(path), mt) for path, mt in files]
+    raw = json.dumps([ALGO_VERSION, runtime, days, cap, tier, selection])
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 

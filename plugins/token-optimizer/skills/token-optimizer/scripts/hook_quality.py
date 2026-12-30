@@ -21,6 +21,7 @@ from pathlib import Path
 
 import hook_context
 import hook_quality_score
+import hook_state_markers
 
 _COMPACT_BUMP_WINDOW_S = 60
 _COMPACT_BOUNDARY_FRESH_S = 120
@@ -47,14 +48,7 @@ def _has_decision_phrase(txt: str) -> bool:
     return bool(_DECISION_RE.search(txt))
 
 
-_CARRY_KEYS = (
-    "_nudge_fill_pct_at_fire", "_nudge_fire_epoch", "_nudge_count",
-    "_nudge_last_epoch", "_nudge_previous_score", "nudge_count",
-    "last_nudge_time", "_fresh_nudge_fired", "_loop_warning_count",
-    "progressive_bands_captured", "_last_fill_warn_level",
-    "_last_tool_call_warn_level", "_warn_count", "_warn_last_epoch",
-    "_warn_last_band", "_context_advisory_fired",
-)
+_CARRY_KEYS = hook_state_markers.QUALITY_CARRY_KEYS
 
 compute_quality_score = hook_quality_score.compute_quality_score
 detect_context_window = hook_quality_score.detect_context_window

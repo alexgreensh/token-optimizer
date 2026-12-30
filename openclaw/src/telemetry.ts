@@ -218,11 +218,9 @@ export function getCompressionSummary(days = 30): CompressionSummary {
 
 /** Prune events older than `days`. Used by a background maintenance task.
  *
- * Atomic replace via tmp-file + rename so a concurrent `logCompressionEvent`
- * append during the prune window lands either in the pre-prune file (and
- * gets replaced) or against the post-prune file (and survives). Without
- * the atomic swap, an append that races with the read-filter-writeFileSync
- * sequence would be silently dropped.
+ * Another OpenClaw process may append while this one filters, and the rename
+ * would drop its line. So whatever arrived since the read is copied across
+ * right before the swap.
  */
 export function pruneOldEvents(days = 90): number {
   if (!fs.existsSync(TELEMETRY_PATH)) return 0;
@@ -230,8 +228,8 @@ export function pruneOldEvents(days = 90): number {
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
     const kept: string[] = [];
     let dropped = 0;
-    const content = fs.readFileSync(TELEMETRY_PATH, "utf8");
-    for (const line of content.split("\n")) {
+    const content = fs.readFileSync(TELEMETRY_PATH);
+    for (const line of content.toString("utf8").split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const event = parseLine(trimmed);
@@ -246,11 +244,13 @@ export function pruneOldEvents(days = 90): number {
       }
       kept.push(trimmed);
     }
-    const tmp = TELEMETRY_PATH + ".tmp";
+    if (!dropped) return 0;
+    const tmp = `${TELEMETRY_PATH}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, kept.join("\n") + (kept.length ? "\n" : ""), {
       encoding: "utf8",
       mode: 0o600,
     });
+    fs.appendFileSync(tmp, fs.readFileSync(TELEMETRY_PATH).subarray(content.length));
     fs.renameSync(tmp, TELEMETRY_PATH);
     return dropped;
   } catch {

@@ -380,8 +380,11 @@ def _merged(printed: str, event: str, text: str) -> str:
         return ""
     specific = answer.get("hookSpecificOutput")
     specific = dict(specific) if isinstance(specific, dict) else {}
+    context = specific.get("additionalContext")
+    if context is not None and not isinstance(context, str):
+        return ""
     specific.setdefault("hookEventName", event)
-    specific["additionalContext"] = "\n\n".join(filter(None, [specific.get("additionalContext"), text]))
+    specific["additionalContext"] = "\n\n".join(filter(None, [context, text]))
     return json.dumps(dict(answer, hookSpecificOutput=specific))
 
 

@@ -35,7 +35,6 @@ import os
 import re
 import sqlite3
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Optional
 
@@ -46,7 +45,6 @@ SWITCH = "TOKEN_OPTIMIZER_SKILL_BODIES"
 POLICY_FILE = "skill-bodies.json"
 RECEIPT_DIR = "skill-bodies-receipts"
 WHOLE_S = 30 * 86400
-TRIAL_SESSIONS = 5
 MAX_WHOLE = 500  # as MAX_KEPT in skill-bodies.ts; a test holds them equal
 # Measured on the growth of real prompts: 2.6 on Opus, 2.75 on Fable. A little more understates the saving.
 CUT_CHARS_PER_TOKEN = 2.8
@@ -274,15 +272,6 @@ def _read_policy(path: Path) -> dict[str, Any]:
     return {}
 
 
-def losing(conn: sqlite3.Connection, now: float) -> bool:
-    """Whether shortening cost this person money lately. Claude opens a needed skill again, so for
-    somebody who keeps needing theirs the extra requests can outweigh the shorter text."""
-    since = datetime.fromtimestamp(now - WHOLE_S).isoformat()
-    count, net = conn.execute("SELECT COUNT(*), COALESCE(SUM(cost_saved_usd), 0) FROM savings_events WHERE event_type = ? AND timestamp >= ?",
-                              (EVENT, since)).fetchone()
-    return count >= TRIAL_SESSIONS and net < 0
-
-
 def refresh_policy(facade, conn: sqlite3.Connection, *, now: Optional[float] = None) -> dict[str, Any]:
     """Bring the file the hooks module reads in line with the last 30 days. Returns {"state", "whole"}."""
     if facade.detect_runtime() != "claude":
@@ -298,7 +287,7 @@ def refresh_policy(facade, conn: sqlite3.Connection, *, now: Optional[float] = N
     with conn:
         conn.execute("DELETE FROM skill_bodies_opened WHERE opened_at < ?", (now - WHOLE_S,))
     whole = sorted(row[0] for row in conn.execute("SELECT skill FROM skill_bodies_opened ORDER BY opened_at DESC LIMIT ?", (MAX_WHOLE,)))
-    off = losing(conn, now)
+    off = tool_loading.losing(conn, EVENT, now)
     if not current or current["whole"] != whole or bool(current.get("off")) != off or not 0 <= now - current["built_at"] < tool_loading.REFRESH_S:
         from .lever_materialize import _atomic_write_json  # noqa: PLC0415
         _atomic_write_json(path, {"v": 1, "built_at": int(now), "whole": whole, "off": off})

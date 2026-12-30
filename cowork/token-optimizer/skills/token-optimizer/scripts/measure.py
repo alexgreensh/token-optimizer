@@ -6337,24 +6337,7 @@ _recent_compact_boundary = _measure_compat.bind(_measure_providers['quality_arch
 _settled_compactions = _measure_compat.bind(_measure_providers['quality_archive']._settled_compactions, __name__, defaults=(None,))
 
 
-_CARRY_KEYS = (
-    "_nudge_fill_pct_at_fire",
-    "_nudge_fire_epoch",
-    "_nudge_count",
-    "_nudge_last_epoch",
-    "_nudge_previous_score",
-    "nudge_count",
-    "last_nudge_time",
-    "_fresh_nudge_fired",
-    "_loop_warning_count",
-    "progressive_bands_captured",
-    "_last_fill_warn_level",
-    "_last_tool_call_warn_level",
-    "_warn_count",
-    "_warn_last_epoch",
-    "_warn_last_band",
-    "_context_advisory_fired",
-)
+from hook_state_markers import QUALITY_CARRY_KEYS as _CARRY_KEYS
 
 
 _quality_scores_comparable = _measure_compat.bind(_measure_providers['quality_archive']._quality_scores_comparable, __name__)

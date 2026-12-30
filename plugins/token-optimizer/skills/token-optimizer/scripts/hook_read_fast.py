@@ -245,6 +245,10 @@ def handle_pretool_read(script_args: list[str]) -> int:
     if ext.lower() in _BINARY_EXTS:
         return _delegate_to_read_cache(payload, script_args)
 
+    # Its ticket would replace the one of a Read the model itself still has running.
+    if hook_state_markers.is_script_call(payload):
+        return 0
+
     if os.environ.get("TOKEN_OPTIMIZER_COVERAGE_FUNNEL", "").strip() == "1":
         return _delegate_to_read_cache(payload, script_args)
 

@@ -5558,7 +5558,7 @@ _render_checkpoint_sections = _measure_compat.bind(_measure_providers['continuit
 _checkpoint_sections = _measure_compat.bind(_measure_providers['continuity']._checkpoint_sections, __name__, defaults=(None, None,))
 
 
-compact_capture = _measure_compat.bind(_measure_providers['continuity'].compact_capture, __name__, defaults=(None, None, "auto", None, None, None, False, None,))
+compact_capture = _measure_compat.bind(_measure_providers['continuity'].compact_capture, __name__, defaults=(None, None, "auto", None, None, None, False, None, None,))
 
 
 # U-B: cap on credited checkpoint-restore recovery, so a pathological working

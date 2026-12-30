@@ -849,7 +849,7 @@ def _handle_bash_posttool(snap: str, sid: str, payload: dict[str, Any], has_err:
 
 
 def main(hooks_dir: str) -> int:
-    payload = hook_state_markers.read_stdin_json(_STDIN_MAX_BYTES)
+    payload = hook_state_markers.without_script_result(hook_state_markers.read_stdin_json(_STDIN_MAX_BYTES))
     if not payload:
         return 0
     mark = hook_state_markers._safe_sid(str(payload.get("session_id") or "")) + ".pending"

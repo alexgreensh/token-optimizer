@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- **Code Mode scripts get their files and results whole (#401).** When Claude Code runs a script that calls tools, we no longer refuse a file the script reads, shorten a result the script works with, or tell the model it already has a file that only the script saw.
+- **OpenCode 2 sessions show up with the right day and model (#405, #406).** Usage was stored without a date and under "unknown". A model switched mid-session, and a plugin that starts mid-session, are counted under the model that really ran.
+- **Hermes no longer takes a subagent's instructions for yours (#403).** A finished background task could turn its own orders into rules for your session. New ones are ignored, and ones saved earlier are dropped at the session's next save.
+- **GPT-6 models are scored as OpenAI models (#408).** GPT-6.3 Astra, and every other GPT-6 model such as Sol, Terra and Luna, was scored on the Claude curve in one place or another. They now use the closest OpenAI curve, marked as uncalibrated.
+
 ## [5.13.90] - 2026-12-24
 
 - **The Savings page stays whole.** In 5.13.89, a page renewed by itself after a session lost its savings story: no heading, no tokens for the last 30 days, and dollars before our own costs were taken off. It now shows the same page and the same numbers as one you build yourself.

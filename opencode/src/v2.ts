@@ -62,6 +62,23 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
     registrations.length = 0;
   };
 
+  // Step events carry no model, so a bucket keyed from them alone lands under "unknown"
+  // and never prices. `used` is what the last request really ran on; `selected` only
+  // says what the next one will use, and covers a step seen before any request.
+  const used = new Map<string, string>();
+  const selected = new Map<string, string>();
+  const modelOf = (sessionID: unknown): string | undefined => {
+    const id = String(sessionID ?? "");
+    return used.get(id) ?? selected.get(id);
+  };
+  const rememberModel = (into: Map<string, string>, sessionID: unknown, model: unknown): void => {
+    const id = String(sessionID ?? "");
+    // OpenCode's ModelRef names it `id` (client 2.6.7); #406 reports `modelID` on 2.7.0.
+    const ref = model as { id?: unknown; modelID?: unknown } | null | undefined;
+    const name = ref?.id ?? ref?.modelID;
+    if (id && typeof name === "string" && name) into.set(id, name);
+  };
+
   let loop: Promise<void> = Promise.resolve();
   try {
     await register(ctx.tool.transform((editor) => {
@@ -107,6 +124,7 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
       await legacy["tool.execute.after"]?.({ tool: event.tool, sessionID: event.sessionID, args: event.input } as never, { output } as never);
     }));
     await register(ctx.session.hook("context", async (event) => {
+      rememberModel(used, event.sessionID, event.model);
       // This is model-visible only; never mutate the durable conversation.
       const system: string[] = [];
       await legacy["experimental.chat.system.transform"]?.({
@@ -126,19 +144,6 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
     await (legacy as typeof legacy & { dispose?: () => Promise<void> }).dispose?.();
     throw error;
   }
-
-  // The session's selected model. Step events carry no model of their own, so a
-  // bucket keyed from them alone lands under "unknown" and never prices.
-  const models = new Map<string, string>();
-  const modelOf = (sessionID: unknown): string | undefined => {
-    const id = String(sessionID ?? "");
-    return id ? models.get(id) : undefined;
-  };
-  const rememberModel = (sessionID: unknown, model: unknown): void => {
-    const id = String(sessionID ?? "");
-    const modelID = (model as { modelID?: unknown } | undefined)?.modelID;
-    if (id && typeof modelID === "string" && modelID) models.set(id, modelID);
-  };
 
   const usage = async (id: string, sessionID: unknown, tokens: Usage, cost: unknown, modelID?: string, activityAt?: number) => {
     await legacy.event?.({ event: {
@@ -165,10 +170,10 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
           const eventTime = typeof rawTime === "string" ? Date.parse(rawTime) : typeof rawTime === "number" ? rawTime : NaN;
           const activityAt = Number.isFinite(eventTime) ? eventTime : undefined;
           if (event.type === "session.created") {
-            rememberModel(data.sessionID, data.model);
+            rememberModel(selected, data.sessionID, data.model);
             await legacy.event?.({ event: { type: "session.created", properties: { info: { id: data.sessionID } } } } as never);
           } else if ((event.type as string) === "session.model.selected") {
-            rememberModel(data.sessionID, data.model);
+            rememberModel(selected, data.sessionID, data.model);
           } else if (event.type === "session.step.ended" || event.type === "session.step.failed") {
             // One final usage per assistant step; a failed step can still have been billed.
             if (data.tokens || data.cost) await usage(event.id, data.sessionID, data.tokens as Usage, data.cost, modelOf(data.sessionID), activityAt);
@@ -188,6 +193,7 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
           } else if (event.type === "session.idle") {
             await legacy.event?.({ event: { type: "session.idle", properties: { sessionID: data.sessionID } } } as never);
           } else if (event.type === "session.deleted") {
+            for (const models of [used, selected]) models.delete(String(data.sessionID ?? ""));
             await legacy.event?.({ event: { type: "session.deleted", properties: { info: { id: data.sessionID } } } } as never);
           }
         } catch (error) { console.warn("[Token Optimizer] V2 event error:", error); }

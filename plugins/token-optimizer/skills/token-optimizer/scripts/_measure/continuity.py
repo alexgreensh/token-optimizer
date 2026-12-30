@@ -724,7 +724,7 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
     return sections
 
 
-def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=None, fill_pct=None, quality_score=None, backfill_tools=None, _trusted_transcript=None):
+def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=None, fill_pct=None, quality_score=None, backfill_tools=None, _trusted_transcript=None, _recheck=None):
     """Capture structured session state before compaction or session end.
 
     Writes a markdown checkpoint to CHECKPOINT_DIR.
@@ -735,6 +735,9 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
     Optimizer built itself in its own private directory (the Hermes adapter
     translates Hermes's state.db messages into one). It skips the confinement
     meant for hook-supplied paths. Never pass hook input through it.
+
+    ``_recheck`` (same callers) gets the last save's task state and returns it
+    without what the host now knows was not said by the person.
 
     Returns the checkpoint file path, or None on failure.
     """
@@ -833,6 +836,8 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
         return None
     _sid = _measure_facade.sanitize_session_id(session_id or filepath.stem)
     _cached = checkpoint_direction.previous_state(_measure_facade.CHECKPOINT_DIR, _sid, cwd)
+    if _recheck is not None and _cached:
+        _cached = _recheck(_cached)
     _task = state.get("task_state") or {}
     checkpoint_direction.merge_rules(_task, _cached)
     if not _task.get("current_direction"):

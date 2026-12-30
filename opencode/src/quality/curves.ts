@@ -88,6 +88,10 @@ function selectCurve(model: string | undefined): CurveInfo {
   if (m.includes("gemini")) {
     return { family: "google-gemini", curve: GEMINI_MRCR, mode: "absolute_tokens" };
   }
+  if (m.includes("gpt-6")) {
+    // No published curve for GPT-6 yet: the closest OpenAI one, never the Claude default.
+    return { family: "openai-gpt-5.5-proxy (uncalibrated)", curve: OPENAI_GPT55_MRCR, mode: "absolute_tokens" };
+  }
   if (m.includes("gpt-5.5") || m.includes("gpt-5.4")) {
     return { family: "openai-gpt-5.5", curve: OPENAI_GPT55_MRCR, mode: "absolute_tokens" };
   }

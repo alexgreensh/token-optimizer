@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 import delta_serve; from path_privacy import redacted, safe_path
 from hook_io import read_stdin_hook_input
+from hook_state_markers import is_script_call
 from plugin_env import is_v5_flag_enabled, resolve_snapshot_dir
 from runtime_env import project_config_value, run_origin, runtime_home
 from reset_epoch import _reset_replacement_state, refresh_message, snapshot_reset_epoch
@@ -373,24 +374,6 @@ BINARY_EXTENSIONS = frozenset({
     ".pyc", ".pyo", ".class", ".jar",
     ".sqlite", ".db", ".sqlite3",
 })
-
-
-# Code Mode runs tool calls from a script the model wrote. Claude Code documents that a call made
-# from code carries a tool_use_id starting with `repl_` or `toolu_cc_`; the REPL call that runs the
-# code itself has neither prefix.
-SCRIPT_READ_PREFIXES = ("repl_", "toolu_cc_")
-
-
-def _is_script_read(tool_use_id: Any) -> bool:
-    """True when this Read was made by a Code Mode script, not by the model.
-
-    What a script reads lands in a script variable, and Code Mode writes a script's inner calls to
-    the transcript only when the script ends, so the model holds those bytes only if the script
-    returned them. The cache cannot know that, so it must not answer such a Read with the
-    "already in context" deny: the deny throws inside the script, which stops the statements after
-    it, and Code Mode's own edit() reads a file before it changes it.
-    """
-    return str(tool_use_id or "").startswith(SCRIPT_READ_PREFIXES)
 
 
 # ---------------------------------------------------------------------------
@@ -1425,7 +1408,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
     # coverage is recorded for bytes the model never saw and a later direct Read of the same file is
     # still answered from scratch. Access policy above still applies, and the deny paths below never
     # see it.
-    if _is_script_read(hook_input.get("tool_use_id")):
+    if is_script_call(hook_input):
         funnel.row["exit_reason"] = "script_read"
         _log_decision(
             "allow", file_path, "script_read", session_id, mode=mode, actual_substitution=False,

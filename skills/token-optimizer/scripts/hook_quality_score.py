@@ -128,6 +128,8 @@ def _estimate_quality_with_curve(fill_pct: float, model: Optional[str], context_
         return _interpolate_curve(fill * max(context_window, 1), _OPENAI_GPT55_MRCR_TOKENS), "openai-gpt-5.5-proxy (uncalibrated)"
     if _ASTRA_MODEL_RE.search(m):
         return _interpolate_curve(fill * max(context_window, 1), _OPENAI_GPT55_MRCR_TOKENS), "openai-gpt-5.5-proxy-for-astra (uncalibrated)"
+    if "gpt-6" in m:  # Sol, Terra, Luna and later ones: never the Claude curve
+        return _interpolate_curve(fill * max(context_window, 1), _OPENAI_GPT55_MRCR_TOKENS), "openai-gpt-5.5-proxy (uncalibrated)"
     if "gemini" in m:
         return _interpolate_curve(fill * max(context_window, 1), _GEMINI_MRCR_TOKENS), "google-gemini"
     if "gpt-5.5" in m:

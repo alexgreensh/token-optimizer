@@ -2103,6 +2103,8 @@ def hermes_checkpoint(session_id, trigger=None, fill_pct=None, cwd=None):
             cwd=cwd,
             fill_pct=fill_pct,
             _trusted_transcript=tmp_path,
+            # Saves from before #403 still hold a subagent's orders as the person's rules.
+            _recheck=lambda state: _hsess.without_harness_rules(state, _hs.session_messages(sid, limit=2000)),
         )
     finally:
         try:

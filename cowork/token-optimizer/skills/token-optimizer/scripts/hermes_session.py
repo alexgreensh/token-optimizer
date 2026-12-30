@@ -700,6 +700,37 @@ def _internal_user_row(msg: dict[str, Any]) -> bool:
     return _text_of(msg.get("content")).lstrip().startswith("[ASYNC DELEGATION")
 
 
+def without_harness_rules(state: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """An earlier save's task state without the rules a harness row put there (#403).
+
+    Saves made before the provenance fix stored a subagent's instructions as the
+    person's, with no source id, and each save copies the last one's rules. An entry
+    goes only when a harness row holds it and no message of the person does. One
+    found in neither stays: losing a real rule is worse than rechecking it next time.
+    """
+    def plain(text: Any) -> str:
+        return " ".join(str(text or "").lower().split())
+
+    rows: dict[bool, list[str]] = {True: [], False: []}
+    for msg in messages or []:
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            rows[_internal_user_row(msg)].append(plain(_text_of(msg.get("content"))))
+
+    def from_harness(item: Any) -> bool:
+        if not isinstance(item, dict) or (item.get("source") or {}).get("id") is not None:
+            return False
+        # A long entry was saved as "start … [cut] … end".
+        parts = [part.strip() for part in plain(item.get("text")).replace("[cut]", "").split("…") if part.strip()]
+        held = [any(all(part in row for part in parts) for row in rows[kind]) for kind in (True, False)]
+        return bool(parts) and held == [True, False]
+
+    cleaned = dict(state)
+    for key in ("user_constraints", "current_direction"):
+        if isinstance(state.get(key), list):
+            cleaned[key] = [item for item in state[key] if not from_harness(item)]
+    return cleaned
+
+
 def _row_id(msg: dict[str, Any]) -> str | None:
     """A stable id for the record, so a constraint can name the message it came from."""
     for key in ("id", "platform_message_id"):

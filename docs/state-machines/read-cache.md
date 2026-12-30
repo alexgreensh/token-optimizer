@@ -33,6 +33,7 @@
 | From | Event / Trigger | Guard | Action | To |
 |---|---|---|---|---|
 | `UNREAD` | `PreToolUse:Read` | File readable, not contextignored | Allow read, stage `pending_read` via guarded `upsert_file_entry(..., expected_reset_epoch)` | `PENDING_READ` |
+| Any | `PreToolUse:Read` / `PostToolUse:Read` from a Code Mode script | `hook_state_markers.is_script_call` (`tool_use_id` starts `repl_` or `toolu_cc_`), after `.contextignore` | Allow, write no row, stage no ticket; the result is dropped before any handler | Unchanged |
 | `PENDING_READ` | `PostToolUse:Read` | `read_delivery.confirm_read`, matching `tool_use_id` & delivered bytes | Commit `ranges_seen`/`content_hash`, clear `pending_read`, reconcile any `recovery` debit, cache redacted content | `READ_IN_CONTEXT` |
 | `READ_IN_CONTEXT` | Double-fired `PreToolUse:Read` | Same `tool_use_id == last_tool_use_id` | Allow idempotently (never deny the user's own read) | `READ_IN_CONTEXT` |
 | `READ_IN_CONTEXT` | `PreToolUse:Read` unchanged | `mode in {soft_block, block}`, `recovery == ""`, `consecutive_denials < 2` | Increment `consecutive_denials`, set `recovery=[feature, net, cost]`, guarded upsert, deny (+ optional structure/codemap) | `RECOVERY_PENDING` |
@@ -74,6 +75,8 @@ stateDiagram-v2
 - **I-RC9 (Outlines never mislead)**: An outline whose braces do not balance is not served, and one that was cut says how many entries are missing.
 - **I-RC7 (Subagent isolation)**: Subagents (`agent_id` present) read/write an agent-scoped store so clearing a subagent never wipes the main agent's ledger.
 - **I-RC10 (Hosts pass the edit text)**: A host adapter must hand over the edit's own text (`old_string`/`new_string` or `content`). Without it no edit can be explained and every read after an edit is a whole file: safe, but the saving is gone.
+
+- **I-RC11 (Scripts are not the model)**: A Read made by a Code Mode script never counts as "in context" and is never refused as a repeat, on the short and the long hook route. An Edit made by a script still invalidates the row.
 
 ## Crash Behavior at Each Write Step
 1. **Crash during `upsert_file_entry`**: Single `BEGIN IMMEDIATE` transaction rolls back; prior row (or absence) stays intact.

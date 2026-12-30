@@ -1007,7 +1007,7 @@ def main() -> int:
     hook_input = _read_hook_input()
     try:
         import hook_state_markers as marks
-        folder = str(marks.fast_snapshot_dir())
+        hook_input, folder = marks.without_script_result(hook_input), str(marks.fast_snapshot_dir())
         sid = marks._safe_sid(str(hook_input.get("session_id") or ""))
         waiting = os.path.exists(os.path.join(folder, "postcompact-note", sid + ".pending"))
     except Exception:

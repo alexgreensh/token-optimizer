@@ -2410,6 +2410,8 @@ def _quality_curve_for_model(model):
         # No calibrated Astra retrieval curve is bundled. Label the proxy
         # explicitly instead of silently treating Astra as an Anthropic model.
         return 'openai-gpt-5.5-proxy-for-astra (uncalibrated)', _measure_facade._OPENAI_GPT55_MRCR_TOKENS, 'absolute_tokens'
+    if 'gpt-6' in m:  # Sol, Terra, Luna and later ones: never the Claude curve
+        return 'openai-gpt-5.5-proxy (uncalibrated)', _measure_facade._OPENAI_GPT55_MRCR_TOKENS, 'absolute_tokens'
     if "gemini" in m:
         return "google-gemini", _measure_facade._GEMINI_MRCR_TOKENS, "absolute_tokens"
     if "gpt-5.5" in m:

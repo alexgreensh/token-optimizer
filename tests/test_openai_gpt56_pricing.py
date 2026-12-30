@@ -50,6 +50,16 @@ def test_gpt56_keeps_the_existing_generic_gpt5_quality_curve():
     assert measure._quality_curve_for_model("gpt-5.5")[0] == "openai-gpt-5.5"
 
 
+@pytest.mark.parametrize("model", ["gpt-6-sol", "gpt-6.2-sol", "openai/gpt-6.1-terra", "gpt-6-luna", "gpt-6.9-unreleased"])
+def test_no_gpt6_model_is_scored_on_the_claude_curve(model):
+    """#408 was one name of a class: any GPT-6 id missed the Astra check and fell to Claude."""
+    import hook_quality_score
+
+    label = measure._quality_curve_for_model(model)[0]
+    assert label == hook_quality_score._estimate_quality_with_curve(0.5, model, 400_000)[1]
+    assert label.startswith("openai-") and "uncalibrated" in label
+
+
 def test_gpt6_astra_quality_curve_is_uncalibrated():
     assert 'uncalibrated' in measure._quality_curve_for_model("gpt-6-astra")[0]
 

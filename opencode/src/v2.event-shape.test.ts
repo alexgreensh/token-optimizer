@@ -35,7 +35,7 @@ describe("V2 events as OpenCode 2.x sends them", () => {
     const cleanup = await setupV2(ctx);
     const sid = "ses_repro";
     const created = Date.UTC(2026, 11, 29, 12, 51, 47);
-    controller.emit({ id: "c1", created, type: "session.created", data: { sessionID: sid, projectID: "p", slug: "s", version: "2.7.0", model: { providerID: "prov", modelID: "hy4-fable" } } });
+    controller.emit({ id: "c1", created, type: "session.created", data: { sessionID: sid, projectID: "p", slug: "s", version: "2.7.0", model: { id: "hy4-fable", providerID: "prov" } } });
     controller.emit({ id: "s1", created: created + 1000, type: "session.step.ended", data: { sessionID: sid, assistantMessageID: "m1", finish: "stop", cost: 0.5, tokens: { input: 100, output: 20, cache: { read: 5, write: 0 } } } });
     controller.emit({ id: "i1", created: created + 2000, type: "session.idle", data: { sessionID: sid } });
     await new Promise((r) => setTimeout(r, 60));
@@ -70,7 +70,7 @@ describe("V2 events as OpenCode 2.x sends them", () => {
     const sid = "ses_model_switch";
     const created = Date.UTC(2026, 11, 29, 7, 0, 0);
     controller.emit({ id: "c1", created, type: "session.created", data: { sessionID: sid, projectID: "p", slug: "s", version: "2.7.0" } });
-    controller.emit({ id: "m1", created: created + 1000, type: "session.model.selected", data: { sessionID: sid, model: { providerID: "prov", modelID: "second-model" } } });
+    controller.emit({ id: "m1", created: created + 1000, type: "session.model.selected", data: { sessionID: sid, model: { id: "second-model", providerID: "prov" } } });
     controller.emit({ id: "s1", created: created + 2000, type: "session.step.ended", data: { sessionID: sid, assistantMessageID: "m1", cost: 0.2, tokens: { input: 5, output: 2 } } });
     controller.emit({ id: "i1", created: created + 3000, type: "session.idle", data: { sessionID: sid } });
     await new Promise((r) => setTimeout(r, 60));
@@ -80,4 +80,40 @@ describe("V2 events as OpenCode 2.x sends them", () => {
     db.close();
     expect(Object.keys(JSON.parse(row.daily_usage_json)["2026-12-29"] ?? {})).toEqual(["second-model"]);
   });
+
+  // OpenCode's published ModelRef is `{ id, providerID }`. #406 reports `modelID`, so both must work.
+  test("the model named as modelID is read too", async () => {
+    expect(await modelsBilled({ created: { providerID: "prov", modelID: "reported-shape" } })).toEqual(["reported-shape"]);
+  });
+
+  test("a plugin that starts mid-session takes the model from the request", async () => {
+    expect(await modelsBilled({ request: { id: "ran-on-this", providerID: "prov" } })).toEqual(["ran-on-this"]);
+  });
+
+  test("a model picked for the next request does not re-key the step that already ran", async () => {
+    expect(await modelsBilled({
+      created: { id: "first", providerID: "prov" }, request: { id: "ran-on-this", providerID: "prov" },
+      selected: { id: "next", providerID: "prov" },
+    })).toEqual(["ran-on-this"]);
+  });
 });
+
+/** Run one session with these model sources and return the models its usage was stored under. */
+async function modelsBilled(from: { created?: object; request?: object; selected?: object }): Promise<string[]> {
+  const dir = `${process.env.TMPDIR || "/tmp"}/to-event-shape-${crypto.randomUUID()}`;
+  const { ctx, hooks, controller } = ctxFor(dir);
+  const cleanup = await setupV2(ctx);
+  const sid = "ses_sources";
+  const created = Date.UTC(2026, 11, 29, 7, 0, 0);
+  if (from.request) await hooks.get("session.context")!({ sessionID: sid, model: from.request, system: [], messages: [] });
+  if (from.created) controller.emit({ id: "c1", created, type: "session.created", data: { sessionID: sid, model: from.created } });
+  if (from.selected) controller.emit({ id: "m1", created, type: "session.model.selected", data: { sessionID: sid, model: from.selected } });
+  controller.emit({ id: "s1", created, type: "session.step.ended", data: { sessionID: sid, assistantMessageID: "m1", cost: 0.2, tokens: { input: 5, output: 2 } } });
+  controller.emit({ id: "i1", created, type: "session.idle", data: { sessionID: sid } });
+  await new Promise((r) => setTimeout(r, 60));
+  await cleanup?.();
+  const db = new Database(`${dir}/trends.db`, { readonly: true });
+  const row = db.query("SELECT daily_usage_json FROM session_log WHERE session_id = ?").get(sid) as any;
+  db.close();
+  return Object.keys(JSON.parse(row.daily_usage_json)["2026-12-29"] ?? {});
+}

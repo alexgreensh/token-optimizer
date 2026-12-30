@@ -31,6 +31,30 @@ class _SafeMarketRe:
 _SAFE_MARKETPLACE_NAME = _SafeMarketRe()
 
 
+# Claude Code documents these as the tool_use_id prefixes of a call made by Code Mode
+# code. The REPL call that runs the code has neither.
+SCRIPT_CALL_PREFIXES = ("repl_", "toolu_cc_")
+
+
+def is_script_call(payload: dict) -> bool:
+    """True when a Code Mode script made this tool call, not the model."""
+    return str(payload.get("tool_use_id") or "").startswith(SCRIPT_CALL_PREFIXES)
+
+
+def without_script_result(payload: dict) -> dict:
+    """The payload with no result in it when a script made the call (#401).
+
+    The result goes to a variable in the script. Shortening it hands the script wrong
+    data, and the model never holds it, so it is neither "already in context" nor a
+    saving. Removed here, before any handler, so none can rewrite, save or count it.
+    Removed, not emptied: an empty result reads as "this tool's answer changed".
+    The call itself still counts: an edit made by a script must drop the cached read.
+    """
+    if not is_script_call(payload):
+        return payload
+    return {key: value for key, value in payload.items() if key not in ("tool_response", "error")}
+
+
 def read_stdin_json(max_bytes: int = 65536) -> dict:
     """Bounded non-blocking stdin JSON reader (0.5s idle, 5s total).
 

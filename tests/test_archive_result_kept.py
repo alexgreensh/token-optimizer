@@ -125,9 +125,13 @@ def test_the_codex_backfill_keeps_the_first_5mb_too(tmp_path, monkeypatch):
     monkeypatch.setattr(session_store, "SessionStore", lambda sid: None)
     monkeypatch.setattr(measure, "_use_codex_session_adapter", lambda *a: True)
     monkeypatch.setattr(measure, "_archive_dir_for_session", lambda sid: tmp_path / "arch")
+    (tmp_path / "arch").mkdir(mode=0o700)
+    (tmp_path / "arch" / "manifest.jsonl").write_text('{"cut', encoding="utf-8")
     monkeypatch.setattr(measure.codex_session, "iter_tool_outputs", lambda *a, **k: iter([{
         "tool_use_id": "call_1", "tool_name": "shell", "tool_type": "codex", "command_or_path": "demo",
         "output": body, "timestamp": "2026-11-30T00:00:00Z"}]))
     assert measure._codex_backfill_tool_archive(filepath=str(fake), session_id="sess-kept") == 1
     kept = json.loads((tmp_path / "arch" / "call_1.json").read_text(encoding="utf-8"))["response"]
     assert kept[:CAP] == body[:CAP], f"kept {len(kept)}"
+    cut, line = (tmp_path / "arch" / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+    assert cut == '{"cut' and json.loads(line)["tool_use_id"] == "call_1"

@@ -129,7 +129,7 @@ Rerun collection to finish deferred scans and replay diagnostics once transcript
 are present. Busy dispatch records are excluded from trustworthy scoring when
 the partial marker lands. Explicit restore clears a persisted trial pause.
 A running job keeps its runner's pid in its own row (`jobs.owner`), set and cleared in the same commit as `running`. Once that process is gone, `--finish` scores the job
-and `--run` starts it again, and both mark it partial. A live runner still blocks both.
+and `--run` starts it again, and both mark it partial. A live runner still blocks both. A run started by 5.13.90 or earlier has no pid in its row and counts as ended, so let it finish before updating.
 A corrupt tripwire is eligible for recomputation and cannot enable an outline
 without the matching promotion markers. The exposure log keeps two files of 5 MB
 (`structure_funnel.make_room`); pending outlines are never trimmed, because each still awaits its proof.

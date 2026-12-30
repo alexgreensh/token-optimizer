@@ -35,6 +35,19 @@ def test_a_computed_name_and_spaced_sql_are_seen(tmp_path):
     assert set(maps.saved_names(tmp_path)) == {"hint-*.json", "spaced"}
 
 
+def test_another_files_entry_does_not_cover_a_computed_name(tmp_path):
+    code = tmp_path / maps.PYTHON[0]
+    code.mkdir(parents=True)
+    (code / "new.py").write_text('A = f"{home}/hint-{sid}.json"\n')
+    folder = tmp_path / maps.MAPS
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text("[a](a.md)")
+    (folder / "DEFECTS.md").write_text("")
+    for text, gap in (("`other-hint-cache.json`", True), ("`<data>/hint-<sid>.json`", False)):
+        (folder / "a.md").write_text(text)
+        assert any("hint-*.json" in p for p in maps.check(tmp_path)) is gap
+
+
 def test_a_declared_state_without_arrows_is_seen():
     text = '```mermaid\nstateDiagram-v2\n  state "Left over" as LOST\n  [*] --> A\n  A --> [*]\n```'
     assert maps.diagram_gaps(text) == ["diagram 1: LOST cannot be reached", "diagram 1: LOST has no way out"]

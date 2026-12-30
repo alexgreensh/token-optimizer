@@ -69,7 +69,7 @@ History, baseline and feature updates serialize to temporary files, then rename.
 
 ## Concurrency Behavior
 
-The policy cache is process-local and capped at 2,000 tracked sessions. History and toggles use read-modify-write without a cross-process lock, so concurrent updates can lose each other's changes. A prune copies across whatever was appended since it read the log, right before it swaps the file, and once more from the old file after it. On Windows, which cannot replace an open file, a line logged during the swap itself can still be lost (`openclaw/src/telemetry-prune.test.cjs`). Host SQLite databases are opened read-only. Host data can advance between separate discovery and reporting reads.
+The policy cache is process-local and capped at 2,000 tracked sessions. History and toggles use read-modify-write without a cross-process lock, so concurrent updates can lose each other's changes. A prune copies across whatever was appended since it read the log, right before it swaps the file, and once more from the old file after it. If another prune swapped the file first, it leaves that one alone. A line written to the old file after the second copy is lost, as is one written during the swap if the process is killed there. On Windows, which cannot replace an open file, a line logged during the swap itself can still be lost (`openclaw/src/telemetry-prune.test.cjs`). Host SQLite databases are opened read-only. Host data can advance between separate discovery and reporting reads.
 
 ## Lifecycle Events
 

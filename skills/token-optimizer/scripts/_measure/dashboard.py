@@ -3739,7 +3739,7 @@ def _status_bar_compactions(path, session_id=None):
             m = _measure_facade.json.loads(memo.read_text(encoding="utf-8"))
             if m.get("path") == str(path) and 0 <= int(m.get("size", -1)) <= size:
                 start, count = int(m["size"]), int(m["count"])
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             start, count = 0, 0
     try:
         end = start

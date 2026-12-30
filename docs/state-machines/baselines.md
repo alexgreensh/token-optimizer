@@ -31,7 +31,7 @@ private connector measurements in a different `records` table in
 `connector-records-v1.db`, with code, file signature and digest validation.
 
 `_measure/audit.py` keeps the last 30 audits as `auto-snapshots/snap_<YYYYmmdd_HHMMSS>.json` for drift
-detection. Each is written once and never changed; the oldest goes when a new one is saved.
+detection. The oldest goes just before a new one is saved, and two in the same second share a name, so the later one stays. A lost one only makes a drift comparison shorter.
 
 ## States
 

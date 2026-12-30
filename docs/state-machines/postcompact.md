@@ -113,7 +113,7 @@ stateDiagram-v2
 
 ## Concurrency Behavior
 
-Per-session OS locks serialize JSON updates and release on exit. Reread settlement checks the boundary and the file entry under lock. Restore settlement checks the boundary and pending state under lock. Receipt keys deduplicate DB writes independently of marker locking. Note claim uses exclusive target creation, including on Windows. Note publication and claim delivery have separate filesystem operations.
+Per-session OS locks serialize JSON updates and release on exit. Reread settlement checks the boundary and the file entry, books the saving and marks the file, all under the lock; the database lock is taken first and the booking is committed last. A crash in between can leave a file settled without its saving, never a saving booked for a claim that was lost. Restore settlement checks the boundary and pending state under lock. Receipt keys deduplicate DB writes independently of marker locking. Note claim uses exclusive target creation, including on Windows. Note publication and claim delivery have separate filesystem operations.
 
 ## Lifecycle Events
 

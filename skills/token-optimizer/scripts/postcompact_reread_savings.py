@@ -334,7 +334,26 @@ def resolve(
             fallback_model = str(data.get("model") or "")
             prefix_tok = int(data.get("prefix_tokens") or 0)
 
-            def _set_state(pk, fstate, new_state, **extra) -> bool:
+            def _settle(pk, fstate, new_state, priced=None, **extra) -> bool:
+                """Book `priced` and settle the file as one step, if it is still ours to settle.
+
+                The database lock comes first, so a hook waiting for the session lock waits
+                for one insert at most. The booking is committed last: after a crash in between
+                a file may be settled without its saving, never the other way round.
+                """
+                if priced is not None and own_conn and not db_conn.in_transaction:
+                    db_conn.execute("BEGIN IMMEDIATE")
+                try:
+                    done = _settle_locked(pk, fstate, new_state, priced, extra)
+                except BaseException:
+                    if own_conn and db_conn is not None:
+                        db_conn.rollback()
+                    raise
+                if own_conn and db_conn is not None:
+                    db_conn.commit()
+                return done
+
+            def _settle_locked(pk, fstate, new_state, priced, extra) -> bool:
                 with _prr._session_lock(snapshot_dir, sid):
                     cur = _prr.read_ledger(snapshot_dir, sid)
                     ce = (cur.get("files") or {}).get(pk)
@@ -344,18 +363,14 @@ def resolve(
                     _prr.validate_file_transition(fstate, new_state)
                     pgen = int(cur.get("generation") or 0)
                     _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
+                    if priced is not None:
+                        out["inserted"] += _book(ce, pk, priced)
                     nf = dict(cur["files"])
                     nf[pk] = dict(ce, file_state=new_state, **extra)
                     return _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
 
-            def _still_ours(pk) -> bool:
-                """False once another check settled this file, or a new compaction began."""
-                cur = _prr.read_ledger(snapshot_dir, sid)
-                return (cur.get("state") == _prr.SESSION_ACTIVE and cur.get("boundary_key") == bkey
-                        and (cur.get("files") or {}).get(pk) == files.get(pk))
-
             def _book(entry, pk, priced) -> int:
-                n_ins = record_event_idempotent(
+                return record_event_idempotent(
                     db_conn,
                     session_id=sid,
                     boundary_key=bkey,
@@ -380,22 +395,16 @@ def resolve(
                         "basis": priced["basis"],
                     },
                 )
-                if own_conn:
-                    db_conn.commit()
-                return n_ins
 
             def _settle_without_saving(entry, pk, fstate, turns) -> None:
                 """A stopped read that saved nothing still cost one extra request: book the loss."""
+                cost = None
                 if entry.get("via") == "pretool_steer":
                     cost = _steer_loss(facade, entry, turns, fallback_model, prefix_tok,
                                        str(entry.get("recorded_at") or data.get("recorded_at") or ""))
-                    if cost is not None:
-                        if not _still_ours(pk):
-                            return
-                        if db_conn is None:
-                            return      # settle it when the loss can be written down
-                        out["inserted"] += _book(entry, pk, cost)
-                if _set_state(pk, fstate, _prr.FILE_RESOLVED_ZERO):
+                    if cost is not None and db_conn is None:
+                        return      # settle it when the loss can be written down
+                if _settle(pk, fstate, _prr.FILE_RESOLVED_ZERO, cost):
                     out["resolved_zero"] += 1
 
             for pk, entry in list(files.items()):
@@ -442,14 +451,11 @@ def resolve(
                     if stale_enough or allow_estimated_fallback:
                         _settle_without_saving(entry, pk, fstate, turns)
                     continue
-                if db_conn is None or not _still_ours(pk):
+                if db_conn is None:
                     continue
-
-                n_ins = _book(entry, pk, priced)
-                if _set_state(pk, fstate, _prr.FILE_RESOLVED_ESTIMATED,
-                              resolved_tier="estimated", resolved_usd=priced["cost_saved_usd"]):
+                if _settle(pk, fstate, _prr.FILE_RESOLVED_ESTIMATED, priced,
+                           resolved_tier="estimated", resolved_usd=priced["cost_saved_usd"]):
                     out["resolved_estimated"] += 1
-                out["inserted"] += n_ins
     finally:
         if own_conn and db_conn is not None:
             db_conn.close()

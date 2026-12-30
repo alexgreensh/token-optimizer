@@ -8,6 +8,7 @@ import {
   readdirSync,
   lstatSync,
   writeFileSync,
+  linkSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -170,12 +171,26 @@ function copyDatabase(srcDir: string, destDir: string, name: string): number {
     const before = fingerprint(srcDir, name);
     const mainTmp = copySet(srcDir, destDir, name);
     if (fingerprint(srcDir, name) === before) {
-      renameSync(mainTmp, existing);
-      return 1;
+      return publish(mainTmp, existing);
     }
     rmSync(mainTmp, { force: true });
     if (tries === 3) throw new Error("still being written to");
   }
+}
+
+/** Give the copy its name, unless a database got there first: another process that took over
+ *  our lock may have finished, and its database may hold newer rows. */
+export function publish(tmp: string, dest: string): number {
+  try {
+    linkSync(tmp, dest);
+  } catch {
+    if (existsSync(dest)) return 0;
+    renameSync(tmp, dest); // a disk without hard links
+    return 1;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  return 1;
 }
 
 /** Put the sidecars in place and the database under a temp name, which is returned. */
@@ -191,6 +206,7 @@ function copySet(srcDir: string, destDir: string, name: string): string {
     try {
       copyFileSync(src, tmp);
       if (suffix === "") return tmp;
+      if (existsSync(join(destDir, name))) throw new Error("another process put a database there");
       renameSync(tmp, dest);
     } catch (err) {
       try {
@@ -204,7 +220,7 @@ function copySet(srcDir: string, destDir: string, name: string): string {
   throw new Error("the database is gone");
 }
 
-/** Changes whenever the database or its write-ahead log does. */
+/** Size and time of the database and its write-ahead log. */
 function fingerprint(dir: string, name: string): string {
   return ["", "-wal"]
     .map((suffix) => {
@@ -218,13 +234,19 @@ function fingerprint(dir: string, name: string): string {
     .join("|");
 }
 
-/** False for an empty or cut-short file. Anything unreadable counts as a database, to leave it alone. */
+/** False for an empty or cut-short file: no header, less than a page, or, with no write-ahead
+ *  log to fill it up, fewer pages than the header counts. Anything unreadable counts as a database, to leave it alone. */
 function isDatabase(path: string): boolean {
   try {
-    const head = Buffer.alloc(16);
+    const head = Buffer.alloc(100);
     const fd = openSync(path, "r");
     try {
-      return readSync(fd, head, 0, 16, 0) === 16 && head.toString("latin1") === "SQLite format 3\0";
+      if (readSync(fd, head, 0, 100, 0) < 100 || head.toString("latin1", 0, 16) !== "SQLite format 3\0") return false;
+      const page = head.readUInt16BE(16) === 1 ? 65536 : head.readUInt16BE(16);
+      const size = lstatSync(path).size;
+      // The page count holds only when the last writer was one that keeps it.
+      const counted = head.readUInt32BE(24) === head.readUInt32BE(92) && !existsSync(`${path}-wal`);
+      return size >= page * (counted ? Math.max(1, head.readUInt32BE(28)) : 1);
     } finally {
       closeSync(fd);
     }

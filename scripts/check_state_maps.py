@@ -10,8 +10,8 @@ Nothing checked that, and half the database tables were missing from it. This do
   4. Each map is in the README's inventory, and each test a map names exists.
   5. DEFECTS.md has no open defect.
 
-A computed name (f"hint-{sid}.json") counts as `hint-*.json`: one map entry must hold its fixed
-parts. A state file without one of the endings in _FILE cannot be seen here.
+A computed name (f"hint-{sid}.json") counts as `hint-*.json`; a map writes it with `<sid>`, `*` or
+an example. A state file without one of the endings in _FILE cannot be seen here.
 
 A name that belongs to somebody else (package.json, a host's own file) goes in NOT_OURS,
 with the reason as its group. Usage: python3 scripts/check_state_maps.py [--map NAME.md]   Exit 1 on a gap.
@@ -19,6 +19,7 @@ with the reason as its group. Usage: python3 scripts/check_state_maps.py [--map 
 from __future__ import annotations
 
 import ast
+import fnmatch
 import re
 import sys
 from pathlib import Path
@@ -42,7 +43,7 @@ NOT_OURS = {
         .claude.json agent-traces.db claude_desktop_config.json config.local.json main.jsonl managed-mcp.json
         managed-settings.json marketplace.json models_cache.json plugin.json product.json settings.local.json
         signals.json summary.json updates.jsonl state.db rollout-*.jsonl
-        agent-*.jsonl title-*.jsonl state_*.sqlite""",
+        agent-*.jsonl title-*.jsonl state_*.sqlite _*.sqlite""",
     "shipped with the plugin, never written": "prices.json shipped_codex_hook_templates.json command-filters.json",
     "test and replay inputs": "abc123.jsonl fixture.jsonl fixture-ts.jsonl credentials.json selftest-session.jsonl",
 }
@@ -127,10 +128,12 @@ def check(root: Path = ROOT) -> list[str]:
     readme, defects = maps.pop("README.md"), maps.pop("DEFECTS.md")
     problems = []
     known = mapped_names(maps)
-    spans = [span for text in maps.values() for span in re.findall(r"`([^`\n]+)`", text)]
+    written = {word for text in maps.values() for span in re.findall(r"`([^`\n]+)`", text)
+               for word in re.split(r"[/\s]", re.sub(r"<[^<>]*>|\{[^{}]*\}", "X", span))}
     for name, where in sorted(saved_names(root).items()):
         if "*" in name:
-            mapped = any(all(part in span for part in _fixed_parts(name)) for span in spans)
+            shape = "*" + name if name[0] in "-_" else name  # the code added its own start
+            mapped = any(fnmatch.fnmatchcase(word, shape) for word in written)
         else:
             mapped = name in known
         if not mapped:

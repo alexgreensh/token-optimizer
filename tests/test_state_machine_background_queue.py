@@ -130,6 +130,17 @@ def test_a_long_pass_does_not_let_a_second_worker_in(tmp_path):
     assert subprocess.run(args, capture_output=True, text=True).stdout.strip() == "True", "its owner is gone"
 
 
+def test_a_claim_that_fails_to_write_its_lease_gives_the_lock_back(tmp_path, monkeypatch):
+    def full(_path):
+        raise OSError("disk full")
+    with monkeypatch.context() as broken:
+        broken.setattr(queue, "_claim_lease_file", full)
+        with pytest.raises(OSError):
+            queue._claim_worker_lease(tmp_path)
+    assert queue._claim_worker_lease(tmp_path)
+    queue._release_worker_lease(tmp_path)
+
+
 def test_a_job_published_in_the_last_idle_pass_still_runs(tmp_path, jobs, monkeypatch):
     naps = []
     monkeypatch.setattr(queue.time, "sleep", naps.append)

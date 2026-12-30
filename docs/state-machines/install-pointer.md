@@ -17,7 +17,7 @@
 
 ### Hook installer and host detection records
 
-- Cursor and Grok installer and uninstaller mutations use a hook-path-derived `.to-install.lock` lease base. Acquisition waits up to 5 seconds and a claim lasts 120 seconds. A clean release is immediately reclaimable. A crashed claim can hold until expiry.
+- Cursor and Grok installer and uninstaller mutations use a `.<hooks file>.to-install.lock` lease base. Acquisition waits up to 5 seconds and a claim lasts 120 seconds. A clean release is immediately reclaimable. A crashed claim can hold until expiry.
 - `hooks/fast_dispatch.py` caches a verified negative OpenCode ancestor check in `fast-anc.json` under the user cache directory. It keys the hit to parent and process-group identity, UID, plugin root and config directory. Linux revalidates parent start for hits younger than 300 seconds. The macOS fast hit window is 60 seconds, with parent-start revalidation for renewal before 300 seconds.
 - `cloud_kit.py` atomically publishes the opt-in managed fallback `50-token-optimizer-cloud.json`. Reads tolerate an absent or unreadable file. Uninstall removes the drop-in only when it carries the runner marker.
 

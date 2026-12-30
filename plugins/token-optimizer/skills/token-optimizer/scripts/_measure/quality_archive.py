@@ -2752,9 +2752,10 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                 "path": str(entry_path), "source": source,
                 "summary": summary,
             }
+            from hook_state_markers import after_cut_line
             fd = _measure_facade.os.open(str(archive_dir / "manifest.jsonl"), _measure_facade.os.O_WRONLY | _measure_facade.os.O_CREAT | _measure_facade.os.O_APPEND, 0o600)
             with _measure_facade.os.fdopen(fd, "a", encoding="utf-8") as f:
-                f.write(_measure_facade.json.dumps(manifest_entry) + "\n")
+                f.write(after_cut_line(archive_dir / "manifest.jsonl") + _measure_facade.json.dumps(manifest_entry) + "\n")
 
             if store is not None:
                 try:

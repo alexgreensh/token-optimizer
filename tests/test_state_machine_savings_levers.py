@@ -106,7 +106,9 @@ def test_listing_policy_can_write_after_interrupted_lock_creation(tmp_path):
     path = policy.policy_path(tmp_path)
     path.parent.mkdir()
     path.write_text(json.dumps(policy._blank_state("idle")), encoding="utf-8")
-    (path.parent / policy.LOCK_FILE_NAME).write_text("999999 1.0", encoding="utf-8")
+    lock = path.parent / policy.LOCK_FILE_NAME
+    lock.write_text("999999 1.0", encoding="utf-8")
+    os.utime(lock, (1, 1))
 
     assert policy.record_recently_used_skills(tmp_path, ["example"])
     assert json.loads(path.read_text())["recently_used_since_apply"] == ["example"]
@@ -115,6 +117,24 @@ def test_listing_policy_can_write_after_interrupted_lock_creation(tmp_path):
             with policy._PolicyWriterLock(path.parent, timeout_s=0.05):
                 pass
     with policy._PolicyWriterLock(path.parent, timeout_s=0.05):
+        pass
+
+
+def test_an_open_older_session_sees_and_respects_a_live_policy_writer(tmp_path):
+    """Versions up to 5.13.90 look only for a lock file with the writer's pid in it."""
+    import skill_listing_policy as policy
+
+    folder = policy.policy_path(tmp_path).parent
+    lock = folder / policy.LOCK_FILE_NAME
+    with policy._PolicyWriterLock(folder):
+        assert json.loads(lock.read_text())["pid"] == os.getpid()
+    assert not lock.exists()
+    lock.write_text(json.dumps({"pid": os.getpid(), "ts": 4e9}), encoding="utf-8")  # the older session's
+    with pytest.raises(TimeoutError):
+        with policy._PolicyWriterLock(folder, timeout_s=0.05):
+            pass
+    lock.unlink()
+    with policy._PolicyWriterLock(folder, timeout_s=0.05):  # the failed try kept nothing
         pass
 
 

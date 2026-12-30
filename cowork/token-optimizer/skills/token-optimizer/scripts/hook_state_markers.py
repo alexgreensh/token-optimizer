@@ -60,7 +60,8 @@ def without_script_result(payload: dict) -> dict:
     return kept
 
 
-_FAILURE_WORDS = ("error", "Error", "ERROR", "FAIL", "panic", "xception", "raceback")
+_FAILURE_WORDS = ("error", "Error", "ERROR", "FAIL", "panic",
+                  "exception", "Exception", "traceback", "Traceback")
 
 
 def failed_text(text: str) -> bool:
@@ -577,13 +578,14 @@ def after_cut_line(path) -> str:
     Without it the new record joins the broken one, and both are lost.
     """
     try:
-        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
         return ""
     try:
         os.lseek(fd, -1, os.SEEK_END)
         return "" if os.read(fd, 1) == b"\n" else "\n"
-    except OSError:  # empty
+    except OSError:  # empty, or not a file one can seek in
         return ""
     finally:
         os.close(fd)

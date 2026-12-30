@@ -371,7 +371,7 @@ def validate(doc: dict) -> list[str]:
             errors.append(f"anthropic family card {family} missing")
     for section in ("openai_long_context", "gemini_long_context"):
         for key in set(doc.get(section) or {}) & set(doc.get("dated") or {}):
-            if any("long_context" not in step for step in doc["dated"][key]):
+            if any(not {"input", "output"} <= set(step.get("long_context") or {}) for step in doc["dated"][key]):
                 errors.append(f"dated.{key}: a step has no long_context card, so long prompts would skip it")
     return errors
 

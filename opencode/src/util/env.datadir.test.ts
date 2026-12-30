@@ -18,7 +18,7 @@ import {
   platformDataDir,
   type HostContext,
 } from "./env.js";
-import { migrateLegacyDataDir } from "./migrate.js";
+import { migrateLegacyDataDir, publish } from "./migrate.js";
 
 const ENV_KEYS = ["TOKEN_OPTIMIZER_DATA_DIR", "XDG_DATA_HOME", "LOCALAPPDATA"];
 const saved: Record<string, string | undefined> = {};
@@ -251,6 +251,15 @@ test("REGRESSION: a migration cut short before its WAL is retried, not taken as 
   expect(readFileSync(obstacle, "utf8")).toBe("UNCHECKPOINTED");
 });
 
+/** A SQLite file whose header counts `counted` pages of 512 bytes and which holds `held`. */
+function sqliteFile(counted: number, held: number): string {
+  const file = Buffer.alloc(512 * held);
+  file.write("SQLite format 3\0", 0, "latin1");
+  file.writeUInt16BE(512, 16);
+  file.writeUInt32BE(counted, 28);
+  return file.toString("latin1");
+}
+
 test("REGRESSION: a cut-short database at the new place is replaced and set aside", () => {
   const root = mkdtempSync(join(tmpdir(), "to-migrate-damaged-"));
   const project = seedLegacy(root);
@@ -271,11 +280,37 @@ test("REGRESSION: a real database at the new place is never replaced", () => {
   const project = seedLegacy(root);
   const target = join(root, "global", "token-optimizer");
   mkdirSync(target, { recursive: true });
-  const real = "SQLite format 3\0 and more";
+  const real = sqliteFile(2, 2);
   writeFileSync(join(target, "trends.db"), real);
 
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true); // the session still moves
   expect(readFileSync(join(target, "trends.db"), "utf8")).toBe(real);
+});
+
+test("REGRESSION: a copy never replaces a database another process put there first", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-late-"));
+  const [tmp, dest] = [join(root, "trends.db.tmp-1"), join(root, "trends.db")];
+  writeFileSync(tmp, "COPY");
+  expect(publish(tmp, dest)).toBe(1);
+  writeFileSync(tmp, "LATE COPY");
+  expect(publish(tmp, dest)).toBe(0);
+  expect(readFileSync(dest, "utf8")).toBe("COPY");
+  expect(existsSync(tmp)).toBe(false);
+});
+
+test("REGRESSION: a database cut short after its header is replaced, one with a log is not", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-pages-"));
+  const project = seedLegacy(root);
+  const target = join(root, "global", "token-optimizer");
+  mkdirSync(join(target, "sessions", SLUG), { recursive: true });
+  writeFileSync(join(target, "trends.db"), sqliteFile(3, 2));
+  const live = sqliteFile(3, 2);
+  writeFileSync(join(target, "sessions", SLUG, "abc.db"), live);
+  writeFileSync(join(target, "sessions", SLUG, "abc.db-wal"), "PAGE 3");
+
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
+  expect(readFileSync(join(target, "sessions", SLUG, "abc.db"), "utf8")).toBe(live);
 });
 
 test("REGRESSION: one database that cannot be copied does not keep the others behind", () => {

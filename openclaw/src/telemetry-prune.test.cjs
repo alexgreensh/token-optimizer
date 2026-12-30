@@ -50,6 +50,25 @@ test('an event logged in the moment of the swap is kept', { skip: process.platfo
   assert.deepStrictEqual(features(), ['recent', 'meanwhile']);
 });
 
+test('when another process prunes first, its result stands', { skip: process.platform === 'win32' }, () => {
+  fs.writeFileSync(log, line('old', 200) + line('recent', 1));
+  const write = fs.writeFileSync;
+  fs.writeFileSync = (file, ...rest) => {
+    write(file, ...rest);
+    if (!String(file).endsWith('.tmp')) return;
+    fs.writeFileSync = write;
+    write(`${log}.other`, line('recent', 1) + line('new', 0));
+    fs.renameSync(`${log}.other`, log);
+  };
+  try {
+    assert.strictEqual(pruneOldEvents(90), 0);
+  } finally {
+    fs.writeFileSync = write;
+  }
+  assert.deepStrictEqual(features(), ['recent', 'new']);
+  assert.deepStrictEqual(fs.readdirSync(dir), ['compression-events.jsonl']);
+});
+
 test('with nothing old the log is left alone', () => {
   const before = fs.statSync(log).ino;
   assert.strictEqual(pruneOldEvents(90), 0);

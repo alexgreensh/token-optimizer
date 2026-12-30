@@ -11,7 +11,7 @@
 - **Readers**: `hooks/run.py`, `sessionstart_runner.py`, `userpromptsubmit_runner.py`, `plugin_env.runtime_opted_out`.
 - **Hooks touching it**: Every hook dispatched through `hooks/run.py`.
 
-- **Yes stamp for the shell check**: `<cache home>/token-optimizer/mcp-preflight/allow-v1-<key>.stamp`. Only `hooks/run.py` writes it, after a full consent check said yes (`hooks/mcp_preflight_cache.py`). It holds the identity, size and times of every file that answer came from. Any change to one makes `hooks/mcp-preflight.sh` ask Python again, so a stamp can never outlive a withdrawn consent.
+- **Yes stamp for the shell check**: `<cache home>/token-optimizer/mcp-preflight/allow-v1-<key>.stamp`. Only `hooks/run.py` writes it, when it goes ahead with a command (`hooks/mcp_preflight_cache.py`); commands exempt from the consent check write it too. It holds the identity, size and times of every file that answer came from. Any change to one makes `hooks/mcp-preflight.sh` ask Python again, so withdrawing consent ends it at the next call. The files are read just after the check, so a change in that instant is seen one change later.
 
 ## States
 1. `UNINITIALIZED_NO_FILE`: `config.json` does not exist yet (or is a symlink). Fail-open (`True`) so bootstrap and hooks work out of the box.

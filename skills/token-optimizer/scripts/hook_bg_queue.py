@@ -241,14 +241,16 @@ def _claim_worker_lease(snapshot_dir: Path) -> bool:
     fd = _acquire(lpath.with_name(".bg-worker.lock"), 0, busy=False, nofollow=True)
     if fd is False:
         return False
-    if _claim_lease_file(lpath):
-        if fd is not None:
+    claimed = False
+    try:
+        claimed = _claim_lease_file(lpath)
+        if claimed and fd is not None:
             _worker_locks[str(lpath)] = fd
-        return True
-    if fd is not None:
-        _unlock(fd)
-        os.close(fd)
-    return False
+    finally:
+        if fd is not None and not claimed:
+            _unlock(fd)
+            os.close(fd)
+    return claimed
 
 
 def _claim_lease_file(lpath: Path) -> bool:
@@ -293,7 +295,7 @@ def _remove_stale_lease(lpath: Path, seen: str) -> None:
 
 
 def _renew_worker_lease(snapshot_dir: Path) -> None:
-    """Restart the lease's age, so a long job does not lose it."""
+    """Restart the lease's age before each pass."""
     lpath = _lease_path(snapshot_dir)
     try:
         if lpath.read_text(encoding="utf-8", errors="replace").startswith(f"{os.getpid()} "):

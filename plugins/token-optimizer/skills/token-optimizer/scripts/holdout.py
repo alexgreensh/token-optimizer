@@ -424,7 +424,8 @@ def finish_job(name, status, paths=(), *, facade=None, **counts):
             db.executemany("INSERT INTO requests VALUES (?,?)", ((key, job) for key in requests))
         except sqlite3.IntegrityError as exc:
             raise ValueError("A request was already counted in another job") from exc
-        db.execute("UPDATE jobs SET running=0,status=?,evidence=?,partial=? WHERE job=?",
+        owner = "owner=NULL," if "owner" in current.keys() else ""  # a store from before the column
+        db.execute(f"UPDATE jobs SET running=0,{owner}status=?,evidence=?,partial=? WHERE job=?",
                    (status, json.dumps(evidence, allow_nan=False), int(partial), job))
         pair = {}
         for row in db.execute("SELECT * FROM jobs WHERE pair_id=?", (current["pair_id"],)):

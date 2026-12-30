@@ -6,7 +6,7 @@ This map covers background job claims and receipts, Bash coverage counters, and 
 
 | Store | Location and access |
 |---|---|
-| `.bg-worker.lock` | Snapshot `session-store` directory. A system file lock the one worker holds for as long as it lives. The file stays. |
+| `.bg-worker.lock` | Snapshot `session-store` directory. A system file lock the one worker holds for as long as it lives. The file stays. A detached worker ends itself after 600 seconds, so a hung one cannot keep it. A paused process (SIGSTOP) keeps it until it is resumed or ended. |
 | `.bg-worker.lease` | Beside it. Written by the lock's holder with pid and timestamp: it tells producers a worker runs, and keeps out workers of an older version, or any other on a disk without locks. |
 | Queue records | Snapshot `session-store/.bg-queue` directory. Producers publish `<id>.<pid>.writing` to `<id>.pending` with replace. The worker removes handled records or quarantines invalid ones as `<id>.failed` with an optional `<id>.failed.err` note. `.last-error` names the latest unexpected error of a job that is kept for another try. `.swept` dates the last clean-up. |
 | `bg_job_receipts` | Snapshot `trends.db` SQLite table. Worker inserts the receipt keyed by event ID in the same transaction as the `savings_events` row. |

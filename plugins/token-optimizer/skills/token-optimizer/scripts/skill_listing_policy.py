@@ -266,6 +266,10 @@ class _PolicyWriterLock:
                             except OSError:
                                 pass
                             continue
+                    elif status not in ("ok", "absent") and time.time() - os.lstat(self.lock_path).st_mtime > 120.0:
+                        # Its writer died between creating the lock and naming itself in it.
+                        self.lock_path.unlink()
+                        continue
                 except (OSError, ValueError, TypeError):
                     pass
                 if time.monotonic() >= deadline:

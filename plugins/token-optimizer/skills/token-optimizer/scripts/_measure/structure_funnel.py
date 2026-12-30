@@ -11,6 +11,8 @@ REASONS = frozenset(("ok", "unsupported_language", "partial_range_not_supported"
                      "low_signal_structure", "too_large_to_parse", "parse_error",
                      "no_keys", "no_headings", "no_structure", "unreadable"))
 
+LOG_MAX_BYTES = 5_000_000
+
 
 class Funnel:
     def __init__(self, session_id, agent_id, tool_use_id, sink):
@@ -45,10 +47,20 @@ def _key(value):
     return hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest() if value else ""
 
 
+def make_room(path):
+    """Keep a diagnostics log to two files of LOG_MAX_BYTES: the current one and the one before."""
+    try:
+        if os.stat(path).st_size >= LOG_MAX_BYTES:
+            os.replace(path, str(path) + ".1")
+    except OSError:
+        pass
+
+
 def append(snapshot_dir, row):
     """Append a single path-free record; do not store file names or content."""
     directory = snapshot_dir / "diagnostics"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    make_room(directory / "structure_funnel.jsonl")
     fd = os.open(str(directory / "structure_funnel.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, separators=(",", ":")) + "\n")

@@ -4480,6 +4480,8 @@ def _maybe_checkpoint_on_quality_or_milestone(quality_data, cache_path, result, 
     marker_writes = int(marker.get("write_count", 0) or 0)
     marker_files = int(marker.get("unique_file_count", 0) or 0)
 
+    if edit_stats["write_count"] < marker_writes:  # a compaction started the count again
+        marker_writes = marker_files = 0
     write_delta = edit_stats["write_count"] - marker_writes
     file_delta = edit_stats["unique_file_count"] - marker_files
 

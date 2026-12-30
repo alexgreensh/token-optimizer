@@ -185,10 +185,9 @@ def _read_json_safe(path: Path) -> Optional[dict[str, Any]]:
     except OSError:
         return None
     try:
-        st = os.fstat(fd)
-        if st.st_size > STATE_FILE_CAP_BYTES:
-            return None
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            if os.fstat(handle.fileno()).st_size > STATE_FILE_CAP_BYTES:
+                return None
             data = json.load(handle)
     except (OSError, ValueError, RecursionError):
         return None
@@ -254,7 +253,8 @@ def load_state(snapshot_dir: Path) -> tuple[Optional[dict[str, Any]], str]:
         return None, "invalid_cohorts"
     for c in COHORT_NAMES:
         entry = cohorts.get(c)
-        if not isinstance(entry, dict) or entry.get("state") not in DURABLE_STATES:
+        name = entry.get("state") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or name not in DURABLE_STATES:
             return None, f"invalid_cohort_state:{c}"
         if not isinstance(entry.get("mature_obs"), list):
             return None, f"invalid_mature_obs:{c}"

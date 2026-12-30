@@ -349,6 +349,12 @@ def resolve(facade, conn=None):
                     if action:
                         claimed.add((sid, action))
                     if status == 'followed' and requests and before and not duplicate:
+                        # A delayed nudge can reach this boundary in a later batch.
+                        duplicate = conn.execute(
+                            "SELECT 1 FROM nudge_events WHERE session_uuid=? AND action_ts=? "
+                            "AND savings_event_id IS NOT NULL LIMIT 1", (sid, action)
+                        ).fetchone() is not None
+                    if status == 'followed' and requests and before and not duplicate:
                         after = _context(requests[0])
                         delta = max(0, int(before) - after)
                         for message in requests:

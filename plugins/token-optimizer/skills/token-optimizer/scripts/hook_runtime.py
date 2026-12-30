@@ -429,6 +429,8 @@ class LeaseLock:
         try:
             raw = self.path.read_text(encoding="utf-8")
             owner = json.loads(raw)
+            if not isinstance(owner, dict):
+                return None
             nonce = owner.get("nonce")
             created = float(owner.get("created_wall"))
             expires = float(owner.get("expires_wall"))
@@ -597,7 +599,7 @@ class LeaseLock:
         def same_owner(claim):
             try:
                 claimed = json.loads(claim.read_text(encoding="utf-8"))
-                return claimed.get("nonce") == owner["nonce"]
+                return isinstance(claimed, dict) and claimed.get("nonce") == owner["nonce"]
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
                 return False
 
@@ -660,7 +662,7 @@ class LeaseLock:
             owner = json.loads(raw)
             marker = b'"released":0'
             offset = raw.find(marker)
-            if owner.get("nonce") == self.nonce and offset >= 0:
+            if isinstance(owner, dict) and owner.get("nonce") == self.nonce and offset >= 0:
                 fd = os.open(str(self._owner_path), os.O_WRONLY)
                 try:
                     os.lseek(fd, offset + len(marker) - 1, os.SEEK_SET)
@@ -801,7 +803,7 @@ def _sweep_qlease_is_stale(path, entry, lease_cutoff, mtime_cutoff):
     try:
         raw = path.read_bytes()
         owner = json.loads(raw)
-        expires = owner.get("expires_wall")
+        expires = owner.get("expires_wall") if isinstance(owner, dict) else None
         if isinstance(expires, (int, float)) and expires > 0:
             return float(expires) < lease_cutoff
         # Valid JSON but no usable expiry -> treat as corrupt (mtime gate).

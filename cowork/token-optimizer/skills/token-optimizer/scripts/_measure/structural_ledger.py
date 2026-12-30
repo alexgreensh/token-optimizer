@@ -16,7 +16,7 @@ Storage is append-only JSONL in the data dir, so history is never rewritten:
   prefix_history.jsonl     per-component, per-item snapshots, appended only
                            when the itemized prefix changes
   structural_baseline.json first per-component snapshot of an install,
-                           written once (O_EXCL) and never recaptured
+                           published once and never recaptured
 
 Sources and tiers:
   audit_action  TO archived or rewrote the item; a backup made for that change
@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -357,17 +358,53 @@ def regrown(trim, items):
 
 # ---------------------------------------------------------------- tick
 
+def _read_baseline(path):
+    """The saved baseline, or None when it is damaged. A file that cannot be opened is not damaged."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except ValueError:
+        return None
+    except OSError:
+        return {"unreadable": True}
+    return data if isinstance(data, dict) and isinstance(data.get("components"), dict) else None
+
+
 def capture_install_baseline(data_dir, snapshot, ts):
     """Write the per-component install baseline once. Never recaptured: an
     existing baseline is left untouched and False is returned (HISTORY rule 8)."""
     path = os.path.join(str(data_dir), BASELINE_FILE)
     os.makedirs(str(data_dir), exist_ok=True)
+    damaged = os.path.lexists(path)
+    if damaged:
+        if _read_baseline(path):
+            return False
+        # A write cut short by an older version. The first history row is from the same tick.
+        first = next((r for r in _read_jsonl(os.path.join(str(data_dir), HISTORY_FILE))
+                      if isinstance(r.get("components"), dict)), None)
+        if first:
+            snapshot, ts = first["components"], first.get("ts") or ts
+    fd, temp = tempfile.mkstemp(prefix=".structural_baseline.", suffix=".tmp", dir=data_dir)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return False
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"schema": SCHEMA, "ts": ts, "components": snapshot, "immutable": True}, f)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"schema": SCHEMA, "ts": ts, "components": snapshot, "immutable": True}, f)
+        # Publish only a complete snapshot, without replacing a racing winner.
+        try:
+            if damaged:
+                os.replace(temp, path)
+            else:
+                os.link(temp, path)
+        except FileExistsError:
+            return False
+        except OSError:  # a drive without hard links
+            if os.path.lexists(path):
+                return False
+            os.replace(temp, path)
+    finally:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
     return True
 
 

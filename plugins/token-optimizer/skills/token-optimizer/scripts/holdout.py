@@ -215,6 +215,19 @@ def _overlap(db, runtime, feature, tool):
         (runtime, feature, feature, tool, tool)).fetchone() is not None
 
 
+def _owner_file(job):
+    return trial_path().with_name(job + ".running")
+
+
+def _killed(job):
+    """True when a job marked running has no living runner, so nothing will ever end it."""
+    from hook_bg_queue import _pid_alive
+    try:
+        return not _pid_alive(int(_owner_file(job).read_text(encoding="ascii")))
+    except (OSError, ValueError):
+        return True
+
+
 def start_job(name, *, project, family, model, effort, context, feature, tool="",
               partial=False, runtime="claude", block=None):
     """Assign before the host starts, without exposing the next arm to the user."""
@@ -239,9 +252,11 @@ def start_job(name, *, project, family, model, effort, context, feature, tool=""
         if _overlap(db, runtime, feature, tool):
             raise ValueError("Feature paused by a local trial")
         if previous:
-            if previous["cohort"] != cohort or previous["running"] or previous["evidence"] is not None:
+            if previous["cohort"] != cohort or previous["evidence"] is not None or (
+                    previous["running"] and not _killed(job)):
                 raise ValueError("Job already running, scored, or has different matching information")
-            db.execute("UPDATE jobs SET running=1 WHERE job=?", (job,))
+            # Still running here means killed: its lost time can never count as a clean result.
+            db.execute("UPDATE jobs SET partial=MAX(partial,running), running=1 WHERE job=?", (job,))
         else:
             pending = db.execute(
                 "SELECT pair_id,arm FROM jobs WHERE cohort=? AND block=? GROUP BY pair_id "
@@ -259,6 +274,7 @@ def start_job(name, *, project, family, model, effort, context, feature, tool=""
             db.execute("INSERT INTO jobs(job,cohort,block,pair_id,arm,runtime,feature,tool,partial) "
                        "VALUES (?,?,?,?,?,?,?,?,?)",
                        (job, cohort, block, pair_id, assigned, runtime, feature, tool, int(partial)))
+        _owner_file(job).write_text(str(os.getpid()), encoding="ascii")
         return job
 
 
@@ -268,6 +284,10 @@ def end_run(job, elapsed_ms):
                             "WHERE job=? AND running=1", (elapsed_ms, job))
         if cursor.rowcount != 1:
             raise ValueError("No running job")
+    try:
+        _owner_file(job).unlink()
+    except OSError:
+        pass
 
 
 def _feature(payload):
@@ -394,7 +414,7 @@ def finish_job(name, status, paths=(), *, facade=None, **counts):
     with closing(_connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         current = db.execute("SELECT * FROM jobs WHERE job=?", (job,)).fetchone()
-        if not current or current["running"] or current["evidence"] is not None:
+        if not current or current["evidence"] is not None or (current["running"] and not _killed(job)):
             raise ValueError("Job missing, running or already scored")
         seen = {r[0] for r in db.execute("SELECT sid FROM sessions WHERE job=?", (job,))}
         if sessions and not sessions.issubset(seen):
@@ -403,7 +423,7 @@ def finish_job(name, status, paths=(), *, facade=None, **counts):
             raise ValueError("Include the complete session and all retries")
         if status == "success" and paths and not requests:
             raise ValueError("Success needs provider usage or an explicitly unmeasured job")
-        partial = (current["partial"] or path.with_name(job + ".partial").exists()
+        partial = (current["partial"] or current["running"] or path.with_name(job + ".partial").exists()
                    or not seen or not current["eligible"] or evidence["tokens"] is None
                    or not evidence.get("first_model"))
         if current["feature"] == "mcp" and status == "success":
@@ -412,7 +432,7 @@ def finish_job(name, status, paths=(), *, facade=None, **counts):
             db.executemany("INSERT INTO requests VALUES (?,?)", ((key, job) for key in requests))
         except sqlite3.IntegrityError as exc:
             raise ValueError("A request was already counted in another job") from exc
-        db.execute("UPDATE jobs SET status=?,evidence=?,partial=? WHERE job=?",
+        db.execute("UPDATE jobs SET running=0,status=?,evidence=?,partial=? WHERE job=?",
                    (status, json.dumps(evidence, allow_nan=False), int(partial), job))
         pair = {}
         for row in db.execute("SELECT * FROM jobs WHERE pair_id=?", (current["pair_id"],)):

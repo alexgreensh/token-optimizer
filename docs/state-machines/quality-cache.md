@@ -60,6 +60,7 @@ stateDiagram-v2
 - **I-QC4 (No hard-kill deadlock for `quality-cache-force`)**: `userpromptsubmit_runner` and `stop_runner` use CHECK-ONLY before calling `quality_cache` and write `once-quality-cache-force-<sid>.json` ONLY after `score is not None`, so an `os._exit(0)` deadline kill never latches recovery dead.
 - **I-QC5 (Fail-open on malformed stdin payload)**: Non-string `transcript_path`/`session_id` coerced via `_coerce_str` so `quality_cache_gate` never crashes.
 - **I-QC6 (Bounded transcript scan on UserPromptSubmit)**: `_bounded_quality_cache` caps refresh scans at 48 MiB (`_SCAN_MAX_BYTES_DEFAULT`) and remaining deadline minus 1.5s; bootstrap scans (missing cache) are time-bounded only, never byte-capped.
+- **I-QC7 (A refresh remembers)**: A refresh builds a new record, then carries every field in `hook_state_markers.QUALITY_CARRY_KEYS` from the old one: warning and nudge counts, and what each automatic save leaves (bands, thresholds, milestones, edit marker, cooldown clock). So each quality, progressive and milestone save happens once per session, an edit batch once per batch, and any two are a cooldown apart (`TOKEN_OPTIMIZER_CHECKPOINT_COOLDOWN_SECONDS`, 90). A compaction restarts the edit count, and the marker with it. See `tests/test_state_machine_quality_cache.py::test_every_field_a_save_leaves_is_carried`.
 
 ## Crash Behavior at Each Write Step
 1. **Crash during `quality_cache` computation under `.qlease`**: Lease expires after deadline/10s and is reclaimed or swept after 1h by `_sweep_stale_leases`.

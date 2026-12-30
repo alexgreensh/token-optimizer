@@ -93,3 +93,71 @@ def test_once_per_session_marker_states_and_concurrency(tmp_path, monkeypatch):
     marker2 = measure._once_per_session_marker("quality-cache-force", sid2)
     assert marker2 is not None and marker2.is_file()
     assert measure._ran_once_this_session("quality-cache-force", sid2) is True
+
+
+# --- What a refresh must remember (I-QC7) ---------------------------------- #
+
+@pytest.fixture
+def saves(tmp_path, monkeypatch):
+    """The automatic saves, each written nowhere and noted by its trigger."""
+    taken = []
+    monkeypatch.setattr(measure, "compact_capture", lambda **kw: taken.append(kw["trigger"]) or "saved.md")
+    monkeypatch.setattr(measure, "_checkpoint_cooldown_remaining", lambda result: 0)
+    return taken
+
+
+def _writes(count):
+    return {"writes": [(i, f"f{i}.py", None) for i in range(count)]}
+
+
+def _refreshed(result):
+    """The next refresh's record: a new score, plus the fields that are carried."""
+    return {"score": 75, "fill_pct": 30, **{k: v for k, v in result.items() if k in measure._CARRY_KEYS}}
+
+
+def test_every_field_a_save_leaves_is_carried(tmp_path, monkeypatch, saves):
+    """A new field on a save fails here until a refresh keeps it."""
+    import hook_checkpoint_fast as fast
+    import hook_quality
+    result = {"score": 75, "fill_pct": 30}
+    before = set(result)
+    for writes in (0, 9):  # the quality save, then the edit batch
+        measure._maybe_checkpoint_on_quality_or_milestone(_writes(writes), tmp_path / "c.json", result, "s.jsonl")
+    measure._maybe_progressive_checkpoint(30, tmp_path / "c.json", result, "s.jsonl")
+    assert saves == ["quality-80", "milestone-edit-batch", "progressive-20"]
+
+    monkeypatch.setattr(fast, "capture_checkpoint_fast", lambda **kw: "saved.md")
+    monkeypatch.setattr(fast, "_confined_transcript", lambda path, runtime: path)
+    monkeypatch.setattr(fast.hook_state_markers, "read_stdin_json", lambda limit: {
+        "session_id": "sess_qc_carry", "transcript_path": "sess_qc_carry.jsonl", "milestone": "pre-fanout"})
+    monkeypatch.setattr(fast.hook_context, "build_context", lambda runtime: type("C", (), {"QUALITY_CACHE_DIR": tmp_path}))
+    fast.handle_checkpoint_trigger(["--quiet"])
+    hook = json.loads((tmp_path / "quality-cache-sess_qc_carry.json").read_text(encoding="utf-8"))
+
+    assert hook["milestones_captured"] == ["pre-fanout"]
+    assert (set(result) | set(hook)) - before <= set(measure._CARRY_KEYS)
+    assert hook_quality._CARRY_KEYS is measure._CARRY_KEYS
+
+
+def test_a_low_score_saves_once_however_often_it_is_refreshed(tmp_path, saves):
+    result = {"score": 75, "fill_pct": 30}
+    for _refresh in range(20):
+        measure._maybe_checkpoint_on_quality_or_milestone(_writes(0), tmp_path / "c.json", result, "s.jsonl")
+        result = _refreshed(result)
+    assert saves == ["quality-80"]
+
+
+def test_an_edit_batch_saves_per_batch_and_again_after_a_compaction(tmp_path, saves):
+    result = {"score": 95, "fill_pct": 30}
+    for writes, total in ((9, 1), (9, 1), (10, 1), (13, 2), (2, 2), (6, 3), (6, 3)):  # 13 -> 2: a compaction
+        measure._maybe_checkpoint_on_quality_or_milestone(_writes(writes), tmp_path / "c.json", result, "s.jsonl")
+        result = dict(_refreshed(result), score=95)
+        assert saves == ["milestone-edit-batch"] * total, writes
+
+
+def test_both_routes_wait_as_long_between_saves(monkeypatch):
+    import hook_checkpoint_fast as fast
+    monkeypatch.delenv("TOKEN_OPTIMIZER_CHECKPOINT_COOLDOWN_SECONDS", raising=False)
+    assert fast._cooldown_remaining_s({"last_checkpoint_epoch": 1000}, 1000) == 90 == measure._CHECKPOINT_COOLDOWN_SECONDS
+    monkeypatch.setenv("TOKEN_OPTIMIZER_CHECKPOINT_COOLDOWN_SECONDS", "11")
+    assert fast._cooldown_remaining_s({"last_checkpoint_epoch": 1000}, 1000) == 11

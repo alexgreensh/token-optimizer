@@ -178,10 +178,9 @@ def _read_json_safe(path: Path) -> Optional[dict[str, Any]]:
     except OSError:
         return None
     try:
-        st = os.fstat(fd)
-        if st.st_size > LAUNCH_FILE_CAP_BYTES:
-            return None
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            if os.fstat(handle.fileno()).st_size > LAUNCH_FILE_CAP_BYTES:
+                return None
             data = json.load(handle)
     except (OSError, ValueError, RecursionError):
         return None
@@ -208,16 +207,17 @@ def _empty_store() -> dict[str, Any]:
 def _validate_receipt(rec: Any) -> bool:
     if not isinstance(rec, dict):
         return False
-    if rec.get("state") not in DURABLE_LAUNCH_STATES:
+    state, cohort = rec.get("state"), rec.get("cohort")
+    if not isinstance(state, str) or state not in DURABLE_LAUNCH_STATES:
         return False
-    if rec.get("cohort") not in BOUNDED_DELIVERABLE_COHORTS:
+    if not isinstance(cohort, str) or cohort not in BOUNDED_DELIVERABLE_COHORTS:
         return False
     if rec.get("applied_ttl") != "5m" or rec.get("env_var") != ENV_CLAUDE_TTL:
         return False
     lid = rec.get("launch_id")
     if not isinstance(lid, str) or not _SAFE_ID_RE.fullmatch(lid):
         return False
-    if rec.get("state") in CREDITABLE_LAUNCH_STATES:
+    if state in CREDITABLE_LAUNCH_STATES:
         sid = rec.get("session_id")
         if not isinstance(sid, str) or not sid.strip():
             return False

@@ -50,6 +50,9 @@ _PAYLOAD_MODULES = (
     "js_ts_strip.py",
     "structure_map_ts.py",
     "read_cache.py",
+    # The .contextignore helpers read_cache.py re-exports; without it the hook
+    # fails at import with ModuleNotFoundError.
+    "read_cache_ignore.py",
     "read_delivery.py",
     "read_evidence.py",
     "read_savings.py",

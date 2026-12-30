@@ -86,7 +86,7 @@ REQUIRED_ENGINE_SCRIPTS = (
     "builtin_tool_compress.py",
     "archive_verify.py",
     "context_intel.py",
-    "read_cache.py",
+    "read_cache.py", "read_cache_ignore.py",  # the .contextignore helpers read_cache.py re-exports
     "delta_serve.py",
     "compact_markers.py",
     "process_identity.py",

@@ -109,6 +109,8 @@ _ENGINE_SCRIPTS = (
     "archive_verify.py",
     "context_intel.py",
     "read_cache.py",
+    # read_cache.py re-exports the .contextignore helpers from here.
+    "read_cache_ignore.py",
     "big_noncode_read.py",
     "delta_serve.py",
     "compact_markers.py",

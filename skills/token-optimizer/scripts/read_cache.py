@@ -39,6 +39,8 @@ from hook_io import read_stdin_hook_input
 from plugin_env import is_v5_flag_enabled, resolve_snapshot_dir
 from runtime_env import project_config_value, run_origin, runtime_home
 from reset_epoch import _reset_replacement_state, refresh_message, snapshot_reset_epoch
+from read_cache_ignore import (  # noqa: F401  (re-exported: hook_read_fast.py matches this name)
+    MAX_CONTEXTIGNORE_PATTERNS, _is_contextignored, _load_contextignore_patterns)
 
 try:
     from session_store import SessionStore, cleanup_old_stores, mark_context_reset
@@ -338,7 +340,6 @@ def _demoted_cohorts() -> "frozenset | _AllCohortsDemoted":
 SNAPSHOT_DIR = resolve_snapshot_dir()
 CACHE_DIR = SNAPSHOT_DIR / "read-cache"
 TRENDS_DB = SNAPSHOT_DIR / "trends.db"
-MAX_CONTEXTIGNORE_PATTERNS = 200
 READ_CACHE_MODES = frozenset({"shadow", "warn", "soft_block", "block"})
 DEFAULT_MODE = "soft_block"
 
@@ -374,57 +375,22 @@ BINARY_EXTENSIONS = frozenset({
 })
 
 
-# ---------------------------------------------------------------------------
-# .contextignore
-# ---------------------------------------------------------------------------
-
-_contextignore_cache: dict[str, list[str]] = {}
-
-
-def _load_contextignore_patterns() -> list[str]:
-    """Load .contextignore patterns from project root and global config."""
-
-    cache_key = "patterns"
-    if cache_key in _contextignore_cache:
-        return _contextignore_cache[cache_key]
-
-    patterns: list[str] = []
-
-    project_ignore = Path(".contextignore")
-    if project_ignore.exists():
-        try:
-            for line in project_ignore.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    patterns.append(line)
-        except OSError:
-            pass
-
-    global_ignore = runtime_home() / ".contextignore"
-    if global_ignore.exists():
-        try:
-            for line in global_ignore.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    patterns.append(line)
-        except OSError:
-            pass
-
-    patterns = patterns[:MAX_CONTEXTIGNORE_PATTERNS]
-    _contextignore_cache[cache_key] = patterns
-    return patterns
+# Code Mode runs tool calls from a script the model wrote. Claude Code documents that a call made
+# from code carries a tool_use_id starting with `repl_` or `toolu_cc_`; the REPL call that runs the
+# code itself has neither prefix.
+SCRIPT_READ_PREFIXES = ("repl_", "toolu_cc_")
 
 
-def _is_contextignored(file_path: str) -> bool:
-    """Check if file matches any .contextignore pattern."""
+def _is_script_read(tool_use_id: Any) -> bool:
+    """True when this Read was made by a Code Mode script, not by the model.
 
-    patterns = _load_contextignore_patterns()
-    if not patterns:
-        return False
-    for pattern in patterns:
-        if fnmatch(file_path, pattern) or fnmatch(Path(file_path).name, pattern):
-            return True
-    return False
+    What a script reads lands in a script variable, and Code Mode writes a script's inner calls to
+    the transcript only when the script ends, so the model holds those bytes only if the script
+    returned them. The cache cannot know that, so it must not answer such a Read with the
+    "already in context" deny: the deny throws inside the script, which stops the statements after
+    it, and Code Mode's own edit() reads a file before it changes it.
+    """
+    return str(tool_use_id or "").startswith(SCRIPT_READ_PREFIXES)
 
 
 # ---------------------------------------------------------------------------
@@ -1453,6 +1419,21 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                     f"(~{finding['savings_tokens']:,} tokens)",
                     file=sys.stderr,
                 )
+        return
+
+    # A script's Read is not a Read the model made: allow it and leave the cache untouched, so no
+    # coverage is recorded for bytes the model never saw and a later direct Read of the same file is
+    # still answered from scratch. Access policy above still applies, and the deny paths below never
+    # see it.
+    if _is_script_read(hook_input.get("tool_use_id")):
+        funnel.row["exit_reason"] = "script_read"
+        _log_decision(
+            "allow", file_path, "script_read", session_id, mode=mode, actual_substitution=False,
+            eligible=False, language=language, reason_code="script_read", offset=offset, limit=limit,
+            replacement_type=None, file_tokens_est=0, replacement_tokens_est=0, net_saved_tokens_est=0,
+            replacement_fingerprint=None, repeat_replacement_count=0,
+            save_hook_additional_context_enabled=save_hook_context_enabled,
+        )
         return
 
     _codemap("note_read", file_path)

@@ -59,6 +59,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional
 
 from . import lever_savings, setup_writes
@@ -71,6 +72,7 @@ RECEIPT_DIR = "tool-loading-receipts"
 KEEP = frozenset({"Bash", "Read", "Edit", "Write", "Skill", "ToolSearch", "ReadNotifications", "StructuredOutput"})
 
 WINDOW_S = 30 * 86400
+TRIAL_SESSIONS = 5
 ENTER_RATE, ENTER_SESSIONS, NEVER_SESSIONS, LEAVE_RATE = 0.05, 20, 10, 0.10
 REFRESH_S = 7 * 86400
 RECEIPT_KEEP_S = 60 * 86400
@@ -522,6 +524,15 @@ def backfill(facade, conn: sqlite3.Connection, *, deadline: float, now: float) -
     return count
 
 
+def losing(conn: sqlite3.Connection, event: str, now: float) -> bool:
+    """Pause when this lever's recent booked sessions cost money in total."""
+    since = datetime.fromtimestamp(now - WINDOW_S).isoformat()
+    count, net = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(cost_saved_usd), 0) FROM savings_events "
+        "WHERE event_type = ? AND timestamp >= ?", (event, since)).fetchone()
+    return count >= TRIAL_SESSIONS and net < 0
+
+
 def refresh_policy(facade, conn: sqlite3.Connection, *, deadline: Optional[float] = None,
                    now: Optional[float] = None) -> dict[str, Any]:
     """Bring the policy file in line with the last 30 days. Returns {"state", "tools"}."""
@@ -531,7 +542,9 @@ def refresh_policy(facade, conn: sqlite3.Connection, *, deadline: Optional[float
     folder = Path(facade.QUALITY_CACHE_DIR)
     path = folder / POLICY_FILE
     current = _read_policy(path)
-    if switched_off():
+    group = not switched_off()
+    off = False
+    if not group:
         tools: list[str] = []
         if not current:
             return {"state": "ABSENT", "tools": []}
@@ -544,16 +557,18 @@ def refresh_policy(facade, conn: sqlite3.Connection, *, deadline: Optional[float
             conn.execute("DELETE FROM tool_loading_sessions WHERE observed_at < ?", (now - 3 * WINDOW_S,))
         rows = conn.execute("SELECT carried, used FROM tool_loading_sessions WHERE started >= ? AND started <= ?",
                             (now - WINDOW_S, now + 86400)).fetchall()
-        tools = decide(({"carried": json.loads(c), "used": json.loads(u)} for c, u in rows), current.get("tools") or ())
-    group = not switched_off()
+        off = losing(conn, EVENT, now)
+        tools = [] if off else decide(
+            ({"carried": json.loads(c), "used": json.loads(u)} for c, u in rows), current.get("tools") or ())
+    out = {"state": "LOSING" if off else "FRESH", "tools": tools}
     if current and current["tools"] == tools and current.get("group") is group and 0 <= now - current["built_at"] < REFRESH_S:
-        return {"state": "FRESH", "tools": tools}
+        return out
     from .lever_materialize import _atomic_write_json
     _atomic_write_json(path, {
         "v": 1, "id": hashlib.sha256("\n".join([*tools, str(group)]).encode("utf-8")).hexdigest()[:12],
         "built_at": int(now), "tools": tools, "group": group})
     _sweep_receipts(folder / RECEIPT_DIR, now)
-    return {"state": "FRESH", "tools": tools}
+    return out
 
 
 def _sweep_receipts(folder: Path, now: float) -> None:

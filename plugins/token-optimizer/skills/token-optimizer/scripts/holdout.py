@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     elapsed_ms INTEGER, running INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'unknown', evidence TEXT, crossover INTEGER NOT NULL DEFAULT 0,
     requested INTEGER NOT NULL DEFAULT 0, executed INTEGER NOT NULL DEFAULT 0,
-    eligible INTEGER NOT NULL DEFAULT 0,
+    eligible INTEGER NOT NULL DEFAULT 0, owner INTEGER,
     UNIQUE(pair_id, arm)
 );
 CREATE INDEX IF NOT EXISTS trial_cohort ON jobs(cohort,block);
@@ -215,17 +215,11 @@ def _overlap(db, runtime, feature, tool):
         (runtime, feature, feature, tool, tool)).fetchone() is not None
 
 
-def _owner_file(job):
-    return trial_path().with_name(job + ".running")
-
-
-def _killed(job):
+def _killed(row):
     """True when a job marked running has no living runner, so nothing will ever end it."""
     from hook_bg_queue import _pid_alive
-    try:
-        return not _pid_alive(int(_owner_file(job).read_text(encoding="ascii")))
-    except (OSError, ValueError):
-        return True
+    # No owner: a version that did not record one started it.
+    return not ("owner" in row.keys() and row["owner"] and _pid_alive(row["owner"]))
 
 
 def start_job(name, *, project, family, model, effort, context, feature, tool="",
@@ -248,15 +242,18 @@ def start_job(name, *, project, family, model, effort, context, feature, tool=""
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript(_TRIAL_SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        if "owner" not in {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}:
+            db.execute("ALTER TABLE jobs ADD COLUMN owner INTEGER")
         previous = db.execute("SELECT * FROM jobs WHERE job=?", (job,)).fetchone()
         if _overlap(db, runtime, feature, tool):
             raise ValueError("Feature paused by a local trial")
         if previous:
             if previous["cohort"] != cohort or previous["evidence"] is not None or (
-                    previous["running"] and not _killed(job)):
+                    previous["running"] and not _killed(previous)):
                 raise ValueError("Job already running, scored, or has different matching information")
             # Still running here means killed: its lost time can never count as a clean result.
-            db.execute("UPDATE jobs SET partial=MAX(partial,running), running=1 WHERE job=?", (job,))
+            db.execute("UPDATE jobs SET partial=MAX(partial,running), running=1, owner=? WHERE job=?",
+                       (os.getpid(), job))
         else:
             pending = db.execute(
                 "SELECT pair_id,arm FROM jobs WHERE cohort=? AND block=? GROUP BY pair_id "
@@ -271,23 +268,18 @@ def start_job(name, *, project, family, model, effort, context, feature, tool=""
                     raise ValueError("Fixed trial window closed")
                 pair_id = uuid.uuid4().hex
                 assigned = secrets.choice((CONTROL, TREATMENT))
-            db.execute("INSERT INTO jobs(job,cohort,block,pair_id,arm,runtime,feature,tool,partial) "
-                       "VALUES (?,?,?,?,?,?,?,?,?)",
-                       (job, cohort, block, pair_id, assigned, runtime, feature, tool, int(partial)))
-        _owner_file(job).write_text(str(os.getpid()), encoding="ascii")
+            db.execute("INSERT INTO jobs(job,cohort,block,pair_id,arm,runtime,feature,tool,partial,owner) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (job, cohort, block, pair_id, assigned, runtime, feature, tool, int(partial), os.getpid()))
         return job
 
 
 def end_run(job, elapsed_ms):
     with closing(_connect(trial_path())) as db, db:
-        cursor = db.execute("UPDATE jobs SET running=0, elapsed_ms=COALESCE(elapsed_ms,0)+? "
+        cursor = db.execute("UPDATE jobs SET running=0, owner=NULL, elapsed_ms=COALESCE(elapsed_ms,0)+? "
                             "WHERE job=? AND running=1", (elapsed_ms, job))
         if cursor.rowcount != 1:
             raise ValueError("No running job")
-    try:
-        _owner_file(job).unlink()
-    except OSError:
-        pass
 
 
 def _feature(payload):
@@ -414,7 +406,7 @@ def finish_job(name, status, paths=(), *, facade=None, **counts):
     with closing(_connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         current = db.execute("SELECT * FROM jobs WHERE job=?", (job,)).fetchone()
-        if not current or current["evidence"] is not None or (current["running"] and not _killed(job)):
+        if not current or current["evidence"] is not None or (current["running"] and not _killed(current)):
             raise ValueError("Job missing, running or already scored")
         seen = {r[0] for r in db.execute("SELECT sid FROM sessions WHERE job=?", (job,))}
         if sessions and not sessions.issubset(seen):

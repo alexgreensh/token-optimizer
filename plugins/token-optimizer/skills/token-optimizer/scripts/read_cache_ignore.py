@@ -1,8 +1,8 @@
 """Token Optimizer - .contextignore patterns for the Read hook.
 
 Split out of read_cache.py, which is a legacy file over the 1,000-line budget and may only shrink
-(scripts/check_file_size.py). The behaviour is unchanged: the same two files are read, in the same
-order, with the same per-process cache.
+(scripts/check_file_size.py). Each of the two files has its own allowance, so a long project list
+cannot push out the person's global rules.
 """
 from __future__ import annotations
 
@@ -24,28 +24,12 @@ def _load_contextignore_patterns() -> list[str]:
         return _contextignore_cache[cache_key]
 
     patterns: list[str] = []
-
-    project_ignore = Path(".contextignore")
-    if project_ignore.exists():
+    for source in (Path(".contextignore"), runtime_home() / ".contextignore"):
         try:
-            for line in project_ignore.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    patterns.append(line)
-        except OSError:
-            pass
-
-    global_ignore = runtime_home() / ".contextignore"
-    if global_ignore.exists():
-        try:
-            for line in global_ignore.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    patterns.append(line)
-        except OSError:
-            pass
-
-    patterns = patterns[:MAX_CONTEXTIGNORE_PATTERNS]
+            lines = [line.strip() for line in source.read_text(encoding="utf-8").splitlines()]
+        except (OSError, UnicodeError):
+            continue
+        patterns += [line for line in lines if line and not line.startswith("#")][:MAX_CONTEXTIGNORE_PATTERNS]
     _contextignore_cache[cache_key] = patterns
     return patterns
 

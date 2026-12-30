@@ -156,8 +156,24 @@ def test_an_edit_batch_saves_per_batch_and_again_after_a_compaction(tmp_path, sa
 
 
 def test_both_routes_wait_as_long_between_saves(monkeypatch):
-    import hook_checkpoint_fast as fast
+    from hook_state_markers import checkpoint_cooldown_remaining as remaining
     monkeypatch.delenv("TOKEN_OPTIMIZER_CHECKPOINT_COOLDOWN_SECONDS", raising=False)
-    assert fast._cooldown_remaining_s({"last_checkpoint_epoch": 1000}, 1000) == 90 == measure._CHECKPOINT_COOLDOWN_SECONDS
+    assert remaining({"last_checkpoint_epoch": 1000}, 1000) == 90 == measure._CHECKPOINT_COOLDOWN_SECONDS
+    assert remaining({"last_checkpoint_epoch": 1000}, 1089.5) == 0.5
+    assert remaining({"last_checkpoint_time": "1970-01-01T00:16:40Z"}, 1000) == 90
+    assert remaining({"last_checkpoint_time": "yesterday"}, 1000) == 0
     monkeypatch.setenv("TOKEN_OPTIMIZER_CHECKPOINT_COOLDOWN_SECONDS", "11")
-    assert fast._cooldown_remaining_s({"last_checkpoint_epoch": 1000}, 1000) == 11
+    assert remaining({"last_checkpoint_epoch": 1000}, 1000) == 11
+    monkeypatch.setattr(measure.time, "time", lambda: 1000.0)
+    assert measure._checkpoint_cooldown_remaining({"last_checkpoint_epoch": 1000}) == 90, "read once, at start"
+
+
+def test_a_scripts_failed_call_still_counts_as_a_failure():
+    from context_intel import _has_error_signals
+    from hook_state_markers import without_script_result
+    call = {"tool_name": "Bash", "tool_use_id": "toolu_cc_1", "tool_input": {"command": "x"}}
+    failed = without_script_result({**call, "tool_response": "Traceback (most recent call last): secret"})
+    assert failed["script_call_failed"] is True and "secret" not in json.dumps(failed)
+    assert "script_call_failed" not in without_script_result({**call, "tool_response": "all went well here"})
+    for text in ("TypeError: x is not", "3 FAILED, 2 passed", "kernel panic now", "Unhandled exception"):
+        assert _has_error_signals(text)

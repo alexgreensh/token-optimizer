@@ -137,7 +137,7 @@ def _counted_exact_card(model, tier_data, prompt_tokens=None, as_of=None):
             if prompt_tokens is None:
                 return None
             if prompt_tokens > threshold:
-                return long_table[key]
+                return dated_cards.card_on(_measure_facade, key, long_table[key], as_of, long=True)
         return dated_cards.card_on(_measure_facade, key, table[key], as_of)
     for table, long_table, threshold in (
             (_measure_facade.OPENAI_MODEL_PRICING, _measure_facade.OPENAI_LONG_CONTEXT_PRICING, _measure_facade.OPENAI_LONG_CONTEXT_INPUT_THRESHOLD),

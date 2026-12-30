@@ -351,7 +351,8 @@ def _append_receipt(facade, receipt):
     try:
         if hasattr(os, 'fchmod'):
             os.fchmod(fd, 0o600)
-        data = (json.dumps(receipt, sort_keys=True) + '\n').encode()
+        from hook_state_markers import after_cut_line
+        data = (after_cut_line(path) + json.dumps(receipt, sort_keys=True) + '\n').encode()
         if os.write(fd, data) != len(data):
             raise OSError('incomplete receipt')
         os.fsync(fd)

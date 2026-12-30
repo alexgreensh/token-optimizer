@@ -61,7 +61,9 @@ export declare function getCompressionSummary(days?: number): CompressionSummary
  *
  * Another OpenClaw process may append while this one filters, and the rename
  * would drop its line. So whatever arrived since the read is copied across
- * right before the swap.
+ * right before the swap, and once more after it from the old file, which stays
+ * readable while it is open. (Windows cannot replace an open file, so there the
+ * second look is left out and a line logged during the swap itself can be lost.)
  */
 export declare function pruneOldEvents(days?: number): number;
 //# sourceMappingURL=telemetry.d.ts.map

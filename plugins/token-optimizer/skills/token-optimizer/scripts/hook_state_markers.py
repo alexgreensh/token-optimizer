@@ -52,7 +52,20 @@ def without_script_result(payload: dict) -> dict:
     """
     if not is_script_call(payload):
         return payload
-    return {key: value for key, value in payload.items() if key not in ("tool_response", "error")}
+    kept = {key: value for key, value in payload.items() if key not in ("tool_response", "error")}
+    result = payload.get("tool_response")
+    # That the call failed still counts as activity.
+    if payload.get("error") or (isinstance(result, str) and failed_text(result)):
+        kept["script_call_failed"] = True
+    return kept
+
+
+_FAILURE_WORDS = ("error", "Error", "ERROR", "FAIL", "panic", "xception", "raceback")
+
+
+def failed_text(text: str) -> bool:
+    """Whether a tool's output reads like a failure. Finds what context_intel._ERROR_RE finds."""
+    return len(text) >= 10 and any(word in text[:20_000] for word in _FAILURE_WORDS)
 
 
 def read_stdin_json(max_bytes: int = 65536) -> dict:
@@ -558,6 +571,24 @@ def has_edit_since(snapshot_dir: Path, session_id: str, file_path: str, since_ts
 # Ordered subagent counter state (incremental over append-only JSONL log)
 # ---------------------------------------------------------------------------
 
+def after_cut_line(path) -> str:
+    """What to write before a new line: a line break when the last write was cut short.
+
+    Without it the new record joins the broken one, and both are lost.
+    """
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return ""
+    try:
+        os.lseek(fd, -1, os.SEEK_END)
+        return "" if os.read(fd, 1) == b"\n" else "\n"
+    except OSError:  # empty
+        return ""
+    finally:
+        os.close(fd)
+
+
 def append_line(path: Path, line: bytes) -> None:
     """Add one line that writers at the same moment cannot overwrite. May raise OSError.
 
@@ -942,3 +973,16 @@ def checkpoint_cooldown_s() -> float:
         return float(int(os.environ.get("TOKEN_OPTIMIZER_CHECKPOINT_COOLDOWN_SECONDS", "90")))
     except ValueError:
         return 90.0
+
+
+def checkpoint_cooldown_remaining(cache: dict, now: float, cooldown: Optional[float] = None) -> float:
+    """Seconds until the next automatic save may run. Every hook route asks here."""
+    last = cache.get("last_checkpoint_epoch")
+    if not isinstance(last, (int, float)) or last <= 0:
+        try:
+            from datetime import datetime, timezone
+            when = datetime.fromisoformat(str(cache.get("last_checkpoint_time") or "").replace("Z", "+00:00"))
+            last = (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return 0.0
+    return max(0.0, (checkpoint_cooldown_s() if cooldown is None else cooldown) - (now - float(last)))

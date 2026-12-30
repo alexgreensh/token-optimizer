@@ -78,6 +78,15 @@ HELD_MODELS = {"gemini": {"gemini-omni-1.2-flash"}}
 # are listed at 2/10/0.1 "through November 30, 2026" (ai.google.dev pricing).
 DATED_CARDS = {key: [{"before": "2026-12-01", "card": {"input": 2.0, "output": 10.0, "cache_read": 0.1}}]
                for key in ("gemini-4-argon", "gemini-4-carbon")}
+# gpt-5.6-sol cost 4/20 from 2026-08-21 (community.openai.com/t/1391726) "until
+# November 30, 2026" (developers.openai.com pricing, read 2026-12-01), 5/30 before
+# and after. gpt-5.6 is OpenAI's alias for it. Long-prompt rates moved with it.
+_SOL_LIST = {"card": {"input": 5.0, "output": 30.0, "cache_read": 0.5, "cache_write": 6.25},
+             "long_context": {"input": 10.0, "output": 45.0, "cache_read": 1.0, "cache_write": 12.5}}
+_SOL_PROMO = {"card": {"input": 4.0, "output": 20.0, "cache_read": 0.4, "cache_write": 5.0},
+              "long_context": {"input": 8.0, "output": 30.0, "cache_read": 0.8, "cache_write": 10.0}}
+DATED_CARDS.update({key: [{"before": "2026-08-21", **_SOL_LIST}, {"before": "2026-12-01", **_SOL_PROMO}]
+                    for key in ("gpt-5.6", "gpt-5.6-sol")})
 CLAUDE_ID_RE = re.compile(r"^claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?$")
 OPENAI_EXCLUDE_RE = re.compile(
     r"audio|realtime|transcribe|tts|image|search|container|computer-use|^ft:|embedding|moderation|dall-e|whisper")
@@ -360,6 +369,10 @@ def validate(doc: dict) -> list[str]:
     for family in CLAUDE_FAMILY_REPRESENTATIVE:
         if family not in doc["anthropic"]:
             errors.append(f"anthropic family card {family} missing")
+    for section in ("openai_long_context", "gemini_long_context"):
+        for key in set(doc.get(section) or {}) & set(doc.get("dated") or {}):
+            if any("long_context" not in step for step in doc["dated"][key]):
+                errors.append(f"dated.{key}: a step has no long_context card, so long prompts would skip it")
     return errors
 
 
@@ -412,6 +425,7 @@ def history_alarms(old: dict | None, new: dict, today: str | None = None) -> lis
             if step not in new_dated.get(key, []):
                 alarms.append(f"dated.{key}: shipped step before {step.get('before')} changed or removed")
     recorded = set()  # keys whose changed current card is kept by a valid new step
+    recorded_long = {}  # key -> the long-prompt card that step keeps
     for key, steps in new_dated.items():
         shipped = old_dated.get(key, [])
         last = max((s.get("before") or "" for s in shipped), default="")
@@ -432,12 +446,14 @@ def history_alarms(old: dict | None, new: dict, today: str | None = None) -> lis
                 alarms.append(f"dated.{key}: new step before {before} is not after the shipped steps")
             else:
                 recorded.add(key)
+                recorded_long[key] = step.get("long_context")
     for section in ("anthropic", "anthropic_long_context", "openai", "openai_long_context", "gemini", "gemini_long_context"):
         for key, before in (old.get(section) or {}).items():
             after = (new.get(section) or {}).get(key)
             if after is None or after == before:
                 continue  # a removal is guard()'s alarm
-            kept = "long_context" not in section and section != "anthropic" and key in recorded
+            kept = (section in ("openai", "gemini") and key in recorded
+                    or section in ("openai_long_context", "gemini_long_context") and recorded_long.get(key) == before)
             if not kept:
                 alarms.append(f"{section}.{key}: current card changed with no verified effective day; "
                               "past usage would be repriced")
@@ -496,9 +512,10 @@ def render_ts(doc: dict) -> str:
         f"{table(('anthropic_long_context',))}\n"
         "};\n\n"
         "// Cards in force before a dated price step, by usage day (UTC).\n"
-        "export const GENERATED_DATED_PRICING: Record<string, { before: string; card: ModelPricing }[]> = {\n"
+        "export const GENERATED_DATED_PRICING: Record<string, { before: string; card: ModelPricing; longContext?: ModelPricing }[]> = {\n"
         + "".join(f"  {json.dumps(k)}: [" + ", ".join(
-            f"{{ before: {json.dumps(s['before'])}, card: {per_token(s['card'])} }}" for s in steps) + "],\n"
+            f"{{ before: {json.dumps(s['before'])}, card: {per_token(s['card'])}"
+            + (f", longContext: {per_token(s['long_context'])}" if "long_context" in s else "") + " }" for s in steps) + "],\n"
             for k, steps in doc["dated"].items())
         + "};\n"
     )

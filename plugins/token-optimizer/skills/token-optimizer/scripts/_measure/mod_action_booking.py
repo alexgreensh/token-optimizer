@@ -11,10 +11,11 @@ _USAGE = ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_cre
 
 
 def _append(path, row):
+    from hook_state_markers import after_cut_line
     flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0)
     fd = os.open(str(path), flags, 0o600)
     with os.fdopen(fd, 'a', encoding='utf-8') as stream:
-        stream.write(json.dumps(row, separators=(',', ':'), allow_nan=False) + '\n')
+        stream.write(after_cut_line(path) + json.dumps(row, separators=(',', ':'), allow_nan=False) + '\n')
 
 
 def _identity(event):

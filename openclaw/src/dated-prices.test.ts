@@ -40,8 +40,20 @@ test("a past saving keeps the card of its own day, whatever the clock says", () 
     if (before === undefined) delete process.env.TOKEN_OPTIMIZER_PRICING_AS_OF; else process.env.TOKEN_OPTIMIZER_PRICING_AS_OF = before;
   }
 });
-test("Claude and GPT events ignore the day", () => {
-  for (const model of ["claude-opus-5-5", "claude-sonnet-4-5", "gpt-5.4", "gpt-5.6-sol"]) {
+test("gpt-5.6-sol keeps the price of its own day, for short and long prompts", () => {
+  const long = { input: 1_000_000, output: 100_000, cacheRead: 0, cacheWrite: 0 };
+  for (const model of ["gpt-5.6-sol", "gpt-5.6"]) {
+    // Short, 100K per class. Promo: 0.1 * (4 + 20 + 0.4). Standard: 0.1 * (5 + 30 + 0.5).
+    // Long, 1M in and 100K out. Promo: 8 + 0.1 * 30. Standard: 10 + 0.1 * 45.
+    for (const [day, short, over] of [["2026-08-20", 3.55, 14.5], ["2026-08-21", 2.44, 11], ["2026-11-30", 2.44, 11], ["2026-12-01", 3.55, 14.5]] as const) {
+      expect(calculateCost(tokens, model, undefined, undefined, day)).toBeCloseTo(short, 9);
+      expect(calculateCost(long, model, undefined, undefined, day)).toBeCloseTo(over, 9);
+    }
+    expect(calculateCost(long, model, undefined, undefined, null)).toBeCloseTo(11, 9);
+  }
+});
+test("events of a model with no dated step ignore the day", () => {
+  for (const model of ["claude-opus-5-5", "claude-sonnet-4-5", "gpt-5.4", "gpt-5.6-terra"]) {
     const at = (when?: unknown) => JSON.stringify(priceSavingsEvent(1e6, "tool_archive", { model }, dir(), "input", when));
     for (const when of ["2026-11-30T00:00:00Z", "2026-12-01T00:00:00Z", "garbage"]) expect(at(when)).toBe(at());
   }

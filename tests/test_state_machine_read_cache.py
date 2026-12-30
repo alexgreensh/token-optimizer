@@ -201,3 +201,17 @@ def test_compaction_scan_crash_safety_reset_before_cursor(tmp_path):
     assert found3 is False
     assert len(resets) == 2
     store.close()
+
+
+def test_a_long_project_ignore_list_keeps_the_global_one(tmp_path, monkeypatch):
+    import read_cache_ignore as ignore
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".contextignore").write_text("*.secret\n", encoding="utf-8")
+    lines = [f"p{n}" for n in range(ignore.MAX_CONTEXTIGNORE_PATTERNS + 1)]
+    (tmp_path / ".contextignore").write_text("\n".join(["# note", *lines]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ignore, "runtime_home", lambda: home)
+    monkeypatch.setattr(ignore, "_contextignore_cache", {})
+    assert ignore._is_contextignored("/x/a.secret")
+    assert ignore._is_contextignored(lines[-2]) and not ignore._is_contextignored(lines[-1])

@@ -28,6 +28,7 @@ import time
 
 import path_privacy
 from hook_io import read_stdin_hook_input
+from hook_state_markers import failed_text
 from session_store import SessionStore
 
 _OUTPUT_THRESHOLD = 8192  # Only summarize outputs >= 8K chars
@@ -274,10 +275,7 @@ def _extract_decisions(text: str, store: SessionStore) -> None:
 
 def _has_error_signals(text: str) -> bool:
     """Quick check for error indicators in tool output."""
-    if len(text) < 10:
-        return False
-    sample = text[:20_000]
-    return bool(_ERROR_RE.search(sample))
+    return failed_text(text)
 
 
 def handle_post_tool_use(hook_input: dict | None = None, store=None) -> None:
@@ -322,6 +320,7 @@ def handle_post_tool_use(hook_input: dict | None = None, store=None) -> None:
                 if tool_name in ("Bash", "PowerShell") and isinstance(tool_input, dict):
                     command = tool_input.get("command", "")
                 has_error = _has_error_signals(tool_response) if isinstance(tool_response, str) else False
+                has_error = has_error or hook_input.get("script_call_failed") is True
                 log_tool_use(store, tool_name, command=command, has_error=has_error)
             except Exception:
                 pass

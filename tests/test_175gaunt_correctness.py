@@ -554,78 +554,21 @@ class TestPricingValues:
         assert rates["cache_write"] == 25.0
         assert rates["output"] == 75.0
 
-    def test_gpt56_sol_standard_short_context_rates(self, monkeypatch):
-        """gpt-5.6-sol STANDARD (post-promo) short-context rates."""
-        monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-11-22")
-        m._apply_gpt56_sol_promo_pricing()
+    def test_gpt56_sol_standard_short_context_rates(self):
+        """gpt-5.6-sol current short-context rates."""
         rates = m.OPENAI_MODEL_PRICING["gpt-5.6-sol"]
         assert rates["input"] == 5.0
         assert rates["cache_read"] == 0.50
         assert rates["cache_write"] == 6.25
         assert rates["output"] == 30.0
 
-    def test_gpt56_sol_standard_long_context_rates(self, monkeypatch):
-        """gpt-5.6-sol STANDARD (post-promo) long-context rates."""
-        monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-11-22")
-        m._apply_gpt56_sol_promo_pricing()
+    def test_gpt56_sol_standard_long_context_rates(self):
+        """gpt-5.6-sol current long-context rates."""
         rates = m.OPENAI_LONG_CONTEXT_PRICING["gpt-5.6-sol"]
         assert rates["input"] == 10.0
         assert rates["cache_read"] == 1.0
         assert rates["cache_write"] == 12.50
         assert rates["output"] == 45.0
-
-    def test_gpt56_sol_promo_short_context_rates(self, monkeypatch):
-        """gpt-5.6-sol PROMO short-context rates (active before 2026-11-21)."""
-        monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-09-14")
-        m._apply_gpt56_sol_promo_pricing()
-        rates = m.OPENAI_MODEL_PRICING["gpt-5.6-sol"]
-        assert rates["input"] == 4.0
-        assert rates["cache_read"] == 0.40
-        assert rates["cache_write"] == 5.0
-        assert rates["output"] == 20.0
-
-    def test_gpt56_sol_promo_long_context_rates(self, monkeypatch):
-        """gpt-5.6-sol PROMO long-context rates."""
-        monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-09-14")
-        m._apply_gpt56_sol_promo_pricing()
-        rates = m.OPENAI_LONG_CONTEXT_PRICING["gpt-5.6-sol"]
-        assert rates["input"] == 8.0
-        assert rates["cache_read"] == 0.80
-        assert rates["cache_write"] == 10.0
-        assert rates["output"] == 30.0
-
-    def test_sol_promo_reverts_on_exact_date(self, monkeypatch):
-        """MEDIUM: on 2026-11-21 exactly, the promo is NO LONGER active
-        (the gate is ``d < _GPT56_SOL_PROMO_UNTIL``, strict less-than)."""
-        monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-11-21")
-        result = m._apply_gpt56_sol_promo_pricing()
-        assert result is False, "Promo should be inactive on 2026-11-21 (strict <)"
-        assert m.OPENAI_MODEL_PRICING["gpt-5.6-sol"]["input"] == 5.0
-        assert m.OPENAI_MODEL_PRICING["gpt-5.6-sol"]["output"] == 30.0
-
-    def test_sol_promo_active_day_before_revert(self, monkeypatch):
-        """MEDIUM: on 2026-11-20, the promo is still active."""
-        monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-11-20")
-        result = m._apply_gpt56_sol_promo_pricing()
-        assert result is True, "Promo should be active on 2026-11-20"
-        assert m.OPENAI_MODEL_PRICING["gpt-5.6-sol"]["input"] == 4.0
-        assert m.OPENAI_MODEL_PRICING["gpt-5.6-sol"]["output"] == 20.0
-
-    def test_sol_promo_uses_dated_mechanism_not_bare_constant(self):
-        """MEDIUM: the promo reversion is driven by _GPT56_SOL_PROMO_UNTIL
-        (a datetime), not a bare boolean constant."""
-        assert isinstance(m._GPT56_SOL_PROMO_UNTIL, datetime)
-        assert m._GPT56_SOL_PROMO_UNTIL.tzinfo == timezone.utc
-        assert m._GPT56_SOL_PROMO_UNTIL.year == 2026
-        assert m._GPT56_SOL_PROMO_UNTIL.month == 11
-        assert m._GPT56_SOL_PROMO_UNTIL.day == 21
-
-    def test_sol_promo_is_idempotent(self, monkeypatch):
-        """Guard: calling _apply_gpt56_sol_promo_pricing multiple times is safe."""
-        monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-09-14")
-        m._apply_gpt56_sol_promo_pricing()
-        m._apply_gpt56_sol_promo_pricing()
-        assert m.OPENAI_MODEL_PRICING["gpt-5.6-sol"]["input"] == 4.0
 
     def test_long_context_threshold_is_272k(self):
         """Guard: the OpenAI long-context input threshold."""

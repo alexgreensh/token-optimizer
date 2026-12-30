@@ -6,5 +6,6 @@ export declare const GENERATED_ANTHROPIC_LONG_CONTEXT_PRICING: Record<string, Mo
 export declare const GENERATED_DATED_PRICING: Record<string, {
     before: string;
     card: ModelPricing;
+    longContext?: ModelPricing;
 }[]>;
 //# sourceMappingURL=prices.generated.d.ts.map

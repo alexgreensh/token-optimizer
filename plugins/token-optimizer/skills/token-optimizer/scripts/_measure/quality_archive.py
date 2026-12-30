@@ -4275,14 +4275,9 @@ def _read_quality_cache(cache_path):
 def _checkpoint_cooldown_remaining(result):
     """Return remaining cooldown seconds before another checkpoint may fire."""
     _measure_facade = _compat.facade()
-    last_epoch = result.get("last_checkpoint_epoch")
-    if not last_epoch:
-        return 0
-    try:
-        remaining = int(last_epoch + _measure_facade._CHECKPOINT_COOLDOWN_SECONDS - _measure_facade.time.time())
-    except (TypeError, ValueError):
-        return 0
-    return max(0, remaining)
+    from hook_state_markers import checkpoint_cooldown_remaining
+    return checkpoint_cooldown_remaining(
+        result, _measure_facade.time.time(), _measure_facade._CHECKPOINT_COOLDOWN_SECONDS)
 
 
 def _record_checkpoint_metadata(result, cache_path, trigger, checkpoint_path, *, fill_pct=None, quality_score=None):

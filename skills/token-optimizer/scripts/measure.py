@@ -731,24 +731,6 @@ OPENAI_LONG_CONTEXT_PRICING = {
 }
 OPENAI_LONG_CONTEXT_INPUT_THRESHOLD = 272_000
 
-# --- gpt-5.6-sol promotional pricing (date-gated) -------------------------------
-# OpenAI documents the $4/$20 rate as "available at least through November 21, 2026."
-# The canonical OPENAI_MODEL_PRICING / OPENAI_LONG_CONTEXT_PRICING literals above hold
-# the STANDARD card ($5/$30); while the promo window is open we swap the promo card in
-# so dollar savings stay accurate today AND flip back automatically after 2026-11-21
-# with no manual edit. Mirrors _apply_sonnet_intro_pricing (same _pricing_as_of gate).
-_GPT56_SOL_STANDARD = {"input": 5.0, "cache_read": 0.50, "cache_write": 6.25, "output": 30.0}
-_GPT56_SOL_PROMO = {"input": 4.0, "cache_read": 0.40, "cache_write": 5.0, "output": 20.0}
-_GPT56_SOL_LC_STANDARD = {"input": 10.0, "cache_read": 1.0, "cache_write": 12.50, "output": 45.0}
-_GPT56_SOL_LC_PROMO = {"input": 8.0, "cache_read": 0.80, "cache_write": 10.0, "output": 30.0}
-_GPT56_SOL_PROMO_UNTIL = datetime(2026, 11, 21, tzinfo=timezone.utc)
-
-
-_apply_gpt56_sol_promo_pricing = _measure_compat.bind(_measure_providers['pricing']._apply_gpt56_sol_promo_pricing, __name__, defaults=(None,))
-
-
-_apply_gpt56_sol_promo_pricing()
-
 GEMINI_MODEL_PRICING = {
     # Prices per 1M tokens from ai.google.dev/gemini-api/docs/pricing (May 2026).
     "gemini-3.6-flash": {"input": 1.50, "cache_read": 0.15, "output": 7.50},  # released 2026-07-21; 17% output cut vs 3.5-flash
@@ -790,8 +772,7 @@ _bundled_prices_path = _measure_compat.bind(_measure_providers['pricing']._bundl
 _clean_price_cards = _measure_compat.bind(_measure_providers['pricing']._clean_price_cards, __name__)
 
 
-_PROMO_MANAGED_OPENAI_KEYS = frozenset({"gpt-5.6-sol"})
-DATED_PRICES = {}  # model -> [{"before": day, "card": rates}], from prices.json "dated"
+DATED_PRICES = {}  # model -> [{"before": day, "card": rates, "long_context": rates}], from prices.json "dated"
 
 _apply_bundled_prices = _measure_compat.bind(_measure_providers['pricing']._apply_bundled_prices, __name__, defaults=(None,))
 

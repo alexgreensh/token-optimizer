@@ -2,6 +2,9 @@ import {
   existsSync,
   mkdirSync,
   copyFileSync,
+  openSync,
+  readSync,
+  closeSync,
   readdirSync,
   lstatSync,
   writeFileSync,
@@ -84,7 +87,16 @@ export function migrateLegacyDataDir(
     if (existsSync(join(target, MARKER))) return false;
 
     let copied = 0;
-    copied += copyDatabase(legacy, target, "trends.db");
+    const failed: string[] = [];
+    // One database that cannot be copied must not keep the others behind.
+    const copy = (from: string, to: string, name: string): void => {
+      try {
+        copied += copyDatabase(from, to, name);
+      } catch (err) {
+        failed.push(`${name} (${err instanceof Error ? err.message : String(err)})`);
+      }
+    };
+    copy(legacy, target, "trends.db");
 
     const legacySessions = join(legacy, "sessions");
     if (isRealDirectory(legacySessions)) {
@@ -96,10 +108,11 @@ export function migrateLegacyDataDir(
         // and an already-scoped subdirectory means a newer layout is present.
         if (!entry.endsWith(".db")) continue;
         if (!isRealFile(join(legacySessions, entry))) continue;
-        copied += copyDatabase(legacySessions, targetSessions, entry);
+        copy(legacySessions, targetSessions, entry);
       }
     }
 
+    if (failed.length) throw new Error(`not copied: ${failed.join(", ")}`);
     writeMarker(target);
 
     if (copied > 0) {
@@ -140,19 +153,45 @@ export function migrateLegacyDataDir(
 function copyDatabase(srcDir: string, destDir: string, name: string): number {
   // Skip the whole set if the destination DB is already there; a rerun must
   // never clobber data that is newer than the legacy copy.
-  if (existsSync(join(destDir, name))) return 0;
   if (!isRealFile(join(srcDir, name))) return 0;
+  const existing = join(destDir, name);
+  if (existsSync(existing)) {
+    if (isDatabase(existing)) return 0;
+    // Cut short by an older version: set aside, never deleted.
+    renameSync(existing, `${existing}.damaged-${Date.now()}`);
+  }
+  // With no database beside them these belong to an earlier try. SQLite would replay
+  // them into the copy.
+  for (const suffix of ["-wal", "-shm"]) rmSync(`${existing}${suffix}`, { force: true });
 
-  let mainCopied = 0;
+  // The files are copied one by one, so a session still writing would leave a set that
+  // does not belong together. Copy again until nothing changed meanwhile.
+  for (let tries = 1; ; tries++) {
+    const before = fingerprint(srcDir, name);
+    const mainTmp = copySet(srcDir, destDir, name);
+    if (fingerprint(srcDir, name) === before) {
+      renameSync(mainTmp, existing);
+      return 1;
+    }
+    rmSync(mainTmp, { force: true });
+    if (tries === 3) throw new Error("still being written to");
+  }
+}
+
+/** Put the sidecars in place and the database under a temp name, which is returned. */
+function copySet(srcDir: string, destDir: string, name: string): string {
   for (const suffix of SQLITE_SET) {
     const src = join(srcDir, `${name}${suffix}`);
     const dest = join(destDir, `${name}${suffix}`);
-    if (!isRealFile(src)) continue;
+    if (!isRealFile(src)) {
+      rmSync(dest, { force: true });
+      continue;
+    }
     const tmp = `${dest}.tmp-${process.pid}`;
     try {
       copyFileSync(src, tmp);
+      if (suffix === "") return tmp;
       renameSync(tmp, dest);
-      if (suffix === "") mainCopied = 1;
     } catch (err) {
       try {
         rmSync(tmp, { force: true });
@@ -162,7 +201,36 @@ function copyDatabase(srcDir: string, destDir: string, name: string): number {
       throw err;
     }
   }
-  return mainCopied;
+  throw new Error("the database is gone");
+}
+
+/** Changes whenever the database or its write-ahead log does. */
+function fingerprint(dir: string, name: string): string {
+  return ["", "-wal"]
+    .map((suffix) => {
+      try {
+        const st = lstatSync(join(dir, `${name}${suffix}`));
+        return `${st.size}:${st.mtimeMs}`;
+      } catch {
+        return "none";
+      }
+    })
+    .join("|");
+}
+
+/** False for an empty or cut-short file. Anything unreadable counts as a database, to leave it alone. */
+function isDatabase(path: string): boolean {
+  try {
+    const head = Buffer.alloc(16);
+    const fd = openSync(path, "r");
+    try {
+      return readSync(fd, head, 0, 16, 0) === 16 && head.toString("latin1") === "SQLite format 3\0";
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return true;
+  }
 }
 
 /** A lock older than this is assumed to belong to a process that died. */

@@ -151,7 +151,8 @@ def snapshot_hash(items_by_component):
 
 def _append(path, record):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    line = json.dumps(record, sort_keys=True) + "\n"
+    from hook_state_markers import after_cut_line
+    line = after_cut_line(path) + json.dumps(record, sort_keys=True) + "\n"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         os.write(fd, line.encode("utf-8"))
@@ -373,15 +374,31 @@ def _read_baseline(path):
 def capture_install_baseline(data_dir, snapshot, ts):
     """Write the per-component install baseline once. Never recaptured: an
     existing baseline is left untouched and False is returned (HISTORY rule 8)."""
+    from hook_provenance import _acquire, _unlock
     path = os.path.join(str(data_dir), BASELINE_FILE)
     os.makedirs(str(data_dir), exist_ok=True)
+    if os.path.lexists(path) and _read_baseline(path):
+        return False
+    # Repair and the no-hard-link route replace the file, so only one writer may look and then write.
+    fd = _acquire(os.path.join(str(data_dir), ".structural_baseline.lock"), 2.0, busy=False, nofollow=True)
+    if fd is False:
+        return False  # the next tick finds what the other writer left
+    try:
+        return _publish_baseline(data_dir, path, snapshot, ts)
+    finally:
+        if fd is not None:
+            _unlock(fd)
+            os.close(fd)
+
+
+def _publish_baseline(data_dir, path, snapshot, ts):
     damaged = os.path.lexists(path)
     if damaged:
         if _read_baseline(path):
             return False
         # A write cut short by an older version. The first history row is from the same tick.
         first = next((r for r in _read_jsonl(os.path.join(str(data_dir), HISTORY_FILE))
-                      if isinstance(r.get("components"), dict)), None)
+                      if isinstance(r, dict) and isinstance(r.get("components"), dict)), None)
         if first:
             snapshot, ts = first["components"], first.get("ts") or ts
     fd, temp = tempfile.mkstemp(prefix=".structural_baseline.", suffix=".tmp", dir=data_dir)

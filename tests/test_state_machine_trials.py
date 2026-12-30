@@ -54,7 +54,27 @@ def test_a_killed_trial_can_be_scored_or_run_again_but_never_counts_as_clean(tmp
     assert holdout.start_job("rerun", **details) == rerun
     holdout.end_run(rerun, 5)
     assert (row(rerun)["running"], row(rerun)["partial"]) == (0, 1)
-    assert not holdout._owner_file(rerun).exists()
+    assert row(rerun)["owner"] is None
+
+
+def test_the_owner_of_a_trial_lives_and_goes_with_its_run(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"))
+    import holdout
+    db_path = tmp_path / "trials.db"
+    monkeypatch.setattr(holdout, "trial_path", lambda: db_path)
+    with holdout.closing(holdout.sqlite3.connect(db_path)) as db, db:  # as 5.13.90 made it
+        db.executescript(holdout._TRIAL_SCHEMA.replace(", owner INTEGER", ""))
+    details = dict(project="p", family="f", model="m", effort="high", context="200k", feature="bash")
+
+    def owner():
+        with holdout.closing(holdout._connect(db_path)) as db:
+            return db.execute("SELECT running, owner FROM jobs").fetchone()[:]
+
+    for _run in range(2):
+        job = holdout.start_job("one", **details)
+        assert owner() == (1, holdout.os.getpid())
+        holdout.end_run(job, 5)
+        assert owner() == (0, None)
 
 
 def test_a_trial_that_ends_normally_stays_clean(tmp_path, monkeypatch):

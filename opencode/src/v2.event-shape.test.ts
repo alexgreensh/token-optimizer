@@ -98,6 +98,24 @@ describe("V2 events as OpenCode 2.x sends them", () => {
   });
 });
 
+test("a compaction is billed to the model it names, under either field name", async () => {
+  for (const model of [{ id: "ran-it" }, { modelID: "ran-it" }]) {
+    const dir = `${process.env.TMPDIR || "/tmp"}/to-event-shape-${crypto.randomUUID()}`;
+    const { ctx, controller } = ctxFor(dir);
+    const cleanup = await setupV2(ctx);
+    const created = Date.UTC(2026, 11, 29, 7, 0, 0);
+    controller.emit({ id: "c1", created, type: "session.created", data: { sessionID: "ses_c", model: { id: "chat" } } });
+    controller.emit({ id: "e1", created, type: "session.compaction.ended", data: { sessionID: "ses_c", model, cost: 0.2, tokens: { input: 5, output: 2 } } });
+    controller.emit({ id: "i1", created, type: "session.idle", data: { sessionID: "ses_c" } });
+    await new Promise((r) => setTimeout(r, 60));
+    await cleanup?.();
+    const db = new Database(`${dir}/trends.db`, { readonly: true });
+    const row = db.query("SELECT daily_usage_json FROM session_log WHERE session_id = ?").get("ses_c") as any;
+    db.close();
+    expect(Object.keys(JSON.parse(row.daily_usage_json)["2026-12-29"] ?? {})).toEqual(["ran-it"]);
+  }
+});
+
 /** Run one session with these model sources and return the models its usage was stored under. */
 async function modelsBilled(from: { created?: object; request?: object; selected?: object }): Promise<string[]> {
   const dir = `${process.env.TMPDIR || "/tmp"}/to-event-shape-${crypto.randomUUID()}`;

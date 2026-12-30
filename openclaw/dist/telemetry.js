@@ -202,7 +202,9 @@ function getCompressionSummary(days = 30) {
  *
  * Another OpenClaw process may append while this one filters, and the rename
  * would drop its line. So whatever arrived since the read is copied across
- * right before the swap.
+ * right before the swap, and once more after it from the old file, which stays
+ * readable while it is open. (Windows cannot replace an open file, so there the
+ * second look is left out and a line logged during the swap itself can be lost.)
  */
 function pruneOldEvents(days = 90) {
     if (!fs.existsSync(TELEMETRY_PATH))
@@ -235,8 +237,24 @@ function pruneOldEvents(days = 90) {
             encoding: "utf8",
             mode: 0o600,
         });
-        fs.appendFileSync(tmp, fs.readFileSync(TELEMETRY_PATH).subarray(content.length));
-        fs.renameSync(tmp, TELEMETRY_PATH);
+        const old = process.platform === "win32" ? null : fs.openSync(TELEMETRY_PATH, "r");
+        try {
+            const now = fs.readFileSync(old ?? TELEMETRY_PATH);
+            fs.appendFileSync(tmp, now.subarray(content.length));
+            fs.renameSync(tmp, TELEMETRY_PATH);
+            if (old !== null) {
+                const late = Buffer.alloc(Math.max(0, fs.fstatSync(old).size - now.length));
+                if (late.length) {
+                    fs.readSync(old, late, 0, late.length, now.length);
+                    fs.appendFileSync(TELEMETRY_PATH, late);
+                }
+            }
+        }
+        finally {
+            if (old !== null)
+                fs.closeSync(old);
+            fs.rmSync(tmp, { force: true });
+        }
         return dropped;
     }
     catch {

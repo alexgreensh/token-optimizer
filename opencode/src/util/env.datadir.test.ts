@@ -251,6 +251,48 @@ test("REGRESSION: a migration cut short before its WAL is retried, not taken as 
   expect(readFileSync(obstacle, "utf8")).toBe("UNCHECKPOINTED");
 });
 
+test("REGRESSION: a cut-short database at the new place is replaced and set aside", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-damaged-"));
+  const project = seedLegacy(root);
+  const target = join(root, "global", "token-optimizer");
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "trends.db"), "SQLite for");
+  writeFileSync(join(target, "trends.db-wal"), "LEFT OVER");
+
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
+  expect(existsSync(join(target, "trends.db-wal"))).toBe(false);
+  const aside = readdirSync(target).filter((name) => name.startsWith("trends.db.damaged-"));
+  expect(aside.map((name) => readFileSync(join(target, name), "utf8"))).toEqual(["SQLite for"]);
+});
+
+test("REGRESSION: a real database at the new place is never replaced", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-real-"));
+  const project = seedLegacy(root);
+  const target = join(root, "global", "token-optimizer");
+  mkdirSync(target, { recursive: true });
+  const real = "SQLite format 3\0 and more";
+  writeFileSync(join(target, "trends.db"), real);
+
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true); // the session still moves
+  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe(real);
+});
+
+test("REGRESSION: one database that cannot be copied does not keep the others behind", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-one-"));
+  const project = seedLegacy(root, { wal: true });
+  const target = join(root, "global", "token-optimizer");
+  const obstacle = join(target, "trends.db-wal");
+  mkdirSync(obstacle, { recursive: true });
+
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
+  expect(readFileSync(join(target, "sessions", SLUG, "abc.db"), "utf8")).toBe("SESSION");
+
+  rmdirSync(obstacle);
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
+});
+
 test("migration runs at most once and never clobbers newer data", () => {
   const root = mkdtempSync(join(tmpdir(), "to-migrate-once-"));
   const project = seedLegacy(root);

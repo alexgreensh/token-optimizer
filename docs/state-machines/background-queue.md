@@ -6,8 +6,9 @@ This map covers background job claims and receipts, Bash coverage counters, and 
 
 | Store | Location and access |
 |---|---|
-| `.bg-worker.lease` | Snapshot `session-store` directory. `hook_bg_queue.py` claims with exclusive creation, writes pid and timestamp, checks liveness, and releases. |
-| Queue records | Snapshot `session-store/.bg-queue` directory. Producers publish `<id>.<pid>.writing` to `<id>.pending` with replace. The worker removes handled records or quarantines invalid ones as `<id>.failed` with an optional `<id>.failed.err` note. |
+| `.bg-worker.lock` | Snapshot `session-store` directory. A system file lock the one worker holds for as long as it lives. The file stays. |
+| `.bg-worker.lease` | Beside it. Written by the lock's holder with pid and timestamp: it tells producers a worker runs, and keeps out workers of an older version, or any other on a disk without locks. |
+| Queue records | Snapshot `session-store/.bg-queue` directory. Producers publish `<id>.<pid>.writing` to `<id>.pending` with replace. The worker removes handled records or quarantines invalid ones as `<id>.failed` with an optional `<id>.failed.err` note. `.last-error` names the latest unexpected error of a job that is kept for another try. `.swept` dates the last clean-up. |
 | `bg_job_receipts` | Snapshot `trends.db` SQLite table. Worker inserts the receipt keyed by event ID in the same transaction as the `savings_events` row. |
 | `bash_coverage` | Snapshot `trends.db` SQLite table. `coverage_funnel.py` inserts one counter per call from PostToolUse or the background worker. `coverage_report.py` reads it for reporting. |
 | `structure_funnel.jsonl` | Snapshot `diagnostics` directory. The PreToolUse Read hook in `read_cache.py` emits a decision via `_measure/structure_funnel.py`. Its replay summarizes supplied records against transcript results. |
@@ -17,7 +18,7 @@ This map covers background job claims and receipts, Bash coverage counters, and 
 ## States
 
 - A version-1 queue record carries runtime, session ID, generation, sequence, event ID, kind, payload and timestamp. Publication caps the encoded record at 262,144 bytes. A record is staged, pending, applying, acknowledged by a savings receipt, removed, or failed.
-- A lease is absent, active for a live pid with age under 30 seconds, or reclaimable. A worker runs against a 15-second monotonic deadline. Individual jobs can outlast a drain slice.
+- A worker owns the queue while it holds the lock. Its lease is absent, active for a live pid with age under 30 seconds, or reclaimable by the next lock holder. A worker runs against a 15-second monotonic deadline. Individual jobs can outlast a drain slice.
 - Bash coverage records one of `error_or_short`, `already_compressed`, `not_read_only`, `under_10pct` or `compressed`. Classification considers 100 characters for short output and a 10% minimum removed share in replay.
 - Structure funnel tracks hook entry, state lookup, metadata and range checks, eligibility, output emission and event write. Delivery evidence is computed by matching a short tool result in a transcript. Duplicate keys are counted as ambiguous and excluded from the stage totals.
 
@@ -92,8 +93,8 @@ stateDiagram-v2
 ## Concurrency Behavior
 
 - A producer can publish without spawning. Eligible ephemeral environments drain inline. Saturation can trigger inline work at 32 pending files when allowed. Inline drain uses a 40 ms hook budget or two seconds outside hooks. The budget is checked between jobs.
-- Multiple producers can race to spawn before the worker publishes its claim. The worker claims before applying. Reclaiming moves the stale lease aside and puts it back if another worker replaced it meanwhile (`tests/test_state_machine_background_queue.py::test_reclaiming_a_stale_lease_puts_back_one_that_replaced_it`). The owner renews its lease before each pass, so the 30-second age rule reaches a live owner only if one pass runs that long. Savings transactions deduplicate even if two workers apply the same ID.
-- Default drain selects at most 128 files before ordering the selected batch. The worker rechecks pending work after release to catch a producer that observed the active claim.
+- Multiple producers can race to spawn before the worker publishes its claim. The worker claims before applying. Reclaiming moves the stale lease aside and puts it back if another worker replaced it meanwhile (`tests/test_state_machine_background_queue.py::test_reclaiming_a_stale_lease_puts_back_one_that_replaced_it`). A pass longer than 30 seconds makes the lease look stale, but the lock still keeps a second worker out (`tests/test_state_machine_background_queue.py::test_a_long_pass_does_not_let_a_second_worker_in`). A worker that hangs ends itself after 600 seconds, which frees the lock. Savings transactions deduplicate even if two workers apply the same ID.
+- Default drain selects at most 128 files before ordering the selected batch. The worker rechecks pending work after release to catch a producer that observed the active claim. A job published during its last idle pass gets its turn too (`tests/test_state_machine_background_queue.py::test_a_job_published_in_the_last_idle_pass_still_runs`).
 - Bash coverage uses a zero SQLite timeout and drops diagnostics on contention. Its successful writes sample pruning with a 16-bit random value divisible by 200, removing rows older than 120 days. Structure funnel opens in append mode, and replay excludes ambiguous duplicate keys within the supplied session.
 
 ## Lifecycle Events

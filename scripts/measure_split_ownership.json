@@ -8,7 +8,6 @@
         1
       ],
       "symbols": [
-        "_apply_gpt56_sol_promo_pricing",
         "_cost_from_model_breakdown",
         "_get_model_cost"
       ]
@@ -2853,7 +2852,6 @@
         5
       ],
       "symbols": [
-        "_apply_gpt56_sol_promo_pricing",
         "_get_model_cost",
         "_normalize_openai_model_name",
         "_quality_curve_for_model"
@@ -5256,17 +5254,6 @@
           "signature": "def _apply_sonnet_intro_pricing(as_of=None):",
           "global_declarations": [],
           "sha256": "b956e0ec2a82c04a50923b7efe06d05cbb673b1814060336cc5ff2d05ab1adcb"
-        },
-        {
-          "name": "_apply_gpt56_sol_promo_pricing",
-          "module": "pricing",
-          "lane": 1,
-          "start": 1361,
-          "end": 1378,
-          "kind": "FunctionDef",
-          "signature": "def _apply_gpt56_sol_promo_pricing(as_of=None):",
-          "global_declarations": [],
-          "sha256": "b7aaace24b82e3baf364be9b073784134a6c017ef4a22984b31df38d60b3c1cf"
         },
         {
           "name": "_bundled_prices_path",

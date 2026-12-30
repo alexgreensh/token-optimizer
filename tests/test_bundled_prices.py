@@ -401,11 +401,19 @@ def test_refresh_guard_trips_on_zeroed_or_dropped_rates_and_long_context():
     assert refresh_prices.guard(old, long_gone)
 
 
-def test_loader_leaves_the_promo_card_to_its_date_switch(tmp_path, restore_tables):
-    before = dict(measure.OPENAI_MODEL_PRICING["gpt-5.6-sol"])
-    path = _write(tmp_path, _doc(openai={"gpt-5.6-sol": {"input": 99.0, "output": 99.0}}))
+def test_loader_reads_the_long_prompt_card_of_a_dated_step(tmp_path, restore_tables, monkeypatch):
+    monkeypatch.setattr(measure, "DATED_PRICES", {})
+    step = {"before": "2026-12-01", "card": {"input": 4.0, "output": 20.0}, "long_context": {"input": 8.0, "output": 30.0}}
+    path = _write(tmp_path, {**_doc(), "dated": {"gpt-8": [step], "gpt-9": [{**step, "long_context": {"input": -1, "output": 1}}]}})
     assert measure._apply_bundled_prices(path) is True
-    assert measure.OPENAI_MODEL_PRICING["gpt-5.6-sol"] == before
+    assert measure.DATED_PRICES["gpt-8"][0]["long_context"] == {"input": 8.0, "output": 30.0, "cache_read": 8.0}
+    assert "long_context" not in measure.DATED_PRICES["gpt-9"][0]  # a malformed card is dropped, the step stays
+
+
+def test_a_dated_step_without_its_long_prompt_card_is_refused():
+    doc = _doc(openai_long_context={"gpt-8": {"input": 8.0, "output": 30.0}})
+    doc["dated"] = {"gpt-8": [{"before": "2026-12-01", "card": {"input": 4.0, "output": 20.0}}]}
+    assert any("dated.gpt-8" in error for error in refresh_prices.validate(doc))
 
 
 def test_refresh_drops_an_absurd_card_instead_of_failing():

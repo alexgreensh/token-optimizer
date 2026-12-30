@@ -11,8 +11,9 @@
 - **Savings features that cost more than they save pause themselves.** Loading tools later, shorter server guides and shorter skills each stop for a while when your last 30 days show a loss, and try again later.
 - **Your choices survive bad timing.** Turning Token Optimizer off at the moment it saves its settings now sticks, and clearing the dashboard choice reports a failure instead of claiming success.
 - **OpenCode keeps your newest history when it moves to the new folder.** If the move was cut short, the latest entries could be lost. It is now repeated in full.
+- **Prices follow the calendar.** GPT-5.6 Sol cost less from August 21 to November 30. Usage from those days now keeps that price, and usage before and after it the standard one, in every tool. Twelve other prices are up to date too.
 - **Checking one tool in the fleet audit keeps the findings of the others.**
-- **More fixes for rare timing problems and damaged files.** We mapped every file and table we keep and closed each gap we found: 29 in all, each with a test. A new check fails when something we save is missing from the maps.
+- **More fixes for rare timing problems and damaged files.** We mapped every file and table we keep and closed each gap we found: 38 in all, each with a test. A new check fails when something we save is missing from the maps.
 
 ## [5.13.90] - 2026-12-24
 

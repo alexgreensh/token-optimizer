@@ -35,6 +35,7 @@ WORKER_MAX_RUN_SECONDS = 15.0
 WORKER_IDLE_PASSES = 6  # about 3 seconds of growing waits
 HOOK_FALLBACK_BUDGET_S = 0.04
 ABANDONED_WRITING_AGE_S = 86_400.0
+WORKER_HUNG_SECONDS = 600.0  # nobody can take the lock from a worker that hangs, so it ends itself
 LEASE_WRITE_GRACE_S = 2.0  # a new lease is empty until its owner writes the pid
 STUCK_JOB_AGE_S = 86_400.0  # a job still raising after a day is set aside as failed
 FINISHED_KEEP_S = 30 * 86_400.0  # failed jobs and savings receipts
@@ -224,10 +225,33 @@ def publish_job(
     return eid
 
 
+_worker_locks: dict[str, int] = {}
+
+
 def _claim_worker_lease(snapshot_dir: Path) -> bool:
-    """Non-blocking exclusive worker lease with dead-PID + age reclamation."""
+    """Become the one worker, without waiting.
+
+    The system holds the lock for exactly as long as its owner lives, so no claimer has to
+    judge whether a lease is stale. The lease file tells producers a worker is running, and
+    keeps out a worker of an older version, or any other where the disk has no locks.
+    """
+    from hook_provenance import _acquire, _unlock
     lpath = _lease_path(snapshot_dir)
     lpath.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = _acquire(lpath.with_name(".bg-worker.lock"), 0, busy=False, nofollow=True)
+    if fd is False:
+        return False
+    if _claim_lease_file(lpath):
+        if fd is not None:
+            _worker_locks[str(lpath)] = fd
+        return True
+    if fd is not None:
+        _unlock(fd)
+        os.close(fd)
+    return False
+
+
+def _claim_lease_file(lpath: Path) -> bool:
     now = time.time()
     for _ in range(2):
         try:
@@ -300,6 +324,11 @@ def _release_worker_lease(snapshot_dir: Path) -> None:
             lpath.unlink()
     except OSError:
         pass
+    fd = _worker_locks.pop(str(lpath), None)
+    if fd is not None:
+        from hook_provenance import _unlock
+        _unlock(fd)
+        os.close(fd)
 
 
 def ensure_worker(snapshot_dir: Path) -> bool:
@@ -692,9 +721,16 @@ def _mark_job_failed(path: Path, reason: str) -> None:
             path.unlink()
         except OSError:
             pass
+    _write_note(path.with_suffix(".failed.err"), reason)
+
+
+def _write_note(path: Path, text: str) -> None:
+    """Best-effort small private file. A link planted at its name is not followed."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        err_note = path.with_suffix(".failed.err")
-        err_note.write_text(str(reason)[:512], encoding="utf-8")
+        fd = os.open(str(path), flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(str(text)[:512])
     except OSError:
         pass
 
@@ -757,8 +793,11 @@ def drain_queue(
             continue
         except Exception as exc:
             # Unexpected, so perhaps passing: keep it for a later worker, but let the rest run.
+            reason = f"{type(exc).__name__}: {exc}"
             if time.time() - _ts >= STUCK_JOB_AGE_S:
-                _mark_job_failed(path, f"{type(exc).__name__}: {exc}")
+                _mark_job_failed(path, reason)
+            else:
+                _write_note(qdir / ".last-error", f"{path.stem} {rec.get('kind')}: {reason}")
             continue
         if not ok:
             break
@@ -778,12 +817,12 @@ def _sweep_finished(snapshot_dir: Path, qdir: Path, now: float) -> None:
     """Drop failed jobs and savings receipts older than a month, at most once a day."""
     stamp = qdir / ".swept"
     try:
-        if now - stamp.stat().st_mtime < 86_400.0:
+        if now - stamp.lstat().st_mtime < 86_400.0:
             return
     except OSError:
         pass
+    _write_note(stamp, str(now))
     try:
-        stamp.touch()
         with os.scandir(qdir) as entries:
             for entry in entries:
                 if entry.name.endswith((".failed", ".failed.err")) and now - entry.stat().st_mtime > FINISHED_KEEP_S:
@@ -805,18 +844,28 @@ def _sweep_finished(snapshot_dir: Path, qdir: Path, now: float) -> None:
         pass
 
 
+def _pending_names(snapshot_dir: Path) -> set[str]:
+    try:
+        with os.scandir(_queue_dir(snapshot_dir)) as entries:
+            return {entry.name for entry in entries if entry.name.endswith(".pending")}
+    except OSError:
+        return set()
+
+
 def _run_worker(snapshot_dir: Path) -> int:
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     end = time.monotonic() + WORKER_MAX_RUN_SECONDS
     idle = 0  # passes in a row that finished nothing
+    tried: set[str] = set()
     while time.monotonic() < end:
         if not _claim_worker_lease(snapshot_dir):
             return 0
         try:
             while time.monotonic() < end:
                 _renew_worker_lease(snapshot_dir)
+                tried = _pending_names(snapshot_dir)
                 done_q = drain_queue(
                     snapshot_dir,
                     budget_seconds=min(2.0, max(0.1, end - time.monotonic())),
@@ -839,8 +888,12 @@ def _run_worker(snapshot_dir: Path) -> int:
         # publishes between the final empty check and lease release, observes our
         # active lease, and skips spawning a worker. Jobs that cannot finish now wait
         # for the next producer: retrying them here would spin for as long as they stay.
-        if idle >= WORKER_IDLE_PASSES or not _pending_count_at_least(_queue_dir(snapshot_dir), 1):
+        # One published since the last pass has not been tried, so it gets its turn.
+        left = _pending_names(snapshot_dir)
+        if not left or (idle >= WORKER_IDLE_PASSES and left <= tried):
             break
+        if left - tried:
+            idle = 0
     else:
         if idle == 0 and _pending_count_at_least(_queue_dir(snapshot_dir), 1) and not _is_ephemeral_vm():
             ensure_worker(snapshot_dir)
@@ -850,6 +903,10 @@ def _run_worker(snapshot_dir: Path) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) >= 2 and args[0] == "drain":
+        import threading
+        watchdog = threading.Timer(WORKER_HUNG_SECONDS, os._exit, (1,))
+        watchdog.daemon = True
+        watchdog.start()
         return _run_worker(Path(args[1]))
     return 0
 

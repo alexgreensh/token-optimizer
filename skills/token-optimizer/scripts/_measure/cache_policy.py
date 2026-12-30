@@ -375,6 +375,7 @@ def _keepwarm_lock():
 def _keepwarm_append_line(path, line):
     """Append with the lock that owns this file."""
     from . import mod_action_booking
+    from hook_state_markers import after_cut_line
     facade = _compat.facade()
     lock = mod_action_booking._lock(facade) if path == facade._keepwarm_ledger_path() else facade._keepwarm_lock()
     try:
@@ -382,8 +383,7 @@ def _keepwarm_append_line(path, line):
             if not held:
                 return False
             flags = facade.os.O_APPEND | facade.os.O_CREAT | facade.os.O_WRONLY | getattr(facade.os, 'O_NOFOLLOW', 0)
-            with facade.os.fdopen(facade.os.open(path, flags, 0o600), 'a', encoding='utf-8') as stream:
-                stream.write(line)
+            with facade.os.fdopen(facade.os.open(path, flags, 0o600), 'a', encoding='utf-8') as stream: stream.write(after_cut_line(path) + line)
         return True
     except OSError:
         return False

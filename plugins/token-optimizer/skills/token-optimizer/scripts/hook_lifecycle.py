@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import time
 
@@ -81,8 +82,10 @@ def _ensure_health_fast(ctx: hook_context.HookContext, sid: str, *, once_per_ses
     # Surface any permanent daemon-install-failed notice recorded by a prior worker.
     fail_marker = ctx.SNAPSHOT_DIR / ".daemon-install-failed"
     try:
-        with fail_marker.open(encoding="utf-8", errors="replace") as handle:
-            reason = handle.readline(1024).strip()
+        fd = os.open(str(fail_marker), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as handle:
+            regular = stat.S_ISREG(os.fstat(fd).st_mode)
+            reason = handle.readline(1024).strip() if regular else ""
     except OSError:
         reason = ""
     if reason:

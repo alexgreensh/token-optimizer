@@ -60,9 +60,10 @@ def serve(file_path, stat, language, band, session_id, content, result, orig_tok
                 rows[0].update(timestamp_local=datetime.now().isoformat(), original_tokens=orig_tokens,
                                compressed_tokens=replacement_tokens, parent_session_id=_hash(parent_session_id or session_id))
                 path = Path(snapshot_dir) / "diagnostics" / "first_read_pending.jsonl"
+                from hook_state_markers import after_cut_line
                 fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
                 with os.fdopen(fd, "a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(rows[0], separators=(",", ":")) + "\n")
+                    stream.write(after_cut_line(path) + json.dumps(rows[0], separators=(",", ":")) + "\n")
         except Exception:
             pass
     return True

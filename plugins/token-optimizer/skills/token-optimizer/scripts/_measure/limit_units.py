@@ -79,12 +79,11 @@ def _resolve_card(facade, model, tier=None, per_request=False, full_input=0, as_
     ):
         key = norm_fn(model)
         if key:
-            rates = pricing[key]
+            long = bool(per_request and full_input > lc_threshold and key in lc_pricing)
+            rates = lc_pricing[key] if long else pricing[key]
             if as_of is not None:
                 from . import dated_cards
-                rates = dated_cards.card_on(facade, key, rates, as_of)
-            if per_request and full_input > lc_threshold and key in lc_pricing:
-                rates = lc_pricing[key]
+                rates = dated_cards.card_on(facade, key, rates, as_of, long)
             return rates
     normalized = facade._claude_price_key(model, tier_data["claude_models"])
     if normalized and normalized in tier_data["claude_models"]:

@@ -97,7 +97,7 @@ export declare function floorCard(cards: ModelPricing[]): ModelPricing;
 /** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies.
  * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the card its own
  * token mix (`cost`) is cheapest on, or with no mix the floor card. */
-export declare function datedCard(key: string, asOf?: Date | string | null, cost?: (card: ModelPricing) => number): ModelPricing | null;
+export declare function datedCard(key: string, asOf?: Date | string | null, cost?: (card: ModelPricing) => number, long?: ModelPricing): ModelPricing | null;
 /** UNKNOWN_DAY_BASIS when past usage of a dated model names no usable day, else undefined. */
 export declare function unknownDayBasis(model: string, openclawDir: string | undefined, asOf: Date | string | null): string | undefined;
 /** Calculate USD cost. Uses user config pricing if available, then defaults.

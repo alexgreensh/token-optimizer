@@ -16,15 +16,7 @@ import archive_result  # noqa: E402
 import measure  # noqa: E402
 import shared as fleet_shared  # noqa: E402
 import fleet  # noqa: E402
-
-
-@pytest.fixture(autouse=True)
-def _pin_gpt56_promo(monkeypatch):
-    """Pin gpt-5.6-sol promo rates so tests stay regime-stable through the promo window."""
-    monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-09-14")
-    measure._apply_gpt56_sol_promo_pricing()
-    fleet._apply_gpt56_sol_promo_pricing()
-    archive_result._apply_gpt56_sol_promo_pricing()
+from _measure import limit_units  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -102,7 +94,7 @@ def test_gpt6_astra_versioned_id_gets_the_astra_codex_window(monkeypatch, model)
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
-        ("gpt-5.6-sol", 1.47),
+        ("gpt-5.6-sol", 2.0875),
         ("gpt-5.6-terra", 0.8350),
         ("gpt-5.6-luna", 0.0835),
     ],
@@ -121,7 +113,7 @@ def test_gpt56_base_cost_includes_cached_and_cache_write_tokens(model, expected)
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
-        ("gpt-5.6-sol", 48.80),
+        ("gpt-5.6-sol", 68.50),
         ("gpt-5.6-terra", 27.40),
         ("gpt-5.6-luna", 2.74),
     ],
@@ -140,10 +132,10 @@ def test_gpt56_long_context_cost_uses_documented_multiplier(model, expected):
 @pytest.mark.parametrize(
     ("model", "rate"),
     [
-        ("openrouter/openai/gpt-5.6-sol-2026-07-09", 4.0),
+        ("openrouter/openai/gpt-5.6-sol-2026-07-09", 5.0),
         ("GPT-5.6 Terra", 2.0),
         ("gpt-5.6_luna", 0.20),
-        ("gpt-5.6", 4.0),
+        ("gpt-5.6", 5.0),
     ],
 )
 def test_hook_savings_uses_gpt56_canonical_input_rates(monkeypatch, model, rate):
@@ -163,7 +155,7 @@ def test_hook_savings_uses_gpt56_canonical_input_rates(monkeypatch, model, rate)
 @pytest.mark.parametrize(
     ("model", "input_rate", "cache_read_rate", "cache_write_rate", "output_rate"),
     [
-        ("gpt-5.6-sol", 4.0, 0.40, 5.0, 20.0),
+        ("gpt-5.6-sol", 5.0, 0.50, 6.25, 30.0),
         ("gpt-5.6-terra", 2.0, 0.20, 2.50, 12.0),
         ("gpt-5.6-luna", 0.20, 0.02, 0.25, 1.20),
     ],
@@ -176,17 +168,39 @@ def test_fleet_uses_gpt56_canonical_rates(model, input_rate, cache_read_rate, ca
     assert math.isclose(rates["output"] * 1e6, output_rate)
 
 
-def test_gpt56_sol_promo_reverts_after_promo_window(monkeypatch):
-    """After 2026-11-21 the gpt-5.6-sol card reverts to the standard rate."""
-    monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-11-22")
-    measure._apply_gpt56_sol_promo_pricing()
-    assert measure.OPENAI_MODEL_PRICING["gpt-5.6-sol"]["input"] == 5.0
-    assert measure.OPENAI_MODEL_PRICING["gpt-5.6-sol"]["output"] == 30.0
-    assert measure.OPENAI_LONG_CONTEXT_PRICING["gpt-5.6-sol"]["input"] == 10.0
-    fleet._apply_gpt56_sol_promo_pricing()
-    assert fleet.DEFAULT_PRICING["gpt-5.6-sol"]["input"] * 1e6 == 5.0
-    archive_result._apply_gpt56_sol_promo_pricing()
-    assert archive_result._HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] == 5.0
+# Sol cost 4/20 from 2026-08-21 until 2026-11-30 and 5/30 on every other day.
+SOL_DAYS = [("2026-07-10", 5.0, 30.0, 10.0, 45.0), ("2026-08-20", 5.0, 30.0, 10.0, 45.0),
+            ("2026-08-21", 4.0, 20.0, 8.0, 30.0), ("2026-11-22", 4.0, 20.0, 8.0, 30.0),
+            ("2026-11-30", 4.0, 20.0, 8.0, 30.0), ("2026-12-01", 5.0, 30.0, 10.0, 45.0)]
+
+
+@pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-5.6", "openrouter/openai/gpt-5.6-sol-2026-07-09"])
+@pytest.mark.parametrize("day,inp,out,long_inp,long_out", SOL_DAYS)
+def test_sol_usage_keeps_the_price_of_its_own_day(model, day, inp, out, long_inp, long_out):
+    cost = lambda i, o: measure._get_model_cost(model, i, o, as_of=day)  # noqa: E731
+    assert math.isclose(cost(100_000, 0), 0.1 * inp)
+    assert math.isclose(cost(0, 100_000), 0.1 * out)
+    # 1M input tokens is over the 272K line, so the long-prompt card of that day applies.
+    assert math.isclose(cost(1_000_000, 0), long_inp)
+    assert math.isclose(cost(1_000_000, 1_000_000) - cost(1_000_000, 0), long_out)
+
+
+@pytest.mark.parametrize("day,inp,out,long_inp,long_out", SOL_DAYS)
+def test_every_sol_reader_uses_the_same_day(day, inp, out, long_inp, long_out):
+    tier = measure.PRICING_TIERS["anthropic"]
+    for prompt, want_in, want_out in ((1_000, inp, out), (1_000_000, long_inp, long_out)):
+        card = measure._counted_exact_card("gpt-5.6-sol", tier, prompt, day)
+        assert (card["input"], card["output"]) == (want_in, want_out)
+        card = limit_units._resolve_card(measure, "gpt-5.6-sol", per_request=True, full_input=prompt, as_of=day)
+        assert (card["input"], card["output"]) == (want_in, want_out)
+    tokens = fleet.TokenBreakdown(input=100_000, output=100_000, cache_read=0, cache_write=0)
+    for model in ("gpt-5.6-sol", "gpt-5.6"):
+        assert math.isclose(fleet.calculate_cost(tokens, model, as_of=day), 0.1 * (inp + out))
+
+
+def test_sol_usage_with_no_day_takes_the_cheaper_card_for_short_and_long_prompts():
+    assert math.isclose(measure._get_model_cost("gpt-5.6-sol", 100_000, 0, as_of=""), 0.4)
+    assert math.isclose(measure._get_model_cost("gpt-5.6-sol", 1_000_000, 0, as_of=""), 8.0)
 
 
 def test_gpt6_astra_pricing_is_registered():

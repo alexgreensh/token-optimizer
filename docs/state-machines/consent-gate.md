@@ -11,6 +11,8 @@
 - **Readers**: `hooks/run.py`, `sessionstart_runner.py`, `userpromptsubmit_runner.py`, `plugin_env.runtime_opted_out`.
 - **Hooks touching it**: Every hook dispatched through `hooks/run.py`.
 
+- **Yes stamp for the shell check**: `<cache home>/token-optimizer/mcp-preflight/allow-v1-<key>.stamp`. Only `hooks/run.py` writes it, after a full consent check said yes (`hooks/mcp_preflight_cache.py`). It holds the identity, size and times of every file that answer came from. Any change to one makes `hooks/mcp-preflight.sh` ask Python again, so a stamp can never outlive a withdrawn consent.
+
 ## States
 1. `UNINITIALIZED_NO_FILE`: `config.json` does not exist yet (or is a symlink). Fail-open (`True`) so bootstrap and hooks work out of the box.
 2. `BOOTSTRAP_RACE_WINDOW`: `config.json` exists (written by another flag such as `last_hook_heal_check`), with neither `enterprise_consent_shown` nor `v5_welcome_shown` present. Fail-open (`True`) so non-exempt hooks do not silently no-op before `ensure-health` runs.

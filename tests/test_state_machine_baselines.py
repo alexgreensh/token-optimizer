@@ -89,4 +89,39 @@ def test_a_drive_without_hard_links_still_gets_its_baseline(tmp_path, monkeypatc
     monkeypatch.setattr(ledger.os, "link", refuse)
     assert ledger.capture_install_baseline(tmp_path, {}, "2026-12-30T00:00:00Z")
     assert not ledger.capture_install_baseline(tmp_path, {"b": {}}, "2026-12-31T00:00:00Z")
-    assert [path.name for path in tmp_path.iterdir()] == [ledger.BASELINE_FILE]
+    assert {path.name for path in tmp_path.iterdir()} == {ledger.BASELINE_FILE, ".structural_baseline.lock"}
+
+
+def test_one_process_at_a_time_repairs_the_baseline(tmp_path, monkeypatch):
+    ledger = _ledger(monkeypatch)
+    saved = tmp_path / ledger.BASELINE_FILE
+    saved.write_text("{", encoding="utf-8")
+    import hook_provenance
+    acquire = hook_provenance._acquire
+    monkeypatch.setattr(hook_provenance, "_acquire", lambda path, _wait, **more: acquire(path, 0.05, **more))
+    other = acquire(str(tmp_path / ".structural_baseline.lock"), 0)
+    assert not ledger.capture_install_baseline(tmp_path, {"a": {}}, "2026-12-31T00:00:00Z")
+    assert saved.read_text(encoding="utf-8") == "{"
+    hook_provenance._unlock(other)
+    ledger.os.close(other)
+    assert ledger.capture_install_baseline(tmp_path, {"a": {}}, "2026-12-31T00:00:00Z")
+
+
+def test_a_cut_line_never_swallows_the_next_record(tmp_path, monkeypatch):
+    ledger = _ledger(monkeypatch)
+    import archive_result
+    from _measure import mod_action_booking, periphery_exposure
+    writers = {
+        "history.jsonl": lambda path: ledger._append(str(path), {"n": 1}),
+        "booking.jsonl": lambda path: mod_action_booking._append(path, {"n": 1}),
+        "manifest.jsonl": lambda path: archive_result._append_manifest_line(path, {"n": 1}),
+        "diagnostics/periphery_exposures.jsonl": lambda path: periphery_exposure._record(tmp_path, [{"n": 1}]),
+    }
+    (tmp_path / "diagnostics").mkdir()
+    for name, write in writers.items():
+        path = tmp_path / name
+        path.write_text('{"cut', encoding="utf-8")
+        write(path)
+        write(path)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert [lines[0], *map(ledger.json.loads, lines[1:])] == ['{"cut', {"n": 1}, {"n": 1}], name

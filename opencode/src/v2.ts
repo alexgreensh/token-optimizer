@@ -71,12 +71,16 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
     const id = String(sessionID ?? "");
     return used.get(id) ?? selected.get(id);
   };
-  const rememberModel = (into: Map<string, string>, sessionID: unknown, model: unknown): void => {
-    const id = String(sessionID ?? "");
-    // OpenCode's ModelRef names it `id` (client 2.6.7); #406 reports `modelID` on 2.7.0.
+  // OpenCode's ModelRef names it `id` (client 2.6.7); #406 reports `modelID` on 2.7.0.
+  const modelName = (model: unknown): string | undefined => {
     const ref = model as { id?: unknown; modelID?: unknown } | null | undefined;
     const name = ref?.id ?? ref?.modelID;
-    if (id && typeof name === "string" && name) into.set(id, name);
+    return typeof name === "string" && name ? name : undefined;
+  };
+  const rememberModel = (into: Map<string, string>, sessionID: unknown, model: unknown): void => {
+    const id = String(sessionID ?? "");
+    const name = modelName(model);
+    if (id && name) into.set(id, name);
   };
 
   let loop: Promise<void> = Promise.resolve();
@@ -187,7 +191,7 @@ export async function setupV2(ctx: Context): Promise<Cleanup> {
             if (data.tokens || data.cost) {
               const tokens = data.tokens as Usage;
               await usage(compactionKey(data.sessionID, tokens), data.sessionID, tokens, data.cost,
-                (data.model as { id?: string } | undefined)?.id ?? modelOf(data.sessionID), activityAt);
+                modelName(data.model) ?? modelOf(data.sessionID), activityAt);
             }
             await legacy["experimental.compaction.autocontinue"]?.({ sessionID: data.sessionID } as never, {} as never);
           } else if (event.type === "session.idle") {

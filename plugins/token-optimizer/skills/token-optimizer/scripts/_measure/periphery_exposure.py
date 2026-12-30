@@ -169,7 +169,8 @@ def _record(snapshot_dir, rows):
     directory = snapshot_dir / "diagnostics"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     from .structure_funnel import make_room
+    from hook_state_markers import after_cut_line
     make_room(directory / "periphery_exposures.jsonl")
     fd = os.open(str(directory / "periphery_exposures.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
+        fh.write(after_cut_line(directory / "periphery_exposures.jsonl") + "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))

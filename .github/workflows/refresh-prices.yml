@@ -368,9 +368,14 @@ jobs:
           if [ -n "$OPEN" ]; then
             gh pr edit "$OPEN" --body-file "$RUNNER_TEMP/pr-body.md"
           else
-            gh pr create --base main --head "$BRANCH" \
+            # Needs the repo setting "Allow GitHub Actions to create and approve pull requests".
+            if ! gh pr create --base main --head "$BRANCH" \
               --title "Price refresh needs review" \
-              --body-file "$RUNNER_TEMP/pr-body.md"
+              --body-file "$RUNNER_TEMP/pr-body.md"; then
+              cat "$RUNNER_TEMP/pr-body.md" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::New prices wait for review, but the PR could not be opened. Open it yourself: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+              exit 1
+            fi
           fi
 
       - name: Fail the run when tests did not pass

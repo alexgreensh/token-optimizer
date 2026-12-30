@@ -348,6 +348,12 @@ def resolve(
                     nf[pk] = dict(ce, file_state=new_state, **extra)
                     return _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
 
+            def _still_ours(pk) -> bool:
+                """False once another check settled this file, or a new compaction began."""
+                cur = _prr.read_ledger(snapshot_dir, sid)
+                return (cur.get("state") == _prr.SESSION_ACTIVE and cur.get("boundary_key") == bkey
+                        and (cur.get("files") or {}).get(pk) == files.get(pk))
+
             def _book(entry, pk, priced) -> int:
                 n_ins = record_event_idempotent(
                     db_conn,
@@ -384,6 +390,8 @@ def resolve(
                     cost = _steer_loss(facade, entry, turns, fallback_model, prefix_tok,
                                        str(entry.get("recorded_at") or data.get("recorded_at") or ""))
                     if cost is not None:
+                        if not _still_ours(pk):
+                            return
                         if db_conn is None:
                             return      # settle it when the loss can be written down
                         out["inserted"] += _book(entry, pk, cost)
@@ -434,7 +442,7 @@ def resolve(
                     if stale_enough or allow_estimated_fallback:
                         _settle_without_saving(entry, pk, fstate, turns)
                     continue
-                if db_conn is None:
+                if db_conn is None or not _still_ours(pk):
                     continue
 
                 n_ins = _book(entry, pk, priced)

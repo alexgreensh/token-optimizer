@@ -22,7 +22,9 @@ test('an event logged while old ones are pruned is kept', () => {
   const write = fs.writeFileSync;
   fs.writeFileSync = (file, ...rest) => {
     write(file, ...rest);
-    if (String(file).endsWith('.tmp')) fs.appendFileSync(log, line('meanwhile', 0));
+    if (!String(file).endsWith('.tmp')) return;
+    fs.writeFileSync = write; // once: appendFileSync comes through here too
+    fs.appendFileSync(log, line('meanwhile', 0));
   };
   try {
     assert.strictEqual(pruneOldEvents(90), 1);
@@ -31,6 +33,21 @@ test('an event logged while old ones are pruned is kept', () => {
   }
   assert.deepStrictEqual(features(), ['recent', 'meanwhile']);
   assert.deepStrictEqual(fs.readdirSync(dir), ['compression-events.jsonl']);
+});
+
+test('an event logged in the moment of the swap is kept', { skip: process.platform === 'win32' }, () => {
+  fs.writeFileSync(log, line('old', 200) + line('recent', 1));
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    fs.appendFileSync(log, line('meanwhile', 0));
+    rename(from, to);
+  };
+  try {
+    assert.strictEqual(pruneOldEvents(90), 1);
+  } finally {
+    fs.renameSync = rename;
+  }
+  assert.deepStrictEqual(features(), ['recent', 'meanwhile']);
 });
 
 test('with nothing old the log is left alone', () => {

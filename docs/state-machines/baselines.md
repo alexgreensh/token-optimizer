@@ -7,7 +7,7 @@ This map follows saved measurement inputs from capture through reuse and expiry.
 Install and workload captures use `baseline_state.json`, `baseline_state.candidate.json`,
 `snapshot_before.json`, `snapshot_after.json`, `workload_anchor.json`,
 `workload_anchor_pretool.json`, and `pretool_baseline.json`. The structural ledger
-uses `structural_baseline.json`, `structural_trims.jsonl`, and `prefix_history.jsonl`.
+uses `structural_baseline.json`, `.structural_baseline.lock`, `structural_trims.jsonl`, and `prefix_history.jsonl`.
 The spelling `structural-trims.jsonl` was used by the SessionStart audit-offer gate. The stream
 index stores `records` in `transcript-index.db`. Setup observations use
 `setup-observations-v1.json`, `setup-sessions-v1.json`, and `setup-subagents-v1.json`.
@@ -29,6 +29,9 @@ transcript path. `_measure/setup_subagents.py` specializes this cache for main
 session writes and subagent observations. `_measure/connector_cache.py` caches
 private connector measurements in a different `records` table in
 `connector-records-v1.db`, with code, file signature and digest validation.
+
+`_measure/audit.py` keeps the last 30 audits as `auto-snapshots/snap_<YYYYmmdd_HHMMSS>.json` for drift
+detection. Each is written once and never changed; the oldest goes when a new one is saved.
 
 ## States
 
@@ -129,7 +132,8 @@ stateDiagram-v2
 
 ## Concurrency Behavior
 
-The structural baseline link elects one publisher. Structural JSONL append uses
+The structural baseline link elects one publisher, and `.structural_baseline.lock` lets one process at a
+time repair a damaged one. Structural JSONL append uses
 append mode, but its read-before-append deduplication is not a cross-process
 transaction. The stream uses SQLite WAL and an immediate write transaction.
 Setup JSON replacement is whole-file, with last writer winning. Connector SQLite

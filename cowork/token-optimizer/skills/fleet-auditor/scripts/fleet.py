@@ -224,36 +224,6 @@ def _apply_sonnet_intro_pricing(as_of=None):
 
 _apply_sonnet_intro_pricing()
 
-# gpt-5.6-sol promotional pricing (date-gated). OpenAI documents the $4/$20 rate
-# as "available at least through November 21, 2026." DEFAULT_PRICING holds the
-# STANDARD card ($5/$30); while the promo window is open we swap the promo card
-# in so fleet cost/waste dollars stay accurate today AND flip back automatically
-# after 2026-11-21. Mirrors measure.py _apply_gpt56_sol_promo_pricing.
-_GPT56_SOL_STANDARD_RATES = {"input": 5.0/1e6, "output": 30.0/1e6, "cache_read": 0.50/1e6, "cache_write": 6.25/1e6}
-_GPT56_SOL_PROMO_RATES = {"input": 4.0/1e6, "output": 20.0/1e6, "cache_read": 0.40/1e6, "cache_write": 5.0/1e6}
-_GPT56_SOL_PROMO_UNTIL = datetime(2026, 11, 21, tzinfo=timezone.utc)
-
-
-def _apply_gpt56_sol_promo_pricing(as_of=None):
-    """Swap the gpt-5.6-sol card to the promotional rate while it is in effect (idempotent)."""
-    override = os.environ.get("TOKEN_OPTIMIZER_PRICING_AS_OF")
-    if as_of is None and override:
-        try:
-            as_of = datetime.strptime(override, "%Y-%m-%d")
-        except ValueError:
-            as_of = None
-    d = as_of or datetime.now(timezone.utc)
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    if d < _GPT56_SOL_PROMO_UNTIL:
-        DEFAULT_PRICING["gpt-5.6-sol"] = dict(_GPT56_SOL_PROMO_RATES)
-        return True
-    DEFAULT_PRICING["gpt-5.6-sol"] = dict(_GPT56_SOL_STANDARD_RATES)
-    return False
-
-
-_apply_gpt56_sol_promo_pricing()
-
 _pricing_override: dict | None = None
 # Models the user priced themselves in pricing.json: their flat card wins over
 # the bundled over-100K tier (calculate_cost per_request).

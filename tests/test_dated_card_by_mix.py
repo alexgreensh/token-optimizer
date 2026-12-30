@@ -107,9 +107,9 @@ def test_the_cache_discount_rates_hold_the_gap(m, monkeypatch):
 def test_no_claude_or_gpt_figure_moves(m):
     from _measure import dated_cards
     priced = [k for k in m.DATED_PRICES if not k.startswith("gemini-")]
-    assert priced == []
+    assert sorted(priced) == ["gpt-5.6", "gpt-5.6-sol"]
     models = (["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
-              + [k for k in m.OPENAI_MODEL_PRICING if k.startswith("gpt-")][:40])
+              + [k for k in m.OPENAI_MODEL_PRICING if k.startswith("gpt-") and k not in priced][:40])
     for model in models:
         assert dated_cards.steps(m, model) == ()
         assert dated_cards.pricing_day(m, model, None) is None

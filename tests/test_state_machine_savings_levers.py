@@ -100,26 +100,22 @@ def test_listing_check_recovers_from_non_object_cache(tmp_path):
     assert trims[0]["tokens"] == 0
 
 
-def test_listing_policy_can_write_after_interrupted_lock_creation(tmp_path, monkeypatch):
-    import skill_listing_policy
+def test_listing_policy_can_write_after_interrupted_lock_creation(tmp_path):
+    import skill_listing_policy as policy
 
-    class FastWriterLock(skill_listing_policy._PolicyWriterLock):
-        def __init__(self, directory):
-            super().__init__(directory, timeout_s=0.05)
-
-    monkeypatch.setattr(skill_listing_policy, "_PolicyWriterLock", FastWriterLock)
-    path = skill_listing_policy.policy_path(tmp_path)
+    path = policy.policy_path(tmp_path)
     path.parent.mkdir()
-    path.write_text(json.dumps(skill_listing_policy._blank_state("idle")), encoding="utf-8")
-    lock = path.parent / skill_listing_policy.LOCK_FILE_NAME
-    lock.touch()
+    path.write_text(json.dumps(policy._blank_state("idle")), encoding="utf-8")
+    (path.parent / policy.LOCK_FILE_NAME).write_text("999999 1.0", encoding="utf-8")
 
-    with pytest.raises(TimeoutError):  # this fresh, it may belong to a writer about to name itself
-        skill_listing_policy.record_recently_used_skills(tmp_path, ["example"])
-    os.utime(lock, (1, 1))
-    assert skill_listing_policy.record_recently_used_skills(tmp_path, ["example"])
+    assert policy.record_recently_used_skills(tmp_path, ["example"])
     assert json.loads(path.read_text())["recently_used_since_apply"] == ["example"]
-    assert not lock.exists(), "older plugin versions read a lock file as a live writer"
+    with policy._PolicyWriterLock(path.parent):  # only a living writer holds others up
+        with pytest.raises(TimeoutError):
+            with policy._PolicyWriterLock(path.parent, timeout_s=0.05):
+                pass
+    with policy._PolicyWriterLock(path.parent, timeout_s=0.05):
+        pass
 
 
 def test_routing_history_survives_an_interrupted_append(tmp_path):

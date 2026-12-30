@@ -5,7 +5,7 @@
 - **File path patterns**:
   - Score sidecar: `<QUALITY_CACHE_DIR>/quality-cache-<sid>.json` (and legacy `quality-cache.json`).
   - Throttle marker: `<QUALITY_CACHE_DIR>/.quality-cache-throttle-<identity>` (where `identity` is `Path(transcript_path).stem` or sanitized `session_id`, fallback `.quality-cache-throttle`).
-  - Per-cache lease lock: `<QUALITY_CACHE_DIR>/quality-cache-<sid>.json.qlease`.
+  - Per-cache lease lock: `<QUALITY_CACHE_DIR>/quality-cache-<sid>.qlease`. A tick that comes due while another holds it serves the old score.
   - Stale-lease sweep marker: `<QUALITY_CACHE_DIR>/.qlease-sweep-last` (24h).
   - Run-once-per-session markers: `<QUALITY_CACHE_DIR>/once-<safe_tag>-<safe_sid>.json` (tags: `ensure-health`, `quality-cache-force`, `compact-restore-new-session`).
   - Live fill, rate-limit, prompt-cache & advice sidecars: `<QUALITY_CACHE_DIR>/live-fill.json`, `<QUALITY_CACHE_DIR>/rate-limits.json`, `<QUALITY_CACHE_DIR>/prompt-cache-<sid>.json` (all atomically temp-written + renamed by `statusline.js`), `<SNAPSHOT_DIR>/compact_advice_cache.json`.

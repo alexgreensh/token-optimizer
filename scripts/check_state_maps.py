@@ -10,6 +10,9 @@ Nothing checked that, and half the database tables were missing from it. This do
   4. Each map is in the README's inventory, and each test a map names exists.
   5. DEFECTS.md has no open defect.
 
+A computed name (f"hint-{sid}.json") counts as `hint-*.json`: one map entry must hold its fixed
+parts. A state file without one of the endings in _FILE cannot be seen here.
+
 A name that belongs to somebody else (package.json, a host's own file) goes in NOT_OURS,
 with the reason as its group. Usage: python3 scripts/check_state_maps.py [--map NAME.md]   Exit 1 on a gap.
 """
@@ -38,14 +41,17 @@ NOT_OURS = {
     "a host's own files, which we read": """
         .claude.json agent-traces.db claude_desktop_config.json config.local.json main.jsonl managed-mcp.json
         managed-settings.json marketplace.json models_cache.json plugin.json product.json settings.local.json
-        signals.json summary.json updates.jsonl state.db""",
+        signals.json summary.json updates.jsonl state.db rollout-*.jsonl
+        agent-*.jsonl title-*.jsonl state_*.sqlite""",
     "shipped with the plugin, never written": "prices.json shipped_codex_hook_templates.json command-filters.json",
     "test and replay inputs": "abc123.jsonl fixture.jsonl fixture-ts.jsonl credentials.json selftest-session.jsonl",
 }
-_TABLE = re.compile(r"CREATE (?:VIRTUAL )?TABLE (?:IF NOT EXISTS )?[\"'`\[]?([A-Za-z_][A-Za-z0-9_]*)", re.I)
-_FILE = re.compile(r"[\w.-]*\w\.(?:jsonl|json|lock|lease|db|sqlite3?|marker|stamp|pending|flag)")
+_TABLE = re.compile(r"CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"'`\[]?([A-Za-z_][A-Za-z0-9_]*)", re.I)
+_FILE = re.compile(r"[\w.*-]*[\w*]\.(?:jsonl|json|lock|lease|qlease|db|sqlite3?|marker|stamp|pending|flag)")
 _TS_STRING = re.compile(r"""(["'`])((?:(?!\1).)*)\1""")
 _EDGE = re.compile(r"^\s*(\[\*\]|\w+)\s*-->\s*(\[\*\]|\w+)")
+_STATE = re.compile(r"^\s*state\s+(?:\"[^\"\n]*\"\s+as\s+)?(\w+)", re.M)
+_DEFECT = re.compile(r"\| *(?:\d+|\*{0,2}D\d+\*{0,2}) *\|")
 
 
 def not_ours() -> set[str]:
@@ -56,8 +62,15 @@ def _py_strings(text: str) -> list[str]:
     """String values in code; docstrings are prose and do not count."""
     tree = ast.parse(text)
     prose = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
-    return [node.value for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose]
+    plain = [node.value for node in ast.walk(tree)
+             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose]
+    computed = ["".join(part.value if isinstance(part, ast.Constant) else "*" for part in node.values)
+                for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)]
+    return plain + [re.sub(r"\*+", "*", value) for value in computed]
+
+
+def _fixed_parts(name: str) -> list[str]:
+    return [part for part in name.split("*") if len(part) > 2]
 
 
 def saved_names(root: Path) -> dict[str, set[str]]:
@@ -73,7 +86,7 @@ def saved_names(root: Path) -> dict[str, set[str]]:
         for value in strings(path.read_text(encoding="utf-8")):
             names = set(_TABLE.findall(value)) - {"IF"}
             tail = value.replace("\\", "/").rsplit("/", 1)[-1]
-            if _FILE.fullmatch(tail):
+            if _FILE.fullmatch(tail) and ("*" not in tail or len(_fixed_parts(tail)) > 1 or not tail.startswith("*")):
                 names.add(tail)
             for name in names - not_ours():
                 found.setdefault(name, set()).add(str(rel))
@@ -93,7 +106,8 @@ def diagram_gaps(text: str) -> list[str]:
     gaps = []
     for number, block in enumerate(re.findall(r"```mermaid\s*\n\s*stateDiagram-v2(.*?)```", text, re.S), 1):
         edges = [m.groups() for m in map(_EDGE.match, block.splitlines()) if m]
-        states = {s for edge in edges for s in edge} - {"[*]"}
+        states = {s for edge in edges for s in edge} | set(_STATE.findall(block))
+        states -= {"[*]"}
         reached, todo = set(), ["[*]"]
         while todo:
             here = todo.pop()
@@ -113,8 +127,13 @@ def check(root: Path = ROOT) -> list[str]:
     readme, defects = maps.pop("README.md"), maps.pop("DEFECTS.md")
     problems = []
     known = mapped_names(maps)
+    spans = [span for text in maps.values() for span in re.findall(r"`([^`\n]+)`", text)]
     for name, where in sorted(saved_names(root).items()):
-        if name not in known:
+        if "*" in name:
+            mapped = any(all(part in span for part in _fixed_parts(name)) for span in spans)
+        else:
+            mapped = name in known
+        if not mapped:
             problems.append(f"unmapped: `{name}` ({', '.join(sorted(where)[:3])})")
     tests = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in (root / "tests").glob("test_*.py")}
     for name, text in maps.items():
@@ -133,7 +152,7 @@ def check(root: Path = ROOT) -> list[str]:
             elif test and f"def {test}(" not in tests[file]:
                 problems.append(f"{name}: names {file}::{test}, which does not exist")
     problems += [f"DEFECTS.md: open defect: {line[:120]}" for line in defects.splitlines()
-                 if re.match(r"\| *\d+ *\|", line) and "**FIXED**" not in line]
+                 if _DEFECT.match(line) and "**FIXED**" not in line]
     return problems
 
 

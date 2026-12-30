@@ -4,10 +4,14 @@
 - **Owner modules**: `skills/token-optimizer/scripts/_measure/continuity.py` (`compact_capture`, `compact_restore`, `checkpoint_trigger`, `_order_checkpoints_for_restore`, `_checkpoint_has_restorable_body`, `_write_resumable_flag`, `_clear_resumable_flag`, `_resume_block_already_injected`, `_clear_resume_dedup_markers`, `_cleanup_checkpoints`, `_rotate_checkpoint_events`), `skills/token-optimizer/scripts/_measure/quality_archive.py` (`_write_checkpoint_atomic`, `_append_checkpoint_event`), `skills/token-optimizer/scripts/_measure/checkpoint_retention.py`, `skills/token-optimizer/scripts/checkpoint_state.py`.
 - **File path patterns**:
   - Markdown checkpoint: `<CHECKPOINT_DIR>/<sid>-<YYYYMMDD-HHMMSS>[-<trigger>].md` (0o600, atomic `mkstemp` + `os.replace`).
+  - Launch project pin: `<QUALITY_CACHE_DIR>/session-project-<safe_sid>.json` (`context_delivery`). Unbound, then pinned to the folder the session began in. Never rewritten, so a later `cd` cannot move the session to another project. An unreadable pin gives no project.
+  - Hint window: `<QUALITY_CACHE_DIR>/hint-window-<safe_sid>.json` (`context_delivery`). Absent, open for the first prompts (2 by default, 5 at most), then closed. `/clear` and compaction open it again under a higher epoch. A damaged file counts as closed.
+  - Hints already shown: `<QUALITY_CACHE_DIR>/continuity-hints-<safe_sid>.json` (`hook_continuity`). One entry per earlier session and kind; cleared with the resume markers.
+  - Broken pattern warning: `redact-warning-<hash>.flag` (`credential_patterns`). Set when the warning about one version of the user's pattern file was shown; a changed file has a new hash and warns again.
   - JSON sidecar: `<CHECKPOINT_DIR>/<sid>-<YYYYMMDD-HHMMSS>[-<trigger>].json`.
   - Resumable UI flag: `<QUALITY_CACHE_DIR>/resumable-<safe_sid>.json` (temp: `.json.tmp`).
   - Telemetry ledger: `<SNAPSHOT_DIR>/checkpoint-events.jsonl` (rotated by `_rotate_checkpoint_events`).
-  - Resume dedup markers: `<QUALITY_CACHE_DIR>/resume-dedup-*` (cleared on `/clear` and compaction).
+  - Resume dedup markers: `<QUALITY_CACHE_DIR>/resume-dedup-<safe_sid>.json` and `once-resume-<hash>-<safe_sid>.json` (cleared on `/clear` and compaction).
   - Run-once new-session pointer marker: `<QUALITY_CACHE_DIR>/once-compact-restore-new-session-<safe_sid>.json`.
   - Fast capture cursor `<SNAPSHOT_DIR>/session-store/<safe_sid>.cp_cursor.json` (suffix `.cp_cursor.json`) stores incremental transcript state redacted before publication by `hook_checkpoint_fast`.
   - `quality_archive` checks the existence of `durable-memory.json` (or `TO_EXTERNAL_MEMORY_MARKER`) for external memory ownership. Its explicit `jsonl_trim --apply` path writes `.trimmed.jsonl` with original trimmed content.

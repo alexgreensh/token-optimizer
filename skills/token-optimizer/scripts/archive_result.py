@@ -112,38 +112,6 @@ _HOOK_INPUT_COST_PER_MTOK = {
     "gpt-5-mini": 0.25, "gpt-5-nano": 0.05, "gpt-5": 1.25, "gpt-5.4": 2.5, "gpt-5.5": 5.0, "gpt-4o": 2.5,
 }
 
-# gpt-5.6-sol promotional pricing (date-gated). OpenAI documents the $4/$20 rate
-# as "available at least through November 21, 2026." _HOOK_INPUT_COST_PER_MTOK
-# holds the STANDARD input rate ($5); while the promo window is open we swap the
-# promo rate in so hook savings dollars stay accurate today AND flip back
-# automatically after 2026-11-21. Mirrors measure.py _apply_gpt56_sol_promo_pricing.
-_GPT56_SOL_PROMO_UNTIL_YMD = (2026, 11, 21)
-
-
-def _apply_gpt56_sol_promo_pricing(as_of=None):
-    """Swap the gpt-5.6-sol hook input rate to the promotional rate while active (idempotent)."""
-    override = os.environ.get("TOKEN_OPTIMIZER_PRICING_AS_OF")
-    if as_of is None and not override:
-        active = time.gmtime()[:3] < _GPT56_SOL_PROMO_UNTIL_YMD
-    else:
-        from datetime import datetime, timezone
-        if as_of is None and override:
-            try:
-                as_of = datetime.strptime(override, "%Y-%m-%d")
-            except ValueError:
-                as_of = None
-        d = as_of or datetime.now(timezone.utc)
-        if d.tzinfo is None:
-            d = d.replace(tzinfo=timezone.utc)
-        active = d < datetime(2026, 11, 21, tzinfo=timezone.utc)
-    rate = 4.0 if active else 5.0
-    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] = rate
-    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6"] = rate
-    return active
-
-
-_apply_gpt56_sol_promo_pricing()
-
 _SAVINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS savings_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -685,7 +653,8 @@ def _append_manifest_line(path: Path, payload: dict) -> None:
     if path.exists() and (path.is_symlink() or path.lstat().st_nlink > 1):
         raise OSError("unsafe archive manifest path")
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as f: f.write(json.dumps(payload) + "\n")
+    from hook_state_markers import after_cut_line
+    with os.fdopen(fd, "a", encoding="utf-8") as f: f.write(after_cut_line(path) + json.dumps(payload) + "\n")
     os.chmod(path, 0o600)
 
 

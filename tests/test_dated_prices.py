@@ -39,14 +39,14 @@ def test_an_alias_is_dated_like_the_model_it_names(day, inp, out, cr):
     assert measure._get_model_cost("google/gemini-4-argon", 1_000_000, 0, as_of=day) == pytest.approx(inp)
 
 
-def test_no_dated_model_has_a_long_context_card():
-    """A long-context card wins over a dated one, so a model in both would skip its step unnoticed."""
+def test_a_dated_model_with_a_long_context_card_dates_that_card_too():
+    """Otherwise long prompts of that model would skip its price step unnoticed."""
     doc = json.loads((REPO / "skills/token-optimizer/pricing/prices.json").read_text(encoding="utf-8"))
-    assert doc["dated"]
+    assert doc["dated"] == refresh_prices.DATED_CARDS
     for section, cards in doc.items():
         if "long_context" in section:
-            assert not set(cards) & set(doc["dated"]), section
-            assert not set(cards) & set(refresh_prices.DATED_CARDS), section
+            for key in set(cards) & set(doc["dated"]):
+                assert all(step.get("long_context") for step in doc["dated"][key]), (section, key)
 
 
 @pytest.mark.parametrize("model", MODELS)

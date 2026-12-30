@@ -166,9 +166,17 @@ def _days(dated):
     return before + [_current_day(dated)]
 
 
-def card_on(facade, key, rates, when):
+def periods(facade, key, long=False):
+    """[{"before", "card"}] of a table key, oldest first; `long` takes the long-prompt cards."""
+    found = (getattr(facade, "DATED_PRICES", None) or {}).get(key, ())
+    if not long:
+        return found
+    return [{"before": s["before"], "card": s["long_context"]} for s in found if s.get("long_context")]
+
+
+def card_on(facade, key, rates, when, long=False):
     """`rates` is table[key]; a dated key gets the card in force on that day."""
-    dated = (getattr(facade, "DATED_PRICES", None) or {}).get(key)
+    dated = periods(facade, key, long)
     if not dated:
         return rates
     day = day_of(when)

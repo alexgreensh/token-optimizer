@@ -6,6 +6,7 @@
   - Per-session ledger: `<SNAPSHOT_DIR>/session-store/<sid>.db` (`file_reads`, `cached_content`, `session_meta._compact_scan_cursor`, `session_meta.reset_epoch`).
   - Subagent isolation: `<SNAPSHOT_DIR>/session-store/<sid>_<agent_hash>.db` (when `agent_id` present).
   - First-read cohort tripwire sidecar: `<SNAPSHOT_DIR>/cohort_tripwire.json` + `.cohort_tripwire.lock.lease`.
+  - `.contextignore` in the project and in the home folder: up to 200 patterns each, so a long project list leaves the global one whole.
   - Decision log: `<SNAPSHOT_DIR>/read-cache/decisions/<sid>.jsonl`.
 - **Writers**: `read_cache.handle_read`, `handle_invalidate`, `handle_clear_compacted`, `_check_escape_hatch`, `trends.evaluate_cohort_tripwire`.
 - **Readers**: `read_cache.handle_read`, `_demoted_cohorts`, `read_delivery`.

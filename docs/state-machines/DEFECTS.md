@@ -63,6 +63,15 @@ Each test below fails on the code before its fix.
 | **D44** | **FIXED** | P2 | OpenClaw: pruning the event log dropped an event logged meanwhile | [openclaw](openclaw.md) | `openclaw/src/telemetry-prune.test.cjs` |
 | **D45** | **FIXED** | P3 | The two hook routes waited 90 and 300 seconds between saves | [quality-cache](quality-cache.md) | `tests/test_state_machine_quality_cache.py::test_both_routes_wait_as_long_between_saves` |
 | **D46** | **FIXED** | P3 | Failed jobs, receipts and diagnostics logs grew without limit | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_month_old_failures_and_receipts_go_but_not_while_a_job_waits` |
+| **D47** | **FIXED** | P2 | A queue pass longer than 30 seconds let a second worker in | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_a_long_pass_does_not_let_a_second_worker_in` |
+| **D48** | **FIXED** | P3 | A job published in a worker's last idle pass waited for the next producer | [background-queue](background-queue.md) | `tests/test_state_machine_background_queue.py::test_a_job_published_in_the_last_idle_pass_still_runs` |
+| **D49** | **FIXED** | P2 | The runner of a trial was named outside its row, so an ending could disown the run that followed | [trials](trials.md) | `tests/test_state_machine_trials.py::test_the_owner_of_a_trial_lives_and_goes_with_its_run` |
+| **D50** | **FIXED** | P2 | A line cut short in a log swallowed the next record, in eight logs | [baselines](baselines.md) | `tests/test_state_machine_baselines.py::test_a_cut_line_never_swallows_the_next_record` |
+| **D51** | **FIXED** | P2 | Two processes could repair a damaged baseline at once | [baselines](baselines.md) | `tests/test_state_machine_baselines.py::test_one_process_at_a_time_repairs_the_baseline` |
+| **D52** | **FIXED** | P2 | A long project `.contextignore` pushed out the global one | [read-cache](read-cache.md) | `tests/test_state_machine_read_cache.py::test_a_long_project_ignore_list_keeps_the_global_one` |
+| **D53** | **FIXED** | P3 | A failed tool call made by a script left no trace of the failure | [quality-cache](quality-cache.md) | `tests/test_state_machine_quality_cache.py::test_a_scripts_failed_call_still_counts_as_a_failure` |
+| **D54** | **FIXED** | P2 | A check that had lost its claim could still book a reread saving | [postcompact](postcompact.md) | `tests/test_state_machine_postcompact.py::test_a_check_that_lost_its_claim_books_nothing` |
+| **D55** | **FIXED** | P2 | OpenCode: a cut-short database at the new place counted as moved, and one bad file kept the others behind | [opencode](opencode.md) | `opencode/src/util/env.datadir.test.ts` |
 
 ---
 

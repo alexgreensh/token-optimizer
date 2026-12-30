@@ -70,7 +70,7 @@ Compaction captures recent paths before autocontinue clears the signals. Idle an
 
 ## Recovery
 
-The next eligible initializer can reclaim a stale empty claim. The legacy directory survives a failed migration and can be selected through `TOKEN_OPTIMIZER_DATA_DIR`. A set an older version left without its WAL still needs recovery from the original, because a retry preserves the existing destination database.
+The next eligible initializer can reclaim a stale empty claim. The legacy directory survives a failed migration and can be selected through `TOKEN_OPTIMIZER_DATA_DIR`. A set an older version left without its WAL still needs recovery from the original, because a retry preserves an existing destination database that is a real one. An empty or cut-short one is set aside as `<name>.damaged-<time>` and copied again. If a copy fails and the plugin then starts its own database there, that one is kept, and the older history stays in the project folder.
 
 ## Defects & Verification
 

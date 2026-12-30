@@ -731,14 +731,18 @@ function floorCard(cards) {
 /** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies.
  * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the card its own
  * token mix (`cost`) is cheapest on, or with no mix the floor card. */
-function datedCard(key, asOf, cost) {
+function datedCard(key, asOf, cost, long) {
     if (!Object.prototype.hasOwnProperty.call(prices_generated_1.GENERATED_DATED_PRICING, key))
         return null;
-    const steps = prices_generated_1.GENERATED_DATED_PRICING[key];
+    // `long` is the current long-prompt card: then the steps' own long-prompt cards apply.
+    const steps = prices_generated_1.GENERATED_DATED_PRICING[key].flatMap((s) => {
+        const card = long ? s.longContext : s.card;
+        return card ? [{ before: s.before, card }] : [];
+    });
     const day = asOf === undefined
         ? (process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString()).slice(0, 10) : utcDay(asOf);
     if (day === null) {
-        const cards = [...steps.map((s) => s.card), exports.DEFAULT_PRICING[key]];
+        const cards = [...steps.map((s) => s.card), long ?? exports.DEFAULT_PRICING[key]];
         return cost ? cheapestCard(cards, cost) : floorCard(cards);
     }
     return steps.find((step) => day < step.before)?.card ?? null;
@@ -814,7 +818,7 @@ function calculateCost(tokens, model, openclawDir, cacheWriteSplit, asOf) {
     };
     // With no usable day, the card this request's own token mix costs least on.
     const rates = longCard
-        ? longTable[pricingKey]
+        ? datedCard(pricingKey, asOf, priceOn, longTable[pricingKey]) ?? longTable[pricingKey]
         : baseRates === exports.DEFAULT_PRICING[pricingKey] ? datedCard(pricingKey, asOf, priceOn) ?? baseRates : baseRates;
     return priceOn(rates);
 }

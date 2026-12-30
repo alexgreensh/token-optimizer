@@ -169,5 +169,5 @@ A valid listing-policy revert or explicit apply reconciles interrupted intent an
 - Tool loading and server listing trim kept spending after recent net losses. Their refresh entry points now use the same rule as body shortening. Both originally returned FRESH when the regression expected LOSING.
 - Racing SessionStart processes could both return the audit notice. The losing exclusive-create claimant now returns no notice.
 - A structurally invalid listing-check JSON cache could throw during reporting. Invalid roots and unusable observations now fall back to measurement.
-- An empty policy lock from an interrupted writer previously caused every later acquisition to time out, for good. It is now reclaimed after 120 seconds, like a named one.
+- An empty policy lock from an interrupted writer previously caused every later acquisition to time out, for good. `.policy.lock` is now a system file lock: a leftover file holds nobody up, and only a living writer does.
 - An interrupted routing interval append could make every interval unreadable. Valid lines survive a torn line, and subsequent appends start on a new line.

@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -112,6 +113,52 @@ def test_a_lease_whose_owner_is_still_writing_its_pid_is_respected(tmp_path):
     old = time.time() - 60
     os.utime(lease, (old, old))
     assert queue._claim_worker_lease(tmp_path)
+    queue._release_worker_lease(tmp_path)
+
+
+def test_a_long_pass_does_not_let_a_second_worker_in(tmp_path):
+    assert queue._claim_worker_lease(tmp_path)
+    lease = queue._lease_path(tmp_path)
+    old = time.time() - 60  # one pass took a minute
+    os.utime(lease, (old, old))
+    claim = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import hook_bg_queue as q; "
+             "print(q._claim_worker_lease(Path(sys.argv[2])))")
+    args = [sys.executable, "-c", claim, str(Path(queue.__file__).parent), str(tmp_path)]
+    assert subprocess.run(args, capture_output=True, text=True).stdout.strip() == "False"
+    queue._release_worker_lease(tmp_path)
+    assert subprocess.run(args, capture_output=True, text=True).stdout.strip() == "True"
+    assert subprocess.run(args, capture_output=True, text=True).stdout.strip() == "True", "its owner is gone"
+
+
+def test_a_job_published_in_the_last_idle_pass_still_runs(tmp_path, jobs, monkeypatch):
+    naps = []
+    monkeypatch.setattr(queue.time, "sleep", naps.append)
+    jobs("stuck", "raises", age=60)
+    drain = queue.drain_queue
+
+    def publish_after_last_pass(*args, **kwargs):
+        done = drain(*args, **kwargs)
+        if len(naps) == queue.WORKER_IDLE_PASSES - 1 and "late" not in jobs.ran:
+            jobs("late", "fine")
+        return done
+
+    monkeypatch.setattr(queue, "drain_queue", publish_after_last_pass)
+    queue._run_worker(tmp_path)
+    assert jobs.ran == ["late"]
+
+
+def test_an_unexpected_error_leaves_a_note_and_never_follows_a_link(tmp_path, jobs):
+    jobs("first", "raises")
+    queue.drain_queue(tmp_path)
+    note = jobs.qdir / ".last-error"
+    assert note.read_text(encoding="utf-8") == "first raises: RuntimeError: boom"
+    if hasattr(os, "O_NOFOLLOW"):
+        mine = tmp_path / "mine"
+        mine.write_text("keep", encoding="utf-8")
+        note.unlink()
+        note.symlink_to(mine)
+        queue.drain_queue(tmp_path)
+        assert mine.read_text(encoding="utf-8") == "keep"
 
 
 def test_reclaiming_a_stale_lease_puts_back_one_that_replaced_it(tmp_path):

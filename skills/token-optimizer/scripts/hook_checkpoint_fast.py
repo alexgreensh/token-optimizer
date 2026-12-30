@@ -775,24 +775,6 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
     return result
 
 
-def _cooldown_remaining_s(cache_data: dict, now: float) -> float:
-    """Return remaining checkpoint cooldown seconds (the setting measure.py reads)."""
-    last_ep = cache_data.get("last_checkpoint_epoch")
-    if isinstance(last_ep, (int, float)) and last_ep > 0:
-        return max(0.0, hook_state_markers.checkpoint_cooldown_s() - (now - float(last_ep)))
-    last_iso = cache_data.get("last_checkpoint_time")
-    if isinstance(last_iso, str) and last_iso:
-        from datetime import datetime, timezone
-        try:
-            dt = datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return max(0.0, hook_state_markers.checkpoint_cooldown_s() - (now - dt.timestamp()))
-        except ValueError:
-            pass
-    return 0.0
-
-
 def handle_checkpoint_trigger(script_args: list[str], runtime: str = "claude") -> int:
     """Canonical measure-free handler for ``measure.py checkpoint-trigger`` (PreToolUse Agent/Task)."""
     payload = hook_state_markers.read_stdin_json(1_000_000)
@@ -830,7 +812,7 @@ def handle_checkpoint_trigger(script_args: list[str], runtime: str = "claude") -
     cache_data = hook_context.read_json_dict(cache_path) if cache_path.is_file() else {}
 
     now = time.time()
-    if _cooldown_remaining_s(cache_data, now) > 0:
+    if hook_state_markers.checkpoint_cooldown_remaining(cache_data, now) > 0:
         return 0
     milestone_key = milestone or "manual"
     captured = list(cache_data.get("milestones_captured") or ())

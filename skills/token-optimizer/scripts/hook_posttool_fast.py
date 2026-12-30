@@ -34,15 +34,6 @@ def _get_re(name: str):
     import re
     if name == "failure":
         pat = re.compile(r"^Exit code (\d+)\n?(.*)$", re.DOTALL)
-    elif name == "error":
-        pat = re.compile(
-            r"^.*(?:error|Error|ERROR|FAIL|FAILED|panic|exception|Exception"
-            r"|TypeError|ValueError|KeyError|ImportError|ModuleNotFoundError"
-            r"|SyntaxError|RuntimeError|AttributeError|NameError|OSError"
-            r"|FileNotFoundError|PermissionError|ConnectionError"
-            r"|traceback|Traceback).*$",
-            re.MULTILINE,
-        )
     elif name == "infra":
         pat = re.compile(
             r"\b(?:systemctl|nginx|docker|kubectl|service|daemon|launchctl"
@@ -451,7 +442,7 @@ def _small_response_no_decisions(tool_response: Any) -> tuple[bool, int]:
     if isinstance(tool_response, str):
         if len(tool_response) > 500:
             return False, 0
-        has_err = int(len(tool_response) >= 10 and bool(_get_re("error").search(tool_response)))
+        has_err = int(hook_state_markers.failed_text(tool_response))
         return True, has_err
     return True, 0
 
@@ -885,6 +876,7 @@ def _route(payload: dict[str, Any], hooks_dir: str) -> int:
 
     tool_response = payload.get("tool_response", "")
     small_resp, has_err = _small_response_no_decisions(tool_response)
+    has_err |= int(payload.get("script_call_failed") is True)
 
     # 1b. MCP tools: archive_result + shared-store context_intel directly.
     if "__" in tool_name:

@@ -128,7 +128,7 @@ under that lease. Explicit promotion uses the same lease and asks the operator t
 Rerun collection to finish deferred scans and replay diagnostics once transcripts
 are present. Busy dispatch records are excluded from trustworthy scoring when
 the partial marker lands. Explicit restore clears a persisted trial pause.
-A running job keeps its runner's pid in `<job>.running`. Once that process is gone, `--finish` scores the job
+A running job keeps its runner's pid in its own row (`jobs.owner`), set and cleared in the same commit as `running`. Once that process is gone, `--finish` scores the job
 and `--run` starts it again, and both mark it partial. A live runner still blocks both.
 A corrupt tripwire is eligible for recomputation and cannot enable an outline
 without the matching promotion markers. The exposure log keeps two files of 5 MB

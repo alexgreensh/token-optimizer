@@ -25,7 +25,7 @@ def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_c
 
     as_of is the usage day (YYYY-MM-DD). A list price that stepped on a date
     (prices.json "dated") is then read at the card in force that day. Without it
-    the pricing clock decides, as for the Sonnet 5 and gpt-5.6-sol switches.
+    the pricing clock decides.
     """
     _measure_facade = _compat.facade()
     if tier is None:
@@ -40,21 +40,19 @@ def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_c
     ):
         key = norm_fn(model)
         if key:
-            rates = pricing[key]
-            if full_input > lc_threshold and key in lc_pricing:
-                rates = lc_pricing[key]
+            long = full_input > lc_threshold and key in lc_pricing
+            rates = lc_pricing[key] if long else pricing[key]
+            # The UTC billing day of the usage; as_of=None is now. Historical
+            # usage that names no day (dated_cards.UNDATED) takes the cheaper card.
+            dated = dated_cards.periods(_measure_facade, key, long)
+            day = dated_cards.today(_measure_facade) if as_of is None else dated_cards.utc_day(as_of)
+            if day is None:
+                # The card this request's own token mix costs least on, not the lower input rate.
+                rates = dated_cards.cheapest([s["card"] for s in dated] + [rates], lambda card: (
+                    input_tokens * card["input"] + output_tokens * card["output"]
+                    + (cache_read or 0) * card["cache_read"] + (cache_create or 0) * card.get("cache_write", 0)))
             else:
-                # The UTC billing day of the usage; as_of=None is now. Historical
-                # usage that names no day (dated_cards.UNDATED) takes the cheaper card.
-                dated = _measure_facade.DATED_PRICES.get(key, ())
-                day = dated_cards.today(_measure_facade) if as_of is None else dated_cards.utc_day(as_of)
-                if day is None:
-                    # The card this request's own token mix costs least on, not the lower input rate.
-                    rates = dated_cards.cheapest([s["card"] for s in dated] + [rates], lambda card: (
-                        input_tokens * card["input"] + output_tokens * card["output"]
-                        + (cache_read or 0) * card["cache_read"] + (cache_create or 0) * card.get("cache_write", 0)))
-                else:
-                    rates = next((s["card"] for s in dated if day < s["before"]), rates)
+                rates = next((s["card"] for s in dated if day < s["before"]), rates)
             return (
                 input_tokens * rates["input"] / 1e6
                 + output_tokens * rates["output"] / 1e6
@@ -156,27 +154,6 @@ def _apply_sonnet_intro_pricing(as_of=None):
     return True
 
 
-def _apply_gpt56_sol_promo_pricing(as_of=None):
-    """Swap the gpt-5.6-sol card to the promotional rate while it is in effect.
-
-    Idempotent (always recomputes from the canonical standard card, so repeated
-    calls / a date change are safe). Returns True when the promotional rate is
-    active. A naive `as_of` (or env date) is interpreted as UTC so the boundary
-    compares apples to apples.
-    """
-    _measure_facade = _compat.facade()
-    d = as_of or _measure_facade._pricing_as_of()
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=_measure_facade.timezone.utc)
-    if d < _measure_facade._GPT56_SOL_PROMO_UNTIL:
-        _measure_facade.OPENAI_MODEL_PRICING["gpt-5.6-sol"] = dict(_measure_facade._GPT56_SOL_PROMO)
-        _measure_facade.OPENAI_LONG_CONTEXT_PRICING["gpt-5.6-sol"] = dict(_measure_facade._GPT56_SOL_LC_PROMO)
-        return True
-    _measure_facade.OPENAI_MODEL_PRICING["gpt-5.6-sol"] = dict(_measure_facade._GPT56_SOL_STANDARD)
-    _measure_facade.OPENAI_LONG_CONTEXT_PRICING["gpt-5.6-sol"] = dict(_measure_facade._GPT56_SOL_LC_STANDARD)
-    return False
-
-
 def _clean_price_cards(section):
     """Keep only well-formed cards: safe key, finite non-negative rates, input+output present."""
     _measure_facade = _compat.facade()
@@ -245,10 +222,6 @@ def _apply_bundled_prices(path=None):
                            (_measure_facade.GEMINI_MODEL_PRICING, "gemini"),
                            (_measure_facade.GEMINI_LONG_CONTEXT_PRICING, "gemini_long_context")):
         for key, card in _measure_facade._clean_price_cards(doc.get(section)).items():
-            # The dated promo switch owns this card, so the swap back to the
-            # standard rate still happens on its date whatever the feed says.
-            if key in _measure_facade._PROMO_MANAGED_OPENAI_KEYS:
-                continue
             card.setdefault("cache_read", card["input"])
             card.pop("cache_write_1h", None)
             table[key] = card
@@ -256,10 +229,13 @@ def _apply_bundled_prices(path=None):
     for key, steps in (dated if isinstance(dated, dict) else {}).items():
         cards = []
         for step in steps if isinstance(steps, list) else []:
-            card = _measure_facade._clean_price_cards({key: step.get("card")}).get(key) if isinstance(step, dict) else None
-            if card and isinstance(step.get("before"), str):
+            if not isinstance(step, dict) or not isinstance(step.get("before"), str):
+                continue
+            clean = _measure_facade._clean_price_cards({f: step.get(f) for f in ("card", "long_context")})
+            for card in clean.values():
                 card.setdefault("cache_read", card["input"])
-                cards.append({"before": step["before"], "card": card})
+            if "card" in clean:
+                cards.append({"before": step["before"], **clean})
         if cards:
             _measure_facade.DATED_PRICES[key] = sorted(cards, key=lambda c: c["before"])
     _measure_facade.BUNDLED_PRICES_STATUS.update(loaded=True, generated_at=doc.get("generated_at"))

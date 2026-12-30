@@ -153,9 +153,8 @@ batches are transactional and file ownership checks protect foreign files.
 
 Recompute stale derived observations from transcripts. The connector cache
 rebuilds an owned corrupt DB once and leaves foreign files alone. The structural
-baseline can retry a failed new capture. A corrupt canonical file left by an
-older build still requires separate recovery because the original first snapshot
-may no longer be available. Append readers tolerate malformed JSON lines but
+baseline can retry a failed new capture. A damaged file left by an
+older build is rebuilt from the first history row, or from the current setup when there is none. Append readers tolerate malformed JSON lines but
 cannot recreate evidence lost in an interrupted append.
 
 ## Defects & Verification

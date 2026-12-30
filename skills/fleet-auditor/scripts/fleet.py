@@ -720,7 +720,6 @@ def _insert_run(conn: sqlite3.Connection, run: AgentRun):
     )
 
 
-
 def _insert_waste(conn: sqlite3.Connection, finding: WasteFinding):
     """Insert a WasteFinding into fleet_waste."""
     conn.execute(
@@ -2270,8 +2269,8 @@ def cmd_audit(args: list[str]):
     # because the model is unpriced, so the audit doesn't present a fake $0 total.
     audit_unpriced = unpriced_summary([r for rs in runs_by_system.values() for r in rs])
 
-    # Clear old waste findings
-    conn.execute("DELETE FROM fleet_waste")
+    conn.execute("DELETE FROM fleet_waste WHERE ? IS NULL OR system = ?",
+                 (target_system, target_system))
 
     # Run detectors per system
     all_findings: list[WasteFinding] = []

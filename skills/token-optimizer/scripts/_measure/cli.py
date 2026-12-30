@@ -708,7 +708,7 @@ def main():
                 _measure_facade.sys.exit(0)
             try:
                 _measure_facade.raw = _measure_facade.consent_path.read_text(encoding="utf-8").strip()
-            except OSError:
+            except (OSError, UnicodeError):
                 # Read error: return "{}" so the skill treats it as
                 # unrecorded and re-prompts rather than branching on
                 # garbage. Exit 0 -- the CLI still succeeded, file
@@ -741,11 +741,11 @@ def main():
             elif _measure_facade.value in ("no", "n", "false", "0"):
                 _measure_facade.consent = False
             elif _measure_facade.value == "unset":
-                if _measure_facade.consent_path.exists():
-                    try:
-                        _measure_facade.consent_path.unlink()
-                    except OSError:
-                        pass
+                try:
+                    _measure_facade.consent_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    print(f"[Error] Could not clear consent file: {exc}")
+                    _measure_facade.sys.exit(1)
                 print("consent cleared")
                 _measure_facade.sys.exit(0)
             else:
@@ -757,14 +757,11 @@ def main():
                 "ts": _measure_facade.datetime.now().isoformat(),
                 "platform": _measure_facade.platform.system(),
             }
-            # Atomic write: tempfile + os.replace so a mid-write crash
-            # cannot leave the consent file in a half-written state that
-            # would confuse future --get readers.
             try:
-                _measure_facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
-                _measure_facade.tmp_path = _measure_facade.consent_path.with_suffix(".json.tmp")
-                _measure_facade.tmp_path.write_text(_measure_facade.json.dumps(_measure_facade.record) + "\n", encoding="utf-8")
-                _measure_facade.os.replace(str(_measure_facade.tmp_path), str(_measure_facade.consent_path))
+                from codex_io import atomic_write
+                atomic_write(_measure_facade.consent_path,
+                             _measure_facade.json.dumps(_measure_facade.record) + "\n",
+                             replace_symlink=True)
             except OSError as _measure_exception_32:
                 _measure_facade.e = _measure_exception_32
                 try:

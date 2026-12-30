@@ -97,7 +97,11 @@ def apply_listing_check(trims, sessions, chars_per_token, data_dir=None):
     if cpath:
         try:
             with open(cpath, encoding="utf-8") as f:
-                cache = json.load(f)
+                document = json.load(f)
+            if isinstance(document, dict):
+                cache = {key: value for key, value in document.items()
+                         if isinstance(value, dict) and type(value.get("observed_tokens")) is int
+                         and value["observed_tokens"] >= 0}
         except (OSError, ValueError):
             cache = {}
     groups = {}

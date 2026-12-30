@@ -154,11 +154,17 @@ HISTORY = 'routing_intervals.jsonl'
 def _intervals(directory, injected=None, removed=None):
     path = Path(directory) / HISTORY
     try:
-        events = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
+        lines = path.read_bytes().splitlines()
     except FileNotFoundError:
         return [(injected, removed)] if injected else []
     result = []
-    for event in events:
+    for line in filter(None, lines):
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
         if event.get('injected_at') and (not result or result[-1][1]):
             result.append((event['injected_at'], None))
         elif event.get('removed_at') and result and result[-1][1] is None:
@@ -169,13 +175,15 @@ def _intervals(directory, injected=None, removed=None):
 def _append_interval(directory, event, injected=None, removed=None):
     path = Path(directory) / HISTORY
     path.parent.mkdir(parents=True, exist_ok=True)
+    events = []
     if not path.exists() and injected:
-        with path.open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps({'injected_at': injected}) + '\n')
-            if removed:
-                stream.write(json.dumps({'removed_at': removed}) + '\n')
+        events.append({'injected_at': injected})
+        if removed:
+            events.append({'removed_at': removed})
+    events.append(event)
+    # A crashed writer may have left the preceding line unterminated.
     with path.open('a', encoding='utf-8') as stream:
-        stream.write(json.dumps(event) + '\n')
+        stream.write('\n' + '\n'.join(map(json.dumps, events)) + '\n')
 
 
 def routing_credit_intervals(f=None, data_dir=None):
@@ -380,8 +388,8 @@ def _maybe_offer_audit(f, notices):
     if _trims_recorded(f):
         _write_marker_once(f, AUDIT_OFFER_MARKER, _utc_today())
         return
-    _write_marker_once(f, AUDIT_OFFER_MARKER, _utc_today())
-    notices.append(AUDIT_OFFER_TEXT)
+    if _write_marker_once(f, AUDIT_OFFER_MARKER, _utc_today()):
+        notices.append(AUDIT_OFFER_TEXT)
 
 
 # ------------------------------------------------------------- entry point

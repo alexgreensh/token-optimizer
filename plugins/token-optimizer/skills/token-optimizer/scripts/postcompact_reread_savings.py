@@ -339,19 +339,24 @@ def resolve(
 
                 The database lock comes first, so a hook waiting for the session lock waits
                 for one insert at most. The booking is committed last: after a crash in between
-                a file may be settled without its saving, never the other way round. (With a caller's `conn`, committing is up to the caller.)
+                a file may be settled without its saving, never the other way round. With a
+                caller's `conn` that is already in a transaction, the caller commits.
                 """
-                if priced is not None and own_conn and not db_conn.in_transaction:
+                if priced is None:
+                    return _settle_locked(pk, fstate, new_state, None, extra)[0]
+                if own_conn and not db_conn.in_transaction:
                     db_conn.execute("BEGIN IMMEDIATE")
+                db_conn.execute("SAVEPOINT reread_settle")
+                done = False
                 try:
                     done, booked = _settle_locked(pk, fstate, new_state, priced, extra)
-                except BaseException:
-                    if own_conn and db_conn is not None:
-                        db_conn.rollback()
-                    raise
-                if own_conn and db_conn is not None:
-                    db_conn.commit() if done else db_conn.rollback()
-                if done or not own_conn:
+                finally:
+                    if not done:
+                        db_conn.execute("ROLLBACK TO reread_settle")
+                    db_conn.execute("RELEASE reread_settle")
+                    if own_conn:
+                        db_conn.commit()
+                if done:
                     out["inserted"] += booked
                 return done
 

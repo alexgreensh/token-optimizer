@@ -95,5 +95,7 @@ def test_a_check_that_lost_its_claim_books_nothing(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:  # a full disk: the ledger cannot be written, so nothing is booked
         patch.setattr(reread, "_atomic_write_json", lambda *a, **kw: False)
         assert savings.resolve(_FakeFacade(), **own)["inserted"] == 0
+        assert savings.resolve(_FakeFacade(), **where)["inserted"] == 0
+        conn.commit()
     assert conn.execute(count).fetchone()[0] == 0
     assert savings.resolve(_FakeFacade(), **where)["inserted"] == 1

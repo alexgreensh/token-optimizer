@@ -105,6 +105,9 @@ def _product_modules_stay_the_same():
     for name, mod in before.items():
         if sys.modules.get(name) is not mod:
             sys.modules[name] = mod
+            package, _, child = name.rpartition('.')
+            if package in sys.modules:  # `from package import child` reads this, not sys.modules
+                setattr(sys.modules[package], child, mod)
 
 
 @pytest.fixture(autouse=True)

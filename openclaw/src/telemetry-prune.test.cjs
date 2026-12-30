@@ -87,9 +87,15 @@ test('while one process prunes, another skips it', () => {
   assert.strictEqual(fs.existsSync(lock), false);
 
   fs.writeFileSync(log, line('old', 200) + line('recent', 1));
-  fs.mkdirSync(lock); // left by a killed process
+  fs.writeFileSync(lock, String(process.pid)); // held by a process that is alive
+  fs.utimesSync(lock, 1, 1); // for however long
   assert.strictEqual(pruneOldEvents(90), 0);
   assert.strictEqual(fs.existsSync(lock), true);
+
+  const { pid } = require('node:child_process').spawnSync(process.execPath, ['-e', '0']);
+  fs.writeFileSync(lock, String(pid)); // left by one that is gone
+  assert.strictEqual(pruneOldEvents(90), 0);
+  assert.strictEqual(fs.existsSync(lock), true); // not old enough
   fs.utimesSync(lock, 1, 1);
   assert.strictEqual(pruneOldEvents(90), 0); // clears it
   assert.strictEqual(pruneOldEvents(90), 1);

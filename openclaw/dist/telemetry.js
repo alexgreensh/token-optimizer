@@ -212,34 +212,48 @@ function pruneOldEvents(days = 90) {
     if (!fs.existsSync(TELEMETRY_PATH))
         return 0;
     const lock = `${TELEMETRY_PATH}.prune.lock`;
+    const mine = String(process.pid);
     try {
-        // A leftover from a killed process goes; the next start prunes.
-        if (Date.now() - fs.statSync(lock).mtimeMs > PRUNE_LOCK_STALE_MS)
-            fs.rmdirSync(lock);
-        return 0;
+        fs.writeFileSync(lock, mine, { flag: "wx", mode: 0o600 });
     }
     catch {
-        // nobody is pruning
-    }
-    try {
-        fs.mkdirSync(lock);
-    }
-    catch {
+        // Someone is pruning. What a dead process left goes; the next start prunes.
+        try {
+            const old = Date.now() - fs.statSync(lock).mtimeMs > PRUNE_LOCK_STALE_MS;
+            if (old && !isAlive(Number(fs.readFileSync(lock, "utf8"))))
+                fs.rmSync(lock);
+        }
+        catch {
+            // already gone
+        }
         return 0;
     }
+    const stillOurs = () => fs.readFileSync(lock, "utf8") === mine;
     try {
-        return pruneLocked(days);
+        return pruneLocked(days, stillOurs);
     }
     finally {
         try {
-            fs.rmdirSync(lock);
+            if (stillOurs())
+                fs.rmSync(lock);
         }
         catch {
             // already gone
         }
     }
 }
-function pruneLocked(days) {
+function isAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0)
+        return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (err) {
+        return err.code === "EPERM";
+    }
+}
+function pruneLocked(days, stillOurs) {
     try {
         const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
         const kept = [];
@@ -275,7 +289,7 @@ function pruneLocked(days) {
                 return 0;
             const now = fs.readFileSync(old ?? TELEMETRY_PATH);
             fs.appendFileSync(tmp, now.subarray(content.length));
-            if (fs.statSync(TELEMETRY_PATH).ino !== inode)
+            if (!stillOurs() || fs.statSync(TELEMETRY_PATH).ino !== inode)
                 return 0;
             fs.renameSync(tmp, TELEMETRY_PATH);
             if (old !== null) {

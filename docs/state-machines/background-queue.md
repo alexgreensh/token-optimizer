@@ -32,6 +32,9 @@ This map covers background job claims and receipts, Bash coverage counters, and 
 | Pending or applying | Invalid record | Parsing/validation fails, or kind is unknown | Quarantine and best-effort reason, falling back to unlink if rename fails | Failed |
 | Applying | Savings transaction commits | Consumer consent allows and receipt key is new | Commit receipt and savings together | Acknowledged |
 | Applying | Busy worker operation | Handler returns retry | Stop the batch | Pending |
+| Applying | Handler raises | Job is under a day old | Leave it and go on to the next job | Pending |
+| Applying | Handler raises | Job is 86,400 seconds old or more | Set aside with the error as its reason | Failed |
+| Failed | Monthly sweep | Over 30 days old, no job pending | Remove the job and its reason file | Removed |
 | Applying | Handler succeeds or deliberately skips | Handler returns success | Unlink pending record | Removed |
 | Acknowledged | Normal completion or replay | Existing receipt suppresses a duplicate savings row | Unlink pending record | Removed |
 | No lease | Worker starts | Exclusive claim succeeds | Write pid and timestamp | Held |
@@ -50,12 +53,13 @@ stateDiagram-v2
     Pending --> Applying: "drain selected record"
     Pending --> Failed: "quarantine malformed record"
     Applying --> Failed: "quarantine unknown kind or invalid value"
-    Applying --> Pending: "handler asks to retry later"
+    Applying --> Pending: "handler asks to retry, or raises"
+    Applying --> Failed: "still raising after a day"
     Applying --> Acknowledged: "commit savings with receipt"
     Applying --> Removed: "successful or intentionally skipped job"
     Acknowledged --> Removed: "unlink pending after commit or replay"
     Removed --> [*]: "file is gone"
-    Failed --> [*]: "worker ignores quarantine"
+    Failed --> Removed: "sweep after 30 days"
 ```
 
 ```mermaid
@@ -70,6 +74,8 @@ stateDiagram-v2
 - A savings receipt and its accounting row commit together. Replaying after commit and before unlink leaves one savings row. See `tests/test_durable_bg_queue.py::test_crash_before_and_after_commit_leaves_exactly_one_savings_row`.
 - An explicitly opted-out runtime does not receive a queued savings write. See `tests/test_durable_bg_queue.py::test_disabled_consent_suppresses_savings_commit`.
 - Malformed payloads are quarantined without stopping later valid work. See `tests/test_state_machine_background_queue.py::test_malformed_payload_does_not_block_following_savings_job`.
+- A job that raises never holds up the jobs behind it. See `tests/test_state_machine_background_queue.py::test_a_job_that_raises_does_not_hold_up_the_rest`.
+- A worker stops after 6 passes in a row that finish nothing, with growing waits between them, and leaves the rest to the next producer. See `tests/test_state_machine_background_queue.py::test_a_worker_gives_up_on_a_stuck_job_without_spinning_or_respawning`.
 - Bash coverage rows contain counts, gate, sanitized reason and pattern, optional UUID and timestamp. A failed diagnostic write leaves the hook result alone. See `tests/test_coverage_funnel.py::test_rows_hold_no_command_or_output_text` and `tests/test_coverage_funnel.py::test_unwritable_ledger_never_breaks_the_hook`.
 - Structure replay requires transcript evidence before counting delivery. See `tests/test_structure_funnel.py::test_funnel_replay_requires_a_matching_delivered_result` and `tests/test_structure_funnel.py::test_records_are_not_written_without_a_tool_id`.
 
@@ -77,7 +83,7 @@ stateDiagram-v2
 
 1. Interruption before queue replace can strand a staging file. The pending scan ignores it. A handled I/O exception removes the staging file and propagates. Durable publication syncs the file before replace and attempts to sync the parent afterward.
 2. Interruption after publication and before worker startup leaves pending work for the next drain. A failed worker spawn also leaves pending records.
-3. Interruption between lease creation and pid write can leave empty ownership. The next claim treats it as stale. Interruption after pid write leaves a lease reclaimable by death or age.
+3. Interruption between lease creation and pid write can leave empty ownership. The next claim treats it as stale after 2 seconds. Interruption after pid write leaves a lease reclaimable by death or age.
 4. Interruption before savings commit rolls back both receipt and ledger insert. Interruption after commit leaves pending work whose receipt suppresses a repeated savings row. SQLite uses WAL and normal synchronization. Receipt protection applies to savings, while other handlers rely on their own behavior.
 5. Interruption after quarantine rename can leave a failed job without its reason file. The worker ignores it either way.
 6. Interruption before a Bash coverage transaction commits loses that sample. A successful commit can survive while the enclosing queue job remains pending, so replay of a coverage job can count twice.
@@ -86,7 +92,7 @@ stateDiagram-v2
 ## Concurrency Behavior
 
 - A producer can publish without spawning. Eligible ephemeral environments drain inline. Saturation can trigger inline work at 32 pending files when allowed. Inline drain uses a 40 ms hook budget or two seconds outside hooks. The budget is checked between jobs.
-- Multiple producers can race to spawn before the worker publishes its claim. The worker claims before applying. Lease reclamation reads and unlinks in separate steps, and the 30-second age rule can expire a still-live owner. Savings transactions deduplicate even if two workers apply the same ID.
+- Multiple producers can race to spawn before the worker publishes its claim. The worker claims before applying. Reclaiming moves the stale lease aside and puts it back if another worker replaced it meanwhile (`tests/test_state_machine_background_queue.py::test_reclaiming_a_stale_lease_puts_back_one_that_replaced_it`). The owner renews its lease before each pass, so the 30-second age rule reaches a live owner only if one pass runs that long. Savings transactions deduplicate even if two workers apply the same ID.
 - Default drain selects at most 128 files before ordering the selected batch. The worker rechecks pending work after release to catch a producer that observed the active claim.
 - Bash coverage uses a zero SQLite timeout and drops diagnostics on contention. Its successful writes sample pruning with a 16-bit random value divisible by 200, removing rows older than 120 days. Structure funnel opens in append mode, and replay excludes ambiguous duplicate keys within the supplied session.
 
@@ -98,7 +104,7 @@ stateDiagram-v2
 
 ## Recovery
 
-Run the worker drain against the same snapshot directory, or let the next producer poke the worker. Busy handlers that request retry leave the pending file in place. The worker skips invalid records and removes abandoned staging files on drain. Quarantine files, savings receipts and the structure log have no retention sweep in these owners.
+Run the worker drain against the same snapshot directory, or let the next producer poke the worker. Busy handlers that request retry leave the pending file in place. The worker skips invalid records and removes abandoned staging files on drain. Failed jobs and savings receipts go after 30 days, checked once a day and only with no job pending, because a pending job may still need its receipt (`tests/test_state_machine_background_queue.py::test_month_old_failures_and_receipts_go_but_not_while_a_job_waits`). The structure log keeps two files of 5 MB.
 
 ## Defects & Verification
 

@@ -60,3 +60,33 @@ def test_failed_structural_capture_can_retry(tmp_path, monkeypatch):
     assert structural_ledger.capture_install_baseline(tmp_path, {}, stamp)
     saved = tmp_path / structural_ledger.BASELINE_FILE
     assert structural_ledger.json.loads(saved.read_text())["immutable"] is True
+
+
+def _ledger(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"))
+    from _measure import structural_ledger
+    return structural_ledger
+
+
+def test_a_damaged_baseline_is_rebuilt_from_the_first_history_row(tmp_path, monkeypatch):
+    ledger = _ledger(monkeypatch)
+    saved = tmp_path / ledger.BASELINE_FILE
+    for stamp, name in (("2026-01-01T00:00:00Z", "first"), ("2026-02-01T00:00:00Z", "later")):
+        ledger._append(str(tmp_path / ledger.HISTORY_FILE), {"ts": stamp, "components": {name: {}}})
+    saved.write_text('{"schema": 1, "compon', encoding="utf-8")
+    assert ledger.capture_install_baseline(tmp_path, {"now": {}}, "2026-12-30T00:00:00Z")
+    record = ledger.json.loads(saved.read_text(encoding="utf-8"))
+    assert (record["ts"], record["components"]) == ("2026-01-01T00:00:00Z", {"first": {}})
+    assert not ledger.capture_install_baseline(tmp_path, {"now": {}}, "2026-12-31T00:00:00Z")
+
+
+def test_a_drive_without_hard_links_still_gets_its_baseline(tmp_path, monkeypatch):
+    ledger = _ledger(monkeypatch)
+
+    def refuse(*_args):
+        raise OSError("hard links are not supported")
+
+    monkeypatch.setattr(ledger.os, "link", refuse)
+    assert ledger.capture_install_baseline(tmp_path, {}, "2026-12-30T00:00:00Z")
+    assert not ledger.capture_install_baseline(tmp_path, {"b": {}}, "2026-12-31T00:00:00Z")
+    assert [path.name for path in tmp_path.iterdir()] == [ledger.BASELINE_FILE]

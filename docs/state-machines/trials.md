@@ -98,7 +98,7 @@ stateDiagram-v2
 Job creation, end and scoring are separate commits. A crash before scoring commit
 rolls back request debits, score and pause together. A pause hint created before that
 commit can survive and cause an extra lookup. A hard kill after starting but before
-ending leaves the job running. A dispatcher DB failure tries to leave a partial marker
+ending leaves the job running until its owner names it again (see Recovery). A dispatcher DB failure tries to leave a partial marker
 and skips intervention. Receiver scans committed by report builds survive interruption
 per file, covered by `test_killed_receiver_scan_keeps_completed_sessions`. A denial
 before the diagnostic append can leave an archived outline without measurement.
@@ -128,13 +128,16 @@ under that lease. Explicit promotion uses the same lease and asks the operator t
 Rerun collection to finish deferred scans and replay diagnostics once transcripts
 are present. Busy dispatch records are excluded from trustworthy scoring when
 the partial marker lands. Explicit restore clears a persisted trial pause.
+A running job keeps its runner's pid in `<job>.running`. Once that process is gone, `--finish` scores the job
+and `--run` starts it again, and both mark it partial. A live runner still blocks both.
 A corrupt tripwire is eligible for recomputation and cannot enable an outline
-without the matching promotion markers. These modules do not compact the
-diagnostic append files.
+without the matching promotion markers. The exposure log keeps two files of 5 MB
+(`structure_funnel.make_room`); pending outlines are never trimmed, because each still awaits its proof.
 
 ## Defects & Verification
 
 Promotion previously wrote while evaluation held the lease, risking a lost verdict.
 `test_promotion_cannot_write_while_tripwire_lease_is_busy` verifies that the
 public promotion entry point leaves the verdict alone while the lease is busy.
-The running-row hard-kill case remains open pending a recovery contract.
+A hard kill used to leave a job running with no way out: it could be neither scored nor rerun.
+See `tests/test_state_machine_trials.py::test_a_killed_trial_can_be_scored_or_run_again_but_never_counts_as_clean`.

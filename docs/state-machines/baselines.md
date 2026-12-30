@@ -166,3 +166,6 @@ cannot recreate evidence lost in an interrupted append.
 - A failed structural baseline write occupied the immutable filename permanently.
   `test_failed_structural_capture_can_retry` injects a partial write and verifies
   that the next capture publishes readable JSON.
+- A baseline an older version left half-written used to stay damaged. It is now rebuilt from the
+  first history row, which the same tick wrote. A drive without hard links falls back to a rename.
+  See `tests/test_state_machine_baselines.py::test_a_damaged_baseline_is_rebuilt_from_the_first_history_row`.

@@ -32,8 +32,12 @@ HIGH_WATER = 32
 MAX_RECORD_BYTES = 262_144
 WORKER_LEASE_SECONDS = 30.0
 WORKER_MAX_RUN_SECONDS = 15.0
+WORKER_IDLE_PASSES = 6  # about 3 seconds of growing waits
 HOOK_FALLBACK_BUDGET_S = 0.04
 ABANDONED_WRITING_AGE_S = 86_400.0
+LEASE_WRITE_GRACE_S = 2.0  # a new lease is empty until its owner writes the pid
+STUCK_JOB_AGE_S = 86_400.0  # a job still raising after a day is set aside as failed
+FINISHED_KEEP_S = 30 * 86_400.0  # failed jobs and savings receipts
 
 
 def _queue_dir(snapshot_dir: Path) -> Path:
@@ -237,7 +241,9 @@ def _claim_worker_lease(snapshot_dir: Path) -> bool:
                 age = now - st.st_mtime
                 if age < WORKER_LEASE_SECONDS and owner_pid > 0 and _pid_alive(owner_pid):
                     return False
-                lpath.unlink()
+                if not text and age < LEASE_WRITE_GRACE_S:
+                    return False
+                _remove_stale_lease(lpath, text)
             except OSError:
                 return False
             continue
@@ -249,6 +255,27 @@ def _claim_worker_lease(snapshot_dir: Path) -> bool:
             os.close(fd)
         return True
     return False
+
+
+def _remove_stale_lease(lpath: Path, seen: str) -> None:
+    """Take away the lease that was read as stale, never one that replaced it since."""
+    aside = lpath.with_name(f"{lpath.name}.{os.getpid()}.stale")
+    os.replace(lpath, aside)
+    try:
+        if aside.read_text(encoding="utf-8", errors="replace").strip() != seen:
+            os.link(aside, lpath)
+    finally:
+        aside.unlink()
+
+
+def _renew_worker_lease(snapshot_dir: Path) -> None:
+    """Restart the lease's age, so a long job does not lose it."""
+    lpath = _lease_path(snapshot_dir)
+    try:
+        if lpath.read_text(encoding="utf-8", errors="replace").startswith(f"{os.getpid()} "):
+            os.utime(lpath)
+    except OSError:
+        pass
 
 
 def _worker_lease_active(snapshot_dir: Path) -> bool:
@@ -728,6 +755,11 @@ def drain_queue(
         except ValueError as exc:
             _mark_job_failed(path, str(exc))
             continue
+        except Exception as exc:
+            # Unexpected, so perhaps passing: keep it for a later worker, but let the rest run.
+            if time.time() - _ts >= STUCK_JOB_AGE_S:
+                _mark_job_failed(path, f"{type(exc).__name__}: {exc}")
+            continue
         if not ok:
             break
         try:
@@ -737,7 +769,40 @@ def drain_queue(
         completed += 1
 
     _sweep_abandoned_writing(qdir, time.time())
+    if not _pending_count_at_least(qdir, 1):  # a pending job still needs its receipt
+        _sweep_finished(snapshot_dir, qdir, time.time())
     return completed
+
+
+def _sweep_finished(snapshot_dir: Path, qdir: Path, now: float) -> None:
+    """Drop failed jobs and savings receipts older than a month, at most once a day."""
+    stamp = qdir / ".swept"
+    try:
+        if now - stamp.stat().st_mtime < 86_400.0:
+            return
+    except OSError:
+        pass
+    try:
+        stamp.touch()
+        with os.scandir(qdir) as entries:
+            for entry in entries:
+                if entry.name.endswith((".failed", ".failed.err")) and now - entry.stat().st_mtime > FINISHED_KEEP_S:
+                    os.unlink(entry.path)
+    except OSError:
+        pass
+    trends_db = Path(snapshot_dir) / "trends.db"
+    if not trends_db.is_file():
+        return
+    import sqlite3
+    try:
+        conn = _open_receipt_db(trends_db)
+        try:
+            with conn:
+                conn.execute("DELETE FROM bg_job_receipts WHERE committed_at < ?", (now - FINISHED_KEEP_S,))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
 
 
 def _run_worker(snapshot_dir: Path) -> int:
@@ -745,11 +810,13 @@ def _run_worker(snapshot_dir: Path) -> int:
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     end = time.monotonic() + WORKER_MAX_RUN_SECONDS
+    idle = 0  # passes in a row that finished nothing
     while time.monotonic() < end:
         if not _claim_worker_lease(snapshot_dir):
             return 0
         try:
             while time.monotonic() < end:
+                _renew_worker_lease(snapshot_dir)
                 done_q = drain_queue(
                     snapshot_dir,
                     budget_seconds=min(2.0, max(0.1, end - time.monotonic())),
@@ -761,15 +828,21 @@ def _run_worker(snapshot_dir: Path) -> int:
                     pass
                 if done_q == 0 and not _pending_count_at_least(_queue_dir(snapshot_dir), 1):
                     break
+                idle = 0 if done_q else idle + 1
+                if idle >= WORKER_IDLE_PASSES:
+                    break
+                if idle:
+                    time.sleep(min(0.05 * 2 ** idle, 1.0))
         finally:
             _release_worker_lease(snapshot_dir)
         # Double-check AFTER releasing lease to close the race where a producer
         # publishes between the final empty check and lease release, observes our
-        # active lease, and skips spawning a worker.
-        if not _pending_count_at_least(_queue_dir(snapshot_dir), 1):
+        # active lease, and skips spawning a worker. Jobs that cannot finish now wait
+        # for the next producer: retrying them here would spin for as long as they stay.
+        if idle >= WORKER_IDLE_PASSES or not _pending_count_at_least(_queue_dir(snapshot_dir), 1):
             break
     else:
-        if _pending_count_at_least(_queue_dir(snapshot_dir), 1) and not _is_ephemeral_vm():
+        if idle == 0 and _pending_count_at_least(_queue_dir(snapshot_dir), 1) and not _is_ephemeral_vm():
             ensure_worker(snapshot_dir)
     return 0
 

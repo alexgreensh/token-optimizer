@@ -25,7 +25,7 @@ BAND = 60000
 # docs/METHODOLOGY.md ("Measured charges") holds the evidence for each, and
 # tests/test_savings_both_ways.py fails when code and evidence differ.
 # Model: (tokens read back in, extra requests). Unlisted models take the largest measured.
-READ_BACK = {'claude-opus-5-5': (5000, .6), 'claude-opus-5-6': (17000, 2)}
+READ_BACK = {'claude-opus-5-5': (5000, .6), 'claude-opus-5-6': (17000, .6)}
 SUMMARY_FACTOR = 1.25
 # The summary call reads the conversation once, and sends (uncached, cache write) this much besides.
 SUMMARY_CALL = (8100, 3200)

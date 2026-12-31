@@ -285,10 +285,18 @@ What a compaction costs in `autocompact_window_estimated`. Code and table must a
 
 | Charge | Value | Measured on | When |
 |---|---|---|---|
-| `READ_BACK claude-opus-5-5` | 5,000 tokens, 0.6 extra | 568 automatic compactions with 44 or more requests after them: growth in requests 1 to 20 against 21 to 40. | 2026-12 |
-| `READ_BACK claude-opus-5-6` | 17,000 tokens, 2 extra | 254 such compactions, same method. Extra requests are scaled from the Opus 5.5 value by the tokens read back, not measured | 2026-12 |
+| `READ_BACK claude-opus-5-5` | 5,000 tokens, 0.6 extra | Tokens: 568 automatic compactions with 44 or more requests after them, growth in requests 1 to 20 against 21 to 40. Extra requests: 893 compactions, mean 0.36, 95% interval 0.03 to 0.70. The charge is near the high end | 2026-12 |
+| `READ_BACK claude-opus-5-6` | 17,000 tokens, 0.6 extra | Tokens: 254 such compactions, same windows. Extra requests: 117 compactions, no increase found, 95% interval -1.21 to 0.53. The charge is just above the high end | 2026-12 |
 | `SUMMARY_FACTOR` | 1.25 | Claude Code's own usage totals less the transcripts, 44 compactions in 5 sessions: about 8,900 output tokens for a summary whose visible text is about 21,000 characters, counted at 3 characters per token | 2026-12 |
 | `SUMMARY_CALL` | 8,100 uncached, 3,200 written | the same 44 compactions. The conversation itself is read once. Charging every hidden token to compactions would make it 2.6 reads; that is the worst case, so it is not used | 2026-12 |
+
+`scripts/measure_compaction_readback.py <folder of transcripts>` repeats the count of extra requests.
+It counts requests that only look at files the session had already touched, in the 20 requests after
+an automatic compaction, less the 20 after those, less the same difference 40 requests earlier in the
+same session, where nothing was compacted. The intervals draw whole sessions. Without that last step
+the means are 1.43 for Opus 5.5 and 0.48 for Opus 5.6 (1.03 over all 269 of its compactions), but sessions show such swings where nothing was
+compacted too. A look back at work that names no file is not seen. The rule was widened from read-only
+commands to any program after the narrower one hardly saw Opus 5.6.
 
 A model without its own row takes the largest listed values, borrowed and not measured. A compaction
 whose summary text is not in the transcript is charged an assumed 20,000 output tokens, or its

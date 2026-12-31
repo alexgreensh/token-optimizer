@@ -240,14 +240,14 @@ def test_auto_booking_is_deduplicated_and_manual_receipts_take_precedence(tmp_pa
     rows = conn.execute("SELECT event_type,cost_saved_usd,detail FROM savings_events").fetchall()
     conn.close()
     assert len(rows) == 1 and rows[0][0] == 'autocompact_window_estimated'
-    # 11.3K for the summary call, 12.5K summary, 17K back in, 90K first request, 2 x 107K extra = 0.34. Both sessions read 450K.
-    # Nine later requests, two of them made by our session only: 7 x 343K = 2.40.
-    assert round(rows[0][1], 2) == 2.06
+    # 11.3K for the summary call, 12.5K summary, 17K back in, 90K first request, 0.6 x 107K extra = 0.195. Both sessions read 450K.
+    # Nine later requests, 0.6 of one made by our session only: 8.4 x 343K = 2.881.
+    assert rows[0][1] == pytest.approx(2.8812 - 0.195, abs=1e-4)
     assert json.loads(rows[0][2])['basis'] == 'estimate from measured costs'
     sessions[0] = ([prior] + later[:1], [stamp], str(tmp_path / 'main.jsonl'))
     assert autocompact_advice.refresh_bookings(facade) == 0
     conn = sqlite3.connect(db)
-    assert round(conn.execute('SELECT cost_saved_usd FROM savings_events').fetchone()[0], 2) == -0.34
+    assert conn.execute('SELECT cost_saved_usd FROM savings_events').fetchone()[0] == pytest.approx(-0.195, abs=1e-4)
     conn.close()
     conn = sqlite3.connect(db)
     conn.execute("INSERT INTO compression_events VALUES('main','main','mod_clean','compaction_id=boundary')")

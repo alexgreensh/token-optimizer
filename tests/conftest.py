@@ -382,6 +382,17 @@ _SANITIZED_ENV_KEYS = (
 
 
 @pytest.fixture(autouse=True)
+def _no_page_left_on_the_screen():
+    """`dashboard` ends with its process, so the page it shows is never put away in a test that only opens one."""
+    page = sys.modules.get("_measure.page_at_once")
+    if page is not None:
+        if page._shown is not None and page._shown.thread is not None:
+            page._shown.stop()
+        page._shown = None
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _scrub_user_session_env(monkeypatch):
     """Drop the developer's own session settings so they cannot steer a test.
 

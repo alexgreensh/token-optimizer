@@ -104,7 +104,11 @@ def test_reachability_holdout_fallback_states_and_concurrency(tmp_path):
 
         conn.execute("INSERT INTO holdout_sessions VALUES (?, ?)", (sid, chosen))
         conn.commit()
-        holdout_fallback.sweep(snap, conn)
+        # One sweep stops after 10 ms and leaves the rest for the next, so a slow disk may need several.
+        for _ in range(20):
+            holdout_fallback.sweep(snap, conn)
+            if not pfile.exists():
+                break
         assert not pfile.exists()
     finally:
         conn.close()

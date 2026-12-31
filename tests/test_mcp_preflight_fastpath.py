@@ -123,7 +123,12 @@ def test_eligible_route_launches_zero_python_and_clears_strict_p95_gate(tmp_path
     fast_trace = tmp_path / "fast-route.trace"
     fast_env = _base_env(home, snap, site, fast_trace)
     # The best of three rounds: on a busy machine one round can lose time to other programs.
-    for _ in range(3):
+    # Each round starts in a fresh home, and the p95 of ten
+    # is the slowest one, so a slow first call fails every round.
+    for n in range(3):
+        home, proj, snap, site = _setup_home(
+            tmp_path / f"round{n}", consent_obj={"v5_welcome_shown": True, "enterprise_consent_shown": True})
+        fast_env = _base_env(home, snap, site, fast_trace)
         samples = []
         for _ in range(10):
             proc, dt_ms = _run(cmd, fast_env, proj, payload)

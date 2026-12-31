@@ -611,14 +611,15 @@ def _write_dashboard_meta(html_path):
     _measure_facade._write_dashboard_meta_atomic(_measure_facade._dashboard_meta_path(html_path))
 
 
-def _write_dashboard_meta_atomic(meta_path, *, partial=False):
+def _write_dashboard_meta_atomic(meta_path, *, partial=False, days=None):
     """Atomically write the current (version, shape) sidecar to ``meta_path``.
     Shared by ``_write_dashboard_meta`` and the inline post-HTML write in
     ``generate_standalone_dashboard`` so both take the identical torn-write-proof
     path. Fail-soft; never raises (a failed sidecar must not break generation)."""
     _measure_facade = _compat.facade()
     meta_path = _measure_facade.Path(meta_path)
-    blob = _measure_facade.json.dumps({"version": _measure_facade.TOKEN_OPTIMIZER_VERSION, "shape": "refreshing" if partial else _measure_facade._DASHBOARD_SHAPE_MARKER})
+    blob = _measure_facade.json.dumps({"version": _measure_facade.TOKEN_OPTIMIZER_VERSION, "shape": "refreshing" if partial else _measure_facade._DASHBOARD_SHAPE_MARKER,
+                                        **({} if days is None else {"days": days})})
     try:
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_fd, tmp_name = _measure_facade.tempfile.mkstemp(dir=str(meta_path.parent), prefix=".dashmeta-", suffix=".tmp")

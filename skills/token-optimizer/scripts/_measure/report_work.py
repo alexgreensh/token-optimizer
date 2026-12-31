@@ -144,7 +144,7 @@ def checkpoint():
     work = _active.get()
     if not work:
         return
-    if getattr(work, "name", None) in ("generate_standalone_dashboard", "generate_dashboard", "_run_session_end_flush_worker"):
+    if getattr(work, "page", False):
         from . import dashboard_publish
         dashboard_publish.checkpoint(work.facade)
     brisk = getattr(work, "brisk", False)
@@ -174,6 +174,7 @@ class Pass:
         self.started, self.told = time.monotonic(), False
         self.facade = facade
         self.db = None
+        self.page = False  # inside generate_standalone_dashboard
         self.after_release = contextlib.ExitStack()
         self.version = (INPUT_VERSION, getattr(facade, "_USAGE_PARSER_VERSION", 0), time.tzname, os.environ.get("TZ"))
         self.price_key = None
@@ -343,15 +344,9 @@ def report_lock(m, name):
     install = (name == "_collect_trends_from_db" and sys.argv[1:2] == ["compact-instructions"]
                and "--install" in sys.argv and "--dry-run" not in sys.argv)
     deadline = time.monotonic() + 2 if install else None
-    if name == "generate_standalone_dashboard" and os.environ.get(dashboard_publish.WAIT_ENV) == "1":
-        from hook_provenance import _exclusive
-        with contextlib.ExitStack() as pending:
-            if not pending.enter_context(_exclusive(m.SNAPSHOT_DIR / "dashboard.report-wait.lock", timeout=0)):
-                yield False
-                return
-            with single_flight(m.SNAPSHOT_DIR, wait=True) as held:
-                pending.close()
-                yield held and not dashboard_publish.already_answered(m)
+    if name == "generate_standalone_dashboard" and dashboard_publish.waiting():
+        with single_flight(m.SNAPSHOT_DIR, wait=True) as held:
+            yield held and not dashboard_publish.already_answered(m)
         return
     while True:
         with single_flight(m.SNAPSHOT_DIR) as held:
@@ -365,9 +360,11 @@ def guarded(operation):
     """All nested readers share one lock, CPU clock and private input index."""
     @functools.wraps(operation)
     def run(*args, **kwargs):
-        if _active.get() is not None:
-            return operation(*args, **kwargs)
         name = operation.__name__
+        if _active.get() is not None:
+            if name == "generate_standalone_dashboard" and not getattr(_active.get(), "page", True):
+                return _page(_active.get(), operation, args, kwargs)
+            return operation(*args, **kwargs)
         m = args[0] if name == "_history" else _compat.facade()
         if name == "_history" and not hasattr(m, "SNAPSHOT_DIR"):
             return operation(*args, **kwargs)
@@ -390,10 +387,9 @@ def guarded(operation):
                 if worker:
                     with hook_only():
                         return operation(*args, **kwargs)
-                if dashboard and os.environ.get(dashboard_publish.WAIT_ENV) != "1":
+                if dashboard and not dashboard_publish.waiting():
                     quiet = kwargs.get("quiet", args[1] if len(args) > 1 else None)
-                    requested = (dashboard_publish.worth_waiting(m, quiet)
-                                 and dashboard_publish.request_refresh(m, kwargs.get("days", args[0] if args else None)))
+                    requested = dashboard_publish.request_refresh(m, kwargs.get("days", args[0] if args else None), quiet)
                     if not quiet:
                         print(_busy_line(m.DASHBOARD_PATH, requested), file=sys.stderr)
                 return _defer(m, name)
@@ -402,21 +398,43 @@ def guarded(operation):
             token = _active.set(work)
             try:
                 work.connect()
-                if dashboard:
-                    dashboard_publish.checkpoint(m)
-                    if os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
-                        from . import selfheal_guard
-                        selfheal_guard.start(m.SNAPSHOT_DIR, m.DASHBOARD_PATH)
                 if name in ("collect_sessions", "generate_standalone_dashboard"):
                     m._cleanup_quality_cache()
-                return operation(*args, **kwargs)
-            except dashboard_publish.Superseded:
-                return _defer(m, name)
+                return _page(work, operation, args, kwargs) if dashboard else operation(*args, **kwargs)
             finally:
                 _active.reset(token)
                 if work.db:
                     work.db.close()
     return run
+
+
+def _page(work, operation, args, kwargs):
+    """Make the page, unless a newer version makes it. Whatever else this process has
+    to do, such as the notes of a session that ends, goes on after that."""
+    from . import dashboard_publish
+    m, work.page = work.facade, True
+    try:
+        dashboard_publish.checkpoint(m)
+        return operation(*args, **kwargs)
+    except dashboard_publish.Superseded as newer:
+        replaced(True)
+        if not kwargs.get("quiet", args[1] if len(args) > 1 else None):
+            print(f"  {'Token Optimizer ' + str(newer) if newer.args else 'A newer Token Optimizer'} is installed, and this session still runs {m.TOKEN_OPTIMIZER_VERSION}. "
+                  "Restart the session, then run the dashboard command again.", file=sys.stderr)
+        return _defer(m, operation.__name__)
+    finally:
+        work.page = False
+
+
+_replaced = False
+
+
+def replaced(now=None):
+    """Did a newer version stop the last page build of this process?"""
+    global _replaced
+    if now is not None:
+        _replaced = now
+    return _replaced
 
 
 def _busy_line(page, requested):

@@ -1,16 +1,18 @@
 """Dashboard refresh preserves a complete page through handoff and interruption."""
 
+import contextlib
 import json
+import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"))
-from _measure import dashboard_publish, report_work
+from _measure import dashboard_publish, page_at_once, report_work, selfheal_guard  # noqa: E402
 
 
 PAGE = '<html><body><script>window.__TOKEN_DATA__ = %s;</script></body></html>'
@@ -22,14 +24,47 @@ def page(tokens, version, trend):
 
 
 def facade(tmp_path):
-    m = SimpleNamespace(DASHBOARD_PATH=tmp_path / "dashboard.html", RUNTIME_DIR=tmp_path,
-                        TOKEN_OPTIMIZER_VERSION="5.13.94")
+    m = SimpleNamespace(DASHBOARD_PATH=tmp_path / "dashboard.html", RUNTIME_DIR=tmp_path, SNAPSHOT_DIR=tmp_path,
+                        TOKEN_OPTIMIZER_VERSION="5.13.94", TRENDS_DB=tmp_path / "trends.db",
+                        CLAUDE_DIR=tmp_path / "home", detect_runtime=lambda: "claude")
     m._dashboard_meta_path = lambda p: p.with_suffix(".meta.json")
     m._dashboard_on_disk_is_newer = lambda p: False
-    m._write_dashboard_meta_atomic = lambda p, *, partial: p.write_text(
-        json.dumps({"version": m.TOKEN_OPTIMIZER_VERSION, "shape": "refreshing" if partial else "full"}))
-    m._dashboard_meta_is_fresh = lambda meta: meta == {"version": m.TOKEN_OPTIMIZER_VERSION, "shape": "full"}
+    m._write_dashboard_meta_atomic = lambda p, *, partial=False, days=None: p.write_text(
+        json.dumps({"version": m.TOKEN_OPTIMIZER_VERSION, "shape": "refreshing" if partial else "full", "days": days}))
+    m._dashboard_meta_is_fresh = lambda meta: (meta["version"], meta["shape"]) == (m.TOKEN_OPTIMIZER_VERSION, "full")
+    m._cleanup_quality_cache = lambda: None
+    m._dashboard_selfheal_build_lock = lambda: contextlib.nullcontext(True)
     return m
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    m = facade(tmp_path)
+    monkeypatch.setattr(report_work._compat, "facade", lambda: m)
+    monkeypatch.setattr(report_work, "explicit_hook", lambda: False)
+    monkeypatch.setattr(selfheal_guard, "start", lambda *args: None)
+    monkeypatch.delenv(dashboard_publish.WAIT_ENV, raising=False)
+    m.started = []
+    m.subprocess = SimpleNamespace(DEVNULL=None, Popen=lambda argv, **kw: m.started.append(argv))
+    m.sys, m.__file__, m._NO_WINDOW = sys, "measure.py", 0
+    return m
+
+
+def install(m, version, marketplace="alexgreensh-token-optimizer"):
+    """A newer version in Claude Code's list of plugins, and this one using the plugin's data folder."""
+    root = m.CLAUDE_DIR / "installed"
+    script = root / "skills/token-optimizer/scripts/measure.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.touch()
+    registry = m.CLAUDE_DIR / "plugins" / "installed_plugins.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(json.dumps({"plugins": {"token-optimizer@" + marketplace: [
+        {"installPath": str(root), "version": version}]}}))
+
+
+def use_plugin_data(m):
+    m.SNAPSHOT_DIR = m.CLAUDE_DIR / "plugins/data/token-optimizer-alexgreensh-token-optimizer/data"
+    m.SNAPSHOT_DIR.mkdir(parents=True)
 
 
 def test_partial_preserves_prior_sections_and_full_replaces_them(tmp_path):
@@ -59,32 +94,65 @@ def test_missing_or_damaged_page_is_never_published_as_partial(tmp_path):
     assert m.DASHBOARD_PATH.read_text() == "damaged"
 
 
-def test_superseded_at_checkpoint_releases_the_report_lock(tmp_path, monkeypatch):
-    m = facade(tmp_path)
-    m.SNAPSHOT_DIR = tmp_path / "state"
-    m.CLAUDE_DIR = tmp_path / "home"
-    m._cleanup_quality_cache = lambda: None
-    monkeypatch.setattr(report_work._compat, "facade", lambda: m)
-    monkeypatch.setattr(report_work, "explicit_hook", lambda: False)
-    registry = m.CLAUDE_DIR / "plugins" / "installed_plugins.json"
-    registry.parent.mkdir(parents=True)
-    install = tmp_path / "installed"
-    script = install / "skills/token-optimizer/scripts/measure.py"
-    script.parent.mkdir(parents=True)
-    script.touch()
+def pages(m, passed):
+    @report_work.guarded
+    def generate_standalone_dashboard(days=None, quiet=None, force=None):
+        report_work.checkpoint()
+        passed.append(days)
+        return "new page"
+    return generate_standalone_dashboard
+
+
+def test_a_replaced_version_stops_and_says_so(host, capsys):
+    use_plugin_data(host)
+    host.DASHBOARD_PATH.write_text(page(20, "5.13.94", [3]))
+    install(host, "5.13.95")
     passed = []
+    assert pages(host, passed)(90, False) == str(host.DASHBOARD_PATH)
+    assert passed == [] and report_work.replaced()
+    said = capsys.readouterr().err
+    assert "5.13.95 is installed" in said and "Restart the session" in said
+    with report_work.single_flight(host.SNAPSHOT_DIR) as held:
+        assert held
+
+
+@pytest.mark.parametrize("change", [
+    lambda m: setattr(m, "detect_runtime", lambda: "codex"),
+    lambda m: setattr(m, "SNAPSHOT_DIR", m.RUNTIME_DIR / "own"),
+    lambda m: install(m, "5.13.94"),
+])
+def test_an_install_that_never_writes_this_page_does_not_stop_it(host, change):
+    use_plugin_data(host)
+    install(host, "5.13.95")
+    change(host)
+    passed = []
+    assert pages(host, passed)(30, True) == "new page"
+    assert passed == [30]
+
+
+def test_a_session_that_ends_keeps_its_notes_after_an_update(host):
+    """Only the page is left to the newer version. Audits write their own file and go on too."""
+    use_plugin_data(host)
+    host.DASHBOARD_PATH.write_text(page(20, "5.13.94", [3]))
+    install(host, "5.13.95")
+    done, passed = [], []
 
     @report_work.guarded
-    def generate_standalone_dashboard():
-        registry.write_text(json.dumps({"plugins": {"token-optimizer@test": [
-            {"installPath": str(install), "version": "5.13.95"}]}}))
+    def _run_session_end_flush_worker():
         report_work.checkpoint()
-        passed.append(True)
+        done.append("collected")
+        pages(host, passed)(None, True)
+        report_work.checkpoint()
+        done.append("notes saved")
 
-    generate_standalone_dashboard()
-    assert passed == []
-    with report_work.single_flight(m.SNAPSHOT_DIR) as held:
-        assert held
+    @report_work.guarded
+    def generate_dashboard():
+        report_work.checkpoint()
+        done.append("audit written")
+
+    _run_session_end_flush_worker()
+    generate_dashboard()
+    assert done == ["collected", "notes saved", "audit written"] and passed == []
 
 
 def test_newer_page_wins_at_publication(tmp_path):
@@ -120,64 +188,122 @@ def test_interrupted_replace_keeps_partial_and_retry_finishes(tmp_path, monkeypa
     assert dashboard_publish.publish(m, page(31, "5.13.94", [4]))
 
 
-def test_waiting_child_takes_lock_after_holder_unwinds(tmp_path, monkeypatch):
-    monkeypatch.setenv(dashboard_publish.WAIT_ENV, "1")
-    state = SimpleNamespace(SNAPSHOT_DIR=tmp_path)
-    ready = Event()
-
-    def child():
-        ready.set()
-        with report_work.report_lock(state, "generate_standalone_dashboard") as held:
-            return held
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with pytest.raises(RuntimeError), report_work.single_flight(tmp_path) as held:
-            assert held
-            future = pool.submit(child)
-            assert ready.wait(timeout=5)
-            assert not future.done()
-            raise RuntimeError
-        assert future.result(timeout=5)
-
-
-def test_contender_requests_a_forced_refresh_and_returns_old_page(tmp_path, monkeypatch):
+def test_the_early_page_moves_on_to_the_full_one(tmp_path, monkeypatch):
     m = facade(tmp_path)
-    m.SNAPSHOT_DIR = tmp_path
     m.DASHBOARD_PATH.write_text(page(20, "5.13.93", [3]))
-    m._dashboard_meta_path(m.DASHBOARD_PATH).write_text('{"version":"5.13.93","shape":"full"}')
-    launched = []
-    monkeypatch.setattr(dashboard_publish, "request_refresh", lambda facade, days: launched.append(days) or True)
-    monkeypatch.delenv(dashboard_publish.WAIT_ENV, raising=False)
-    monkeypatch.setattr(report_work._compat, "facade", lambda: m)
-    monkeypatch.setattr(report_work, "explicit_hook", lambda: False)
-
-    @report_work.guarded
-    def generate_standalone_dashboard(days, quiet):
-        pytest.fail("the contender entered the report")
-
-    with report_work.single_flight(tmp_path) as held:
-        assert held
-        assert generate_standalone_dashboard(30, True) == str(m.DASHBOARD_PATH)
-    assert launched == [30]
-    # A current page needs no further background pass, however many sessions end meanwhile.
-    m._write_dashboard_meta_atomic(m._dashboard_meta_path(m.DASHBOARD_PATH), partial=False)
-    with report_work.single_flight(tmp_path):
-        generate_standalone_dashboard(30, True)
-        assert launched == [30]
-        generate_standalone_dashboard(30, False)
-    assert launched == [30, 30]
+    assert dashboard_publish.publish_headline(m, {"total_tokens": 30})
+    alone = m.DASHBOARD_PATH.read_text()
+    assert '"state": "behind"' in alone and "location.reload" in alone  # nobody is waiting at a terminal
+    shown = page_at_once.Shown([str(m.DASHBOARD_PATH)])
+    monkeypatch.setattr(page_at_once, "_shown", shown)
+    os.utime(m.DASHBOARD_PATH, (1, 1))
+    assert dashboard_publish.publish_headline(m, {"total_tokens": 31})
+    assert '"state": "running"' in m.DASHBOARD_PATH.read_text()
+    assert not shown.renewed()  # the early page is not the end of the renewal
+    shown.note("failed")
+    assert '"state": "failed"' in m.DASHBOARD_PATH.read_text()
 
 
-@pytest.mark.parametrize("published,since,builds", [("full", "1", False), ("refreshing", "1", True), ("full", "", True)])
-def test_waiter_builds_only_when_the_report_it_followed_did_not_answer(tmp_path, monkeypatch, published, since, builds):
-    m = facade(tmp_path)
-    m.SNAPSHOT_DIR = tmp_path
+def asked(m):
+    return json.loads((m.SNAPSHOT_DIR / dashboard_publish.REQUEST).read_text())
+
+
+def full_page(m, days):
     m.DASHBOARD_PATH.write_text(page(20, "5.13.94", [3]))
-    m._write_dashboard_meta_atomic(m._dashboard_meta_path(m.DASHBOARD_PATH), partial=published != "full")
-    monkeypatch.setenv(dashboard_publish.WAIT_ENV, "1")
-    monkeypatch.setenv(dashboard_publish.SINCE_ENV, since)
-    with report_work.report_lock(m, "generate_standalone_dashboard") as held:
-        assert held is builds
+    m._write_dashboard_meta_atomic(m._dashboard_meta_path(m.DASHBOARD_PATH), days=days)
+
+
+def test_a_busy_report_gets_one_request_behind_it(host):
+    build = pages(host, [])
+    full_page(host, 30)
+    with report_work.single_flight(host.SNAPSHOT_DIR):
+        assert build(30, True) == str(host.DASHBOARD_PATH)
+        assert host.started == []  # sessions that end meanwhile need no report of their own
+        build(90, False)
+        assert len(host.started) == 1 and asked(host)["days"] == 90
+        host.DASHBOARD_PATH.unlink()
+        build(30, True)
+        assert asked(host)["days"] == 90  # a background request leaves the person's choice alone
+        build(60, False)
+        assert asked(host)["days"] == 60  # and a later choice replaces an earlier one
+
+
+def test_a_waiter_that_waits_already_gets_the_new_days(host):
+    with dashboard_publish._exclusive(host.SNAPSHOT_DIR / dashboard_publish.WAIT_LOCK, timeout=0) as mine:
+        assert mine
+        assert dashboard_publish.request_refresh(host, 90)
+    assert host.started == [] and asked(host)["days"] == 90
+
+
+def test_a_resting_background_build_is_not_started_by_a_quiet_request(host):
+    (host.SNAPSHOT_DIR / selfheal_guard.BACKOFF_NAME).write_text("memory")
+    assert not dashboard_publish.request_refresh(host, 30, quiet=True)
+    assert host.started == []
+    assert dashboard_publish.request_refresh(host, 30)
+    assert len(host.started) == 1
+
+
+def test_the_waiter_builds_what_was_asked_after_the_report_ends(host):
+    passed = []
+    build = pages(host, passed)
+    host.generate_standalone_dashboard = build
+    finished = []
+    host.DASHBOARD_PATH.write_text(page(20, "5.13.93", [3]))
+    with pytest.MonkeyPatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+        patch.setattr(selfheal_guard, "finished", lambda *args: finished.append(True))
+        with pytest.raises(RuntimeError), report_work.single_flight(host.SNAPSHOT_DIR) as held:
+            assert held
+            dashboard_publish.request_refresh(host, 30)
+            future = pool.submit(dashboard_publish.serve_request, host)
+            until = time.monotonic() + 5
+            while not dashboard_publish.queued(host) and time.monotonic() < until:
+                time.sleep(0.01)
+            dashboard_publish.request_refresh(host, 90)
+            assert not future.done() and passed == []
+            raise RuntimeError  # the report crashes: the waiter still gets its turn
+        assert future.result(timeout=10) == "new page"
+    assert passed == [90] and finished == [True]
+    assert not (host.SNAPSHOT_DIR / dashboard_publish.REQUEST).exists()
+    assert not dashboard_publish.waiting()
+
+
+@pytest.mark.parametrize("days,quiet,before,resting,builds", [
+    (30, True, False, False, False),   # the report it followed made this very page
+    (90, False, False, False, True),   # other days than that page shows
+    (30, False, True, False, True),    # the page is older than the request
+    (90, True, False, True, False),    # the build it followed was stopped and rests
+    (90, False, False, True, True),    # a person asked
+])
+def test_when_the_waiter_builds(host, days, quiet, before, resting, builds):
+    passed = []
+    host.generate_standalone_dashboard = pages(host, passed)
+    (host.SNAPSHOT_DIR / dashboard_publish.REQUEST).write_text(
+        json.dumps({"at": time.time() - 60, "days": days, "quiet": quiet}))
+    full_page(host, 30)
+    if before:
+        os.utime(host.DASHBOARD_PATH, (1, 1))
+    if resting:
+        (host.SNAPSHOT_DIR / selfheal_guard.BACKOFF_NAME).write_text("time")
+    dashboard_publish.serve_request(host)
+    assert passed == ([days] if builds else [])
+
+
+def test_the_waiter_holds_the_lock_of_a_background_build(host):
+    order = []
+
+    @contextlib.contextmanager
+    def lock():
+        order.append("lock")
+        yield len(order) > 2  # another background build has it at first
+        order.append("free")
+
+    host._dashboard_selfheal_build_lock = lock
+    host.generate_standalone_dashboard = lambda **kw: order.append("build")
+    dashboard_publish.request_refresh(host, 30)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dashboard_publish.time, "sleep", lambda _: None)
+        dashboard_publish.serve_request(host)
+    assert order == ["lock", "free", "lock", "build", "free"]
 
 
 def test_reused_compaction_results_belong_to_the_formula_files():

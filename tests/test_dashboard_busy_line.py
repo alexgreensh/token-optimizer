@@ -20,7 +20,7 @@ BUSY = "Another report is being built right now"
 # The real command, except that the browser stays closed.
 RUN = """import sys, measure
 from _measure import dashboard_publish
-dashboard_publish.request_refresh = lambda facade, days: True
+dashboard_publish.request_refresh = lambda facade, days, quiet=False: True
 measure._open_dashboard = lambda fallback_filepath: print("OPENED", fallback_filepath)
 sys.argv = ["measure.py", *sys.argv[1:]]
 measure._dispatch_dashboard(sys.argv[1:])

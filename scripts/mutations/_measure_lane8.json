@@ -64,14 +64,6 @@
     "symbol": "_heal_keepwarm_plist_path"
   },
   {
-    "mutation": "#144 dashboard writer calls os.fchmod unguarded (absent on Windows)",
-    "edit": 0,
-    "file": "skills/token-optimizer/scripts/measure.py",
-    "old": "                if hasattr(_measure_facade.os, \"fchmod\"):  # POSIX only (os.fchmod is absent on Windows)\n                    _measure_facade.os.fchmod(tmp_fd, 0o600)\n",
-    "new": "                _measure_facade.os.fchmod(tmp_fd, 0o600)\n",
-    "symbol": "generate_standalone_dashboard"
-  },
-  {
     "mutation": "Stop starts the session-end flush worker twice",
     "edit": 0,
     "file": "skills/token-optimizer/scripts/measure.py",

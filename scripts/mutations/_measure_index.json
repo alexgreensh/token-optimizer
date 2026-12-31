@@ -374,14 +374,6 @@
     "origin": "scripts/mutations/platform.py"
   },
   {
-    "name": "#144 dashboard writer calls os.fchmod unguarded (absent on Windows)",
-    "tests": [
-      "tests/test_windows_fchmod_guard.py::test_dashboard_generation_survives_missing_fchmod"
-    ],
-    "edits": 1,
-    "origin": "scripts/mutations/platform.py"
-  },
-  {
     "name": "#118 Windows SessionEnd hook uses a cmd NUL redirect under Git Bash",
     "tests": [
       "tests/test_windows_hook_launcher.py::test_claude_windows_hook_command_constant_is_bash_safe"

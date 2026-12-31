@@ -2474,7 +2474,7 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
             print("  [Warning] Data injection failed: placeholder not found in template.")
         return None
 
-    if not dashboard_publish.publish(_measure_facade, injected):
+    if not dashboard_publish.publish(_measure_facade, injected, days=days):
         return None
 
     if not quiet:
@@ -2517,6 +2517,9 @@ def _dispatch_dashboard(args):
                 _measure_facade.sys.exit(1)
             serve = True
 
+    if not cp and _measure_facade.os.environ.get(dashboard_publish.WAIT_ENV) == "1":
+        dashboard_publish.serve_request(_measure_facade)
+        _measure_facade.sys.exit(0)
     if not cp:
         choice = dashboard_history.load(_measure_facade.RUNTIME_DIR)
         explicit = False
@@ -2550,11 +2553,13 @@ def _dispatch_dashboard(args):
             shown = page_at_once.show(_measure_facade) if at_once else None
             lock = (_measure_facade._dashboard_selfheal_build_lock()
                     if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1"
-                    and _measure_facade.os.environ.get(dashboard_publish.WAIT_ENV) != "1"
                     else _measure_facade.nullcontext(True))
             with lock as acquired:
                 if not acquired:
                     _measure_facade.sys.exit(0)
+                if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
+                    from . import selfheal_guard
+                    selfheal_guard.start(_measure_facade.SNAPSHOT_DIR, _measure_facade.DASHBOARD_PATH)
                 out = _measure_facade.generate_standalone_dashboard(days=days, quiet=quiet, force=force)
                 if out and _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
                     from . import selfheal_guard
@@ -2576,7 +2581,7 @@ def _dispatch_dashboard(args):
         # applies, so a forced heal never clobbers a newer dashboard).
         behind = timed_out and _measure_facade._spawn_detached_dashboard_selfheal(days=days, force=force)
         page_at_once.finish(_measure_facade, shown, out, timed_out, behind)
-        if out and explicit and not _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"):
+        if out and explicit and not _measure_facade._report_work.replaced() and not _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"):
             try:
                 dashboard_history.save(_measure_facade.RUNTIME_DIR, choice)
             except OSError:

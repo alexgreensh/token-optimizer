@@ -82,6 +82,9 @@ _HTML = """<!--to-renewal--><div id="to-renewal" role="status" style="position:s
 """
 
 
+_shown = None  # the page this command shows while it makes the next one
+
+
 class Shown:
     """The page that is on the screen while the next one is made. ValueError when it is damaged."""
 
@@ -127,8 +130,10 @@ class Shown:
         def beat():
             while not self.end.wait(BEAT_S):
                 with self.writing:
-                    if self.end.is_set() or self.renewed():
+                    if self.end.is_set():
                         return
+                    if self.renewed():
+                        continue  # an early page: `renewing` is about to sign it
                     self.beats += 1
                     self.note("running", SILENT_S)
         self.note("running", SILENT_S)
@@ -139,6 +144,24 @@ class Shown:
         self.end.set()
         with self.writing:
             pass  # a note that is being written is the last one
+
+
+def renewing(facade, paths):
+    """An early page replaced the shown one. It waits for the full page like the one before it."""
+    try:
+        shown = _shown or Shown([str(path) for path in paths if os.path.isfile(path)])
+    except (OSError, ValueError, IndexError):
+        return
+    with shown.writing:
+        for path in shown.pages:
+            try:
+                shown.pages[path] = os.stat(path).st_mtime_ns
+            except OSError:
+                pass
+        if _shown:
+            shown.note("running", SILENT_S)
+        else:
+            shown.note("behind")
 
 
 def swap(tmp, path, still=lambda: True):
@@ -193,6 +216,7 @@ def _on_stop(handler, only):
 
 def show(facade):
     """Open the last page with its time on it. None when there is no page to show."""
+    global _shown
     paths = [str(facade.DASHBOARD_PATH), str(facade.RUNTIME_DIR / "_backups" / "token-optimizer" / "dashboard.html")]
     try:
         shown = Shown(paths[:1] + [path for path in paths[1:] if path != paths[0] and os.path.isfile(path)])
@@ -204,6 +228,7 @@ def show(facade):
         return None
     if not facade._dashboard_on_disk_is_newer(facade.DASHBOARD_PATH):
         _on_stop(_stopped, signal.SIG_DFL)
+        _shown = shown
         shown.start()
         print("  This is the last page, as of %s. Renewing it now; the open page switches over by itself." % shown.clock(),
               flush=True)
@@ -235,7 +260,8 @@ def being_made(facade):
     the SessionEnd hooks of older versions run it, and its code ends their session."""
     if os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
         return False  # this is that build, and it has no page
-    if facade._dashboard_selfheal_inflight():
+    from . import dashboard_publish
+    if facade._dashboard_selfheal_inflight() or dashboard_publish.queued(facade):
         return True
     marker = facade.SNAPSHOT_DIR / facade._DASHBOARD_HEAL_LOCK_NAME
     try:  # started, but not at its lock yet

@@ -12,7 +12,7 @@ EVIDENCE = ["tests/test_savings_both_ways.py::test_every_charge_is_the_measured_
 MUTATIONS = [
     # Too little: each of these shipped, or is the same mistake in another place.
     ("earlier compaction too low: a worst case instead of the measured reading back", EVIDENCE + BOTH,
-     REPLAY, [("'claude-opus-5-6': (17000, 2)", "'claude-opus-5-6': (60000, 4)")]),
+     REPLAY, [("'claude-opus-5-6': (17000, .6)", "'claude-opus-5-6': (60000, 4)")]),
     ("earlier compaction too low: the larger session's own request is forgotten", BOTH,
      REPLAY, [("((event['before'] + gap) * rate + newest * (write - rate)) / 1000000 - cost", "-cost")]),
     ("earlier compaction too low: an earlier compaction no longer adds to the next", BOTH,

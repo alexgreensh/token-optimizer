@@ -773,8 +773,7 @@ def test_hook_with_explicit_session_id_never_falls_through_to_env_thread():
 
 
 def test_claude_hook_resolution_with_an_id_is_never_another_session(tmp_path):
-    """The session id wins over a newer transcript, and with no match there is no guess:
-    the newest transcript belongs to somebody else. Only a call without an id takes it."""
+    """With no match there is no guess: only a call without an id takes the newest."""
     projects = tmp_path / "projects" / "proj"
     projects.mkdir(parents=True)
     mine = projects / "my-session-id.jsonl"

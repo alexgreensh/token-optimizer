@@ -22,6 +22,13 @@ def summary(story=True):
         "unused_setup": {"status": "ok", "tier": "measured", "events": 21, "tokens_saved": 118_000_000, "cost_saved_usd": 51.96},
         "keepwarm": {"status": "ok", "tier": "estimated", "events": 3, "cost_saved_usd": 2.0, "avoided_rewrite_usd": 5.33, "ping_cost_usd": 3.33},
     }
+    s["by_category"] = {
+        "tool_schema_deferral": dict(s["lever_savings"]["tool_loading"]),
+        "structural_savings": dict(s["lever_savings"]["unused_setup"], label="Unused-setup trims"),
+    }
+    s["action_savings"]["estimates_usd"]["keepwarm_estimated"] = 2.0
+    s["action_savings"]["estimated_usd"] += 2.0
+    s["lever_savings"]["listing_trim"] = {"status": "not_measured"}
     if not story:
         s.pop("session_effect")
     return s
@@ -75,7 +82,10 @@ def test_the_reread_card_is_a_share_of_the_net_total_on_the_hero():
 def test_counted_features_lead_and_the_rest_wait_in_a_fold():
     card = page().split('data-card="lever-savings"')[1]
     seen, folded = card.split("<details", 1)
-    assert re.findall(r'data-lever="(\w+)"', seen) == ["unused_setup", "keepwarm", "tool_loading"]
+    assert re.findall(r'data-lever="(\w+)"', seen) == [
+        "structural_savings", "routing", "hint_followed", "rereads",
+        "class_premium", "keepwarm", "tool_loading",
+    ]
     assert "not measured yet" not in seen and "TOKEN_OPTIMIZER_" not in seen
     assert "not measured yet" in folded
 

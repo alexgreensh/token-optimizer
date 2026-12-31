@@ -173,3 +173,7 @@ A valid listing-policy revert or explicit apply reconciles interrupted intent an
 - A structurally invalid listing-check JSON cache could throw during reporting. Invalid roots and unusable observations now fall back to measurement.
 - An empty policy lock from an interrupted writer previously caused every later acquisition to time out, for good. Now a lock without a readable owner is reclaimed after 120 seconds, and `.policy.writer.lock`, a system lock that ends with its process, picks one writer of this version first. `.policy.lock` stays because older versions in open sessions look for it. On a disk without system locks it is the only guard.
 - An interrupted routing interval append could make every interval unreadable. Valid lines survive a torn line, and subsequent appends start on a new line.
+
+## Savings by feature
+
+The Savings card reads the period headline's booked measured categories and estimates, plus re-reads and realized routing. It uses lever summaries for details such as event counts. Comparison-only figures stay out of the card. Positive lines appear largest first. The card shows any positive balance as other savings and explains deductions in words. Signed entries still flow into the headline before its zero floor.

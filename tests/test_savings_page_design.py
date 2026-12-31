@@ -83,7 +83,7 @@ def test_counted_features_lead_and_the_rest_wait_in_a_fold():
     card = page().split('data-card="lever-savings"')[1]
     seen, folded = card.split("<details", 1)
     assert re.findall(r'data-lever="(\w+)"', seen) == [
-        "structural_savings", "routing", "hint_followed", "rereads",
+        "unused_setup", "routing", "hint_followed", "rereads",
         "class_premium", "keepwarm", "tool_loading",
     ]
     assert "not measured yet" not in seen and "TOKEN_OPTIMIZER_" not in seen

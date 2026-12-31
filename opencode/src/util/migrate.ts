@@ -8,6 +8,7 @@ import {
   closeSync,
   fstatSync,
   readdirSync,
+  readFileSync,
   lstatSync,
   writeFileSync,
   linkSync,
@@ -90,7 +91,7 @@ export function migrateLegacyDataDir(
         return false;
       }
     }
-    writeFileSync(`${lockDir}${OWNED}`, "");
+    writeFileSync(`${lockDir}${OWNED}`, identity(lockDir));
 
     // Re-check under the lock: the holder may have completed between our first
     // marker check and acquiring the lock.
@@ -142,8 +143,9 @@ export function migrateLegacyDataDir(
   } finally {
     if (lockDir) {
       try {
+        // After five minutes an older version may have made it its own.
+        if (isOwned(lockDir)) rmdirSync(lockDir);
         rmSync(`${lockDir}${OWNED}`, { force: true });
-        rmdirSync(lockDir);
       } catch {
         // A stranded lock only blocks a future migration that has already run.
       }
@@ -261,8 +263,22 @@ function isDatabase(path: string): boolean {
 }
 
 /** Ending of the file beside the lock directory that says a version with the guard made it.
- *  Beside, not inside: older versions can only take over a directory that is empty. */
+ *  Beside, not inside: older versions can only take over a directory that is empty. When they
+ *  do, the file stays, so it names the one directory it is about. */
 const OWNED = ".owned";
+
+function identity(lockDir: string): string {
+  const st = lstatSync(lockDir);
+  return `${st.ino}:${st.mtimeMs}`;
+}
+
+function isOwned(lockDir: string): boolean {
+  try {
+    return readFileSync(`${lockDir}${OWNED}`, "utf8") === identity(lockDir);
+  } catch {
+    return false;
+  }
+}
 
 /** A lock older than this is assumed to belong to a process that died. */
 const LOCK_STALE_MS = 5 * 60 * 1000;
@@ -277,7 +293,7 @@ function reclaimStaleLock(lockDir: string): boolean {
   try {
     // With the note, one of ours made it, and we hold the guard: its process is gone.
     const age = Date.now() - lstatSync(lockDir).mtimeMs;
-    if (age < LOCK_STALE_MS && !existsSync(`${lockDir}${OWNED}`)) return false;
+    if (age < LOCK_STALE_MS && !isOwned(lockDir)) return false;
     rmdirSync(lockDir);
     mkdirSync(lockDir);
     return true;

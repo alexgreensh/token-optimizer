@@ -11,7 +11,7 @@
 | `tool_results` | After-tool hook records name, size and failure flag | Quality signals |
 | `agent_dispatches` | After-tool hook records dispatch prompt and result sizes when a prompt was identified | Quality signals |
 | `.migrate.guard` | `util/migrate.ts` holds a SQLite write lock on it under the resolved data root while it moves old data | Other initializers wait for it, then skip the move |
-| `.migrate.lock` | The same move claims this directory inside the guard, and puts the empty file `.migrate.lock.owned` beside it | Versions up to 1.2.2 use directory presence and age to decide whether to skip or reclaim |
+| `.migrate.lock` | The same move claims this directory inside the guard, and puts the file `.migrate.lock.owned` beside it, which names that one directory | Versions up to 1.2.2 use directory presence and age to decide whether to skip or reclaim |
 
 ## States
 
@@ -63,7 +63,7 @@ Migration copies each database and its WAL to a temporary name in the new folder
 
 ## Concurrency Behavior
 
-SQLite uses WAL and a 3,000 ms busy timeout. Each batch, cap and reset has its own transaction. Replayed hook calls can append new rows because the signal tables have no event identity constraint. Migration holds a SQLite write lock on `.migrate.guard` for as long as it runs. The system frees it when the process dies, and a slow process keeps it. Another session waits up to 5 seconds, then goes on without moving anything. The file itself stays. Inside that lock it also holds the directory `.migrate.lock` for versions up to 1.2.2, which skip the move while it is there and take it over after 5 minutes, also after a rollback. The file `.migrate.lock.owned` beside it tells the next start that its owner had the guard, so one left by a dead process is taken over at once. A session that gave up waiting, or a 1.2.2 session that is still running, can start its own database in the middle of the move: that one is kept, with its log. **Known limit:** the older history then stays in the project folder and is not merged in.
+SQLite uses WAL and a 3,000 ms busy timeout. Each batch, cap and reset has its own transaction. Replayed hook calls can append new rows because the signal tables have no event identity constraint. Migration holds a SQLite write lock on `.migrate.guard` for as long as it runs. The system frees it when the process dies, and a slow process keeps it. Another session waits up to 5 seconds, then goes on without moving anything. The file itself stays. Inside that lock it also holds the directory `.migrate.lock` for versions up to 1.2.2, which skip the move while it is there and take it over after 5 minutes, also after a rollback. The file `.migrate.lock.owned` beside it holds the inode and time of that directory. If they still match, its owner had the guard, so one left by a dead process is taken over at once. If not, an older version has taken it over since, and only its age counts. A session that gave up waiting, or a 1.2.2 session that is still running, can start its own database in the middle of the move: that one is kept, with its log. **Known limits:** the older history then stays in the project folder and is not merged in. And if a move takes longer than 5 minutes while a session of 1.2.2 starts, that version copies the old data itself, as it always did, and can replace a database that appears during its last step.
 
 ## Lifecycle Events
 

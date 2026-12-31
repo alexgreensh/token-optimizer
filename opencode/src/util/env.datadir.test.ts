@@ -10,7 +10,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Database } from "bun:sqlite";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, lstatSync, utimesSync, writeFileSync, existsSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import {
   resolveDataDir,
@@ -333,7 +333,8 @@ test("REGRESSION: a move that is only slow is never taken over, a dead one is", 
   const target = join(root, "global", "token-optimizer");
   const lock = join(target, ".migrate.lock");
   mkdirSync(lock, { recursive: true });
-  writeFileSync(`${lock}.owned`, ""); // made just now, by a version that has the guard
+  const made = lstatSync(lock);
+  writeFileSync(`${lock}.owned`, `${made.ino}:${made.mtimeMs}`); // just now, by a version with the guard
   const slow = new Database(join(target, ".migrate.guard"), { create: true });
   slow.exec("BEGIN IMMEDIATE");
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
@@ -343,6 +344,24 @@ test("REGRESSION: a move that is only slow is never taken over, a dead one is", 
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
   expect(readdirSync(target).filter((name) => name.startsWith(".migrate.lock"))).toEqual([]);
 }, 20_000); // the refused move first waits out its 5 seconds, bun's own limit for a test
+
+test("REGRESSION: a lock an older version took over is respected, whatever note is left beside it", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-note-"));
+  const project = seedLegacy(root);
+  const target = join(root, "global", "token-optimizer");
+  const lock = join(target, ".migrate.lock");
+  mkdirSync(lock, { recursive: true });
+  const dead = lstatSync(lock);
+  writeFileSync(`${lock}.owned`, `${dead.ino}:${dead.mtimeMs - 300_000}`); // the directory before this one
+
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
+  expect(existsSync(lock)).toBe(true);
+  expect(existsSync(join(target, "trends.db"))).toBe(false);
+
+  utimesSync(lock, 1, 1); // abandoned by the older version too
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+  expect(readdirSync(target).filter((name) => name.startsWith(".migrate.lock"))).toEqual([]);
+});
 
 test("REGRESSION: a linked database at the new place is judged by its content", () => {
   const root = mkdtempSync(join(tmpdir(), "to-migrate-link-real-"));

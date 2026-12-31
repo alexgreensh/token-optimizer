@@ -51,7 +51,8 @@ def test_the_credit_ends_where_the_old_window_would_have_compacted(flat):
     # 162K apart: the other session reaches 467K when this one holds 305K. After that it holds 105K, less than this one.
     turns = [turn(0, 267_000), turn(10, 100_000), turn(11, 304_000), turn(12, 305_000), turn(13, 306_000)]
     row = ec.replay(measure, turns, [event(5)])["b"]
-    later = OWN + (467_000 - 267_000 - 305_000) / 1e6
+    # Our own request there reads 305K and writes its newest 1K at 12.5 instead of 1.
+    later = OWN + (467_000 - 267_000 - 305_000 - 1_000 * 11.5) / 1e6
     assert row["cost_saved_usd"] == pytest.approx(GAP / 1e6 + later - 200_000 / 1e6 - COST)
 
 
@@ -75,7 +76,7 @@ def test_an_error_line_of_claude_code_does_not_end_the_credit(flat, monkeypatch)
 
 
 def test_a_window_just_above_ours_is_worth_about_nothing(flat):
-    turns = [turn(0, 267_000), turn(10, 100_000)] + [turn(20 + n, 100_000 + 40_000 * n) for n in range(5)]
+    turns = [turn(0, 267_000), turn(10, 100_000)] + [turn(20 + n, 100_000 + 4_000 * n) for n in range(9)]
     row = ec.replay(measure, turns, [event(5, old=275_000)])["b"]
     assert abs(row["cost_saved_usd"]) < COST / 4
 

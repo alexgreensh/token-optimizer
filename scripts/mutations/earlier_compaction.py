@@ -14,9 +14,11 @@ MUTATIONS = [
     ("earlier compaction too low: a worst case instead of the measured reading back", EVIDENCE + BOTH,
      REPLAY, [("'claude-opus-5-6': (17000, 2)", "'claude-opus-5-6': (60000, 4)")]),
     ("earlier compaction too low: the larger session's own request is forgotten", BOTH,
-     REPLAY, [("min(old, event['before'] + gap) * rate / 1000000 - cost", "-cost")]),
+     REPLAY, [("(min(old, event['before'] + gap) * rate + newest * (write - rate)) / 1000000 - cost", "-cost")]),
     ("earlier compaction too low: an earlier compaction no longer adds to the next", BOTH,
      REPLAY, [("min(old, event['before'] + gap)", "event['before']"), ("            gap += dropped\n", "            gap = dropped\n")]),
+    ("earlier compaction too low: the larger session's newest text is priced as a read", BOTH,
+     REPLAY, [("newest = max(0, event['before'] - last['context'])", "newest = 0")]),
     ("earlier compaction too low: credit stops after ten requests", BOTH,
      REPLAY, [("add(row, gap * rate / 1000000, card, tokens=gap)", "add(row, gap * rate / 1000000 if row['turns'] <= 10 else 0.0, card, tokens=gap)")]),
     ("earlier compaction too low: a pause is credited at the read price", BOTH,
@@ -32,7 +34,7 @@ MUTATIONS = [
 
     ("earlier compaction: our own compaction is free",
      [T + "test_a_session_that_ends_right_after_is_a_loss"],
-     REPLAY, [("* rate / 1000000 - cost, card, own=cost)", "* rate / 1000000, card, own=cost)")]),
+     REPLAY, [("+ newest * (write - rate)) / 1000000 - cost, card, own=cost)", "+ newest * (write - rate)) / 1000000, card, own=cost)")]),
 
     ("earlier compaction: a manual compaction keeps the credit running",
      [T + "test_any_other_compaction_ends_the_credit"],

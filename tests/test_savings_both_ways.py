@@ -36,7 +36,7 @@ def play(model, growth, requests, pause_before=()):
     back, extra = BACK[model]
     turns, events = [], []
     bills, sizes = {"new": 0.0, "old": 0.0}, {"new": NEW, "old": NEW}
-    limits = {"new": NEW, "old": OLD}
+    limits, grown = {"new": NEW, "old": OLD}, 0
     owed = {"new": 0, "old": 0}
     clock = T0
 
@@ -61,11 +61,12 @@ def play(model, growth, requests, pause_before=()):
                 if name == "new":
                     turns.append(turn(clock, model, LEFT, LEFT))
             else:
-                bills[name] += sizes[name] * rate
+                bills[name] += sizes[name] * rate + grown * (write - rate)  # the newest text is always written
                 if name == "new":
                     turns.append(turn(clock, model, sizes[name], sizes[name] if cold else 0))
             sizes[name] += growth + owed[name]
             owed[name] = 0
+        grown = growth
     return turns, events, (bills["old"] - bills["new"]) / 1e6
 
 

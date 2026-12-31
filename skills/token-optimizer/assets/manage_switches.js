@@ -13,8 +13,7 @@ function sendManageSwitch(input, pending, app, page) {
   if (input.disabled) return Promise.resolve();
   input.disabled = true;
   if (row) row.style.opacity = '0.4';
-  switchClicks++;
-  return switchReply(page.post(MANAGE_PATHS[type], { name: name, binding: input.dataset.binding }))
+  return sendSwitch(page, MANAGE_PATHS[type], { name: name, binding: input.dataset.binding })
     .then(function(resp) {
       if (!resp.ok) throw new Error(switchFailure(resp));
       if (pending.has(key)) pending.delete(key); else pending.add(key);

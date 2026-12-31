@@ -18,6 +18,19 @@ function switchReply(sent) {
   });
 }
 
+// Answers of clicks that overlap can hold states from before the other one was saved,
+// so the page asks once more when the last of them is done.
+var switchBusy = 0, switchOverlap = false;
+function sendSwitch(page, path, body) {
+  switchClicks++;
+  if (switchBusy++) switchOverlap = true;
+  return switchReply(page.post(path, body)).finally(function() {
+    if (--switchBusy || !switchOverlap) return;
+    switchOverlap = false;
+    setTimeout(page.refresh, 0);
+  });
+}
+
 function switchToast(text) {
   var toast = document.getElementById('hook-toast');
   if (!toast) {
@@ -71,8 +84,7 @@ function bindFeatureSwitches(el, features, page) {
     if (row) { row.style.opacity = '0.5'; row.setAttribute('aria-busy', 'true'); }
     var body = { name: name, enabled: enabled };
     if (unlock) body.unlock = true;
-    switchClicks++;
-    return switchReply(page.post('/api/v5/toggle', body))
+    return sendSwitch(page, '/api/v5/toggle', body)
       .then(function(resp) {
         if (resp.v5_features) applySwitchStates(features, resp.v5_features);
         if (!resp.ok) throw new Error(switchFailure(resp));

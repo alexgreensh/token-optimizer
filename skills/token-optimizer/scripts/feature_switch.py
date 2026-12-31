@@ -36,7 +36,8 @@ def lock_of(facade, name):
     found = list(_in_settings(facade, var))
     ours = len(found) == 1 and os.path.realpath(found[0][0]) == os.path.realpath(facade.SETTINGS_PATH)
     if ours and process in (None, found[0][1]):
-        return {"var": var, "place": "~/.claude/settings.json", "in_file": True, "can_unlock": True}
+        return {"var": var, "place": "~/.claude/settings.json", "in_file": True,
+                "can_unlock": facade.detect_runtime() == "claude"}  # the only runtime that may write this file
     home = os.path.expanduser("~")
     files = [str(path).replace(home, "~", 1) for path, _value in found]
     place = " and ".join(files) or "the environment of the app that started this"

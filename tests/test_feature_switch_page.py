@@ -101,6 +101,17 @@ def test_an_answer_older_than_the_last_click_is_ignored():
     assert out["a"] is True
 
 
+def test_clicks_that_overlap_end_with_the_saved_states():
+    out = run("""page.refresh = function() { log.push('refresh ' + features.a.enabled); }; var held = [];
+      page.post = function() { return new Promise(function(r) { held.push(function(v) { r({json: function() { return v; }}); }); }); };
+      var sk = node({manageType: 'skill-off', manageName: 's'}); sk.row = node();
+      sendManageSwitch(sk, new Set(), 'Claude', page); click(true); await wait();
+      held[0]({ok: true, manage: {n: 1}}); await wait(); out.early = log.slice();
+      held[1]({ok: true, v5_features: {a: {enabled: true}}}); await wait(); out.log = log.slice(1);
+      a.disabled = false; click(false); await wait(); held[2]({ok: true, v5_features: {a: {enabled: false}}}); await wait(); out.alone = log.slice(3);""")
+    assert out == {"early": ["list 1"], "log": ["render a", "refresh true"], "alone": ["render a"]}
+
+
 def test_skill_and_server_lists_are_refreshed_too():
     out = run("""answer = {ok: true, v5_features: {}, manage: {skills: {active: []}, mcp_servers: {active: []}}};
       await refreshFeatureSwitches(features, page); out.have = have; out.log = log;
@@ -151,7 +162,8 @@ def test_the_page_uses_the_module():
     for piece in ("/*@include feature_switches.js*/", "bindFeatureSwitches(el, v5Features, switchPage)",
                   "lockedSwitchHtml(fname, f, esc)", "refreshFeatureSwitches(saved, window.__TOKEN_SWITCH_PAGE)",
                   "window.__TOKEN_API_POST(path, body, true)", "/*@include manage_switches.js*/",
-                  "sendManageSwitch(e.target, window._managePending", "bindRowKeys(document)"):
+                  "sendManageSwitch(e.target, window._managePending", "bindRowKeys(document)",
+                  "now.v5_features = data.manage.v5_features;", "refreshFeatureSwitches(data.manage && data.manage.v5_features, switchPage)"):
         assert page.count(piece) == 1, piece
     assert page.count('<a class="nav-item') == 11 and page.count('aria-current="page"') == 1
     assert page.count(" data-opens") >= 4

@@ -45,6 +45,8 @@ MUTATIONS = [
      [("if (applySwitchStates(features, resp.v5_features) || lists) page.render();", "if (lists) page.render();")]),
     ("feature switch: an older answer undoes the last click", [P + "an_answer_older_than_the_last_click_is_ignored"], PAGE,
      [(" || asked !== switchClicks) return;", ") return;")]),
+    ("feature switch: overlapping clicks keep an old answer", [P + "clicks_that_overlap_end_with_the_saved_states"], PAGE,
+     [("    setTimeout(page.refresh, 0);\n", "")]),
     ("feature switch: a skill switch sends twice", [P + "a_skill_switch_sends_once_and_names_the_restart_only_when_needed"], MANAGE,
      [("  if (input.disabled) return Promise.resolve();\n", "")]),
     ("feature switch: a needed restart is not named", [P + "a_skill_switch_sends_once_and_names_the_restart_only_when_needed"], MANAGE,

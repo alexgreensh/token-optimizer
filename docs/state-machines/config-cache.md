@@ -96,6 +96,7 @@ One switch on the Manage tab, `feature_switch.py` and `assets/feature_switches.j
 | Locked, asked | The choice cannot be saved, or the settings file cannot be changed | Locked. The variable still decides, as before. |
 
 | Any | An answer about saved states was asked for before the last click | Unchanged. The answer is dropped as out of date. |
+| Saving, more than one | The last of the overlapping requests is answered | Free. The page asks for the saved states once more, because an answer can predate the other save. |
 | Any | The page is open on another device | Unchanged. The server gives its key only to its own computer, and the page says to use that one. |
 
 The skill and MCP server switches (`assets/manage_switches.js`) follow the same rules: one click is one request, a failure puts the switch back, and the lists are read again each time the page opens. The page also remembers what differs from when it opened, because only that needs a restart of the app. For Codex only the servers are read again: its skills depend on the project folder, so their switches show the state from when the page was built.

@@ -113,6 +113,14 @@ def test_a_lock_from_elsewhere_is_not_offered_an_unlock(home):
         assert (home.settings.read_text() if settings else None) == before
 
 
+def test_codex_is_not_offered_an_unlock_of_the_claude_file(home):
+    home.lock()
+    before = home.settings.read_text()
+    state = home.reply("states", env={"TOKEN_OPTIMIZER_RUNTIME": "codex"})["v5_features"][LOCKED]
+    assert state["locked_by"]["can_unlock"] is False and state["locked_by"]["in_file"] is True
+    assert home.settings.read_text() == before
+
+
 def _real_server(start, home, monkeypatch):
     for name in list(os.environ):
         if name.startswith(("TOKEN_OPTIMIZER_", "CLAUDE")):

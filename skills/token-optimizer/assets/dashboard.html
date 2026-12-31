@@ -5851,7 +5851,10 @@ var DB = (function() {
   var switchPage = {
     live: function() { return window.__TOKEN_API_LIVE === true && !window.__TOKEN_VIEW_ONLY; },
     lists: function(now) { return applyManageLists(data.manage, now, data.runtime); },
+    refresh: function() { return refreshFeatureSwitches(data.manage && data.manage.v5_features, switchPage); },
     manage: function(now) {
+      // One object for the page's lifetime: a feature click still on its way writes its answer there.
+      if (data.manage && data.manage.v5_features) now.v5_features = data.manage.v5_features;
       data.manage = now;
       renderManagePreservingScroll();
       renderSwitchCard();

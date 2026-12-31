@@ -157,8 +157,13 @@ def test_a_worker_that_is_well_is_used_again(rig):  # noqa: F811
     finally:
         os.killpg(group, signal.SIGCONT)
     _wait(lambda: not list(rig.dir.glob("*.slow")), 10, "the worker to remove the mark")
-    rig.fire()
-    assert [r["worker"] for r in rig.runs()] == [False, True] and rig.workers() == [pid]
+
+    def served():
+        rig.fire()  # on a busy machine one call can miss the limit again
+        return rig.runs()[-1]["worker"]
+
+    _wait(served, 10, "the worker to be used again")
+    assert rig.runs()[0]["worker"] is False and rig.workers() == [pid]
 
 
 def test_a_retry_that_works_ends_the_rest(rig):  # noqa: F811

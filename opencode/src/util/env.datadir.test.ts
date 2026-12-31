@@ -397,7 +397,7 @@ test("REGRESSION: while the move runs, its lock directory stays empty for older 
   const lock = join(target, ".migrate.lock");
   const seen: string[][] = [];
   const warn = console.warn;
-  console.warn = () => seen.push(readdirSync(target).filter((n) => n.startsWith(".migrate.lock")), readdirSync(lock));
+  console.warn = () => seen.push(readdirSync(target).filter((n) => n.startsWith(".migrate.lock")).sort(), readdirSync(lock));
   try {
     expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
   } finally {

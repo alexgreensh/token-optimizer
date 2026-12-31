@@ -12,6 +12,7 @@ import pytest
 from read_delivery_fixture import success
 from test_delta_negative_savings_guard import SCRIPTS
 from test_delta_reread_after_external_change import SESSION, _make
+from no_wait import NO_WAIT_S
 
 
 @pytest.fixture
@@ -208,7 +209,7 @@ def test_locked_followup_is_accounted_before_resolution(hook):
         writer.execute("BEGIN IMMEDIATE")
         start = time.monotonic()
         ledger.note_read(path, now=now + 10)
-        assert time.monotonic() - start < 0.060
+        assert time.monotonic() - start < NO_WAIT_S
         writer.rollback()
         result = ledger.resolve_pending(now=now + 700)
         assert result["resolved"] == 1
@@ -309,7 +310,7 @@ def test_locked_session_init_never_waits(monkeypatch, tmp_path, capsys):
         start = time.monotonic()
         cache.handle_read({"tool_name": "Read", "session_id": SESSION,
                            "tool_input": {"file_path": str(path)}}, "block", True)
-        assert time.monotonic() - start < 0.060
+        assert time.monotonic() - start < NO_WAIT_S
         assert waits and not any(waits)
         assert not capsys.readouterr().out
 

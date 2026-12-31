@@ -9,6 +9,7 @@ import pytest
 
 from test_delta_reread_after_external_change import SESSION, _make, _read
 from test_delta_negative_savings_guard import SCRIPTS, _get_file_entry, _run_read_cache
+from no_wait import NO_WAIT_S
 
 
 def test_empty_coverage_stays_empty_while_legacy_offsets_survive(monkeypatch):
@@ -137,7 +138,7 @@ def test_busy_read_savings_replay_once(tmp_path, monkeypatch):
         writer.execute("BEGIN IMMEDIATE")
         started = time.monotonic()
         assert not read_cache._log_savings_event("delta_read", 75, SESSION, "file", compression=(100, 25, "Read:file"))
-        assert time.monotonic() - started < 0.060
+        assert time.monotonic() - started < NO_WAIT_S
         ticket, = (tmp_path / "read-savings-pending").glob("*.json")
         writer.rollback()
         # Simulate interruption after commit but before unlink.
@@ -183,7 +184,7 @@ def test_contended_hook_emits_decision_and_replays_on_plain_allow(tmp_path, monk
         read_cache.handle_read(dict(payload, tool_use_id="b"), "block", True)
         elapsed = time.monotonic() - started
         result = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
-        assert elapsed < 0.060
+        assert elapsed < NO_WAIT_S
         assert result["permissionDecision"] == "deny"
         assert "locked writer" in result["additionalContext"]
         writer.rollback()

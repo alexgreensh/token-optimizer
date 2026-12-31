@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"))
 import archive_verify
 from test_savings_evidence_labels import m, SID
+from no_wait import NO_WAIT_S
 
 
 def test_pending_rows_do_not_starve_recent_or_missing_results(tmp_path):
@@ -200,7 +201,7 @@ def test_locked_denial_replays_and_prices_once(m, tmp_path, monkeypatch):
     try:
         start = time.monotonic()
         assert refetch_credit.credit(m.TRENDS_DB, SID, "id", None, 5000, 3.3, 330) == 0
-        assert time.monotonic() - start < .060
+        assert time.monotonic() - start < NO_WAIT_S
     finally:
         db.rollback()
     path = tmp_path / "turn.jsonl"

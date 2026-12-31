@@ -72,7 +72,7 @@ Each test below fails on the code before its fix.
 | **D53** | **FIXED** | P3 | A failed tool call made by a script left no trace of the failure | [quality-cache](quality-cache.md) | `tests/test_state_machine_quality_cache.py::test_a_scripts_failed_call_still_counts_as_a_failure` |
 | **D54** | **FIXED** | P2 | A check that had lost its claim could still book a reread saving | [postcompact](postcompact.md) | `tests/test_state_machine_postcompact.py::test_a_check_that_lost_its_claim_books_nothing` |
 | **D55** | **FIXED** | P2 | OpenCode: a cut-short database at the new place counted as moved, and one bad file kept the others behind | [opencode](opencode.md) | `opencode/src/util/env.datadir.test.ts` |
-| **D56** | **FIXED** | P2 | OpenCode: a move that lost its lock after five minutes could replace the database another process had already put in place | [opencode](opencode.md) | `opencode/src/util/env.datadir.test.ts` |
+| **D56** | **FIXED** | P2 | OpenCode: a move could replace, or take the log from, a database another process had already put in place | [opencode](opencode.md) | `opencode/src/util/env.datadir.test.ts` |
 | **D57** | **FIXED** | P2 | OpenClaw: two processes pruning the event log at once could drop new events | [openclaw](openclaw.md) | `openclaw/src/telemetry-prune.test.cjs` |
 | **D58** | **FIXED** | P3 | For some hours around midnight, "unused for 30 days" could be decided on 29 or 31, because local days were compared with UTC ones | [savings-levers](savings-levers.md) | `tests/test_usage_truth_matrix.py::test_f1_the_30_days_are_the_users_own_days` |
 

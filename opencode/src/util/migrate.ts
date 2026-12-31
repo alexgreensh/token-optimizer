@@ -11,7 +11,6 @@ import {
   lstatSync,
   writeFileSync,
   linkSync,
-  renameSync,
   rmSync,
   rmdirSync,
 } from "node:fs";
@@ -23,12 +22,6 @@ const MARKER = ".migrated-from-project-dir";
 const LOCK = ".migrate.lock";
 const GUARD = ".migrate.guard";
 const GUARD_WAIT_MS = 5000;
-
-/** SQLite in WAL mode keeps committed-but-uncheckpointed rows in the sidecars.
- *  Copying only the .db silently drops whatever never got checkpointed.
- *  The .db goes last: once it exists the set counts as copied and is never retried,
- *  so a crash before its sidecars were in place would lose their rows for good. */
-const SQLITE_SET = ["-wal", "-shm", ""];
 
 /**
  * One-time, non-destructive migration from the old project-local data location
@@ -83,7 +76,7 @@ export function migrateLegacyDataDir(
       return false; // another session is still moving the data
     }
 
-    // Versions up to 1.2.2 know only this directory, and take an empty one over by age.
+    // Versions up to 1.2.2 know only this directory, and take it over by age.
     lockDir = join(target, LOCK);
     try {
       mkdirSync(lockDir);
@@ -97,7 +90,7 @@ export function migrateLegacyDataDir(
         return false;
       }
     }
-    writeFileSync(join(lockDir, OWNED), "");
+    writeFileSync(`${lockDir}${OWNED}`, "");
 
     // Re-check under the lock: the holder may have completed between our first
     // marker check and acquiring the lock.
@@ -149,7 +142,8 @@ export function migrateLegacyDataDir(
   } finally {
     if (lockDir) {
       try {
-        rmSync(lockDir, { recursive: true, force: true });
+        rmSync(`${lockDir}${OWNED}`, { force: true });
+        rmdirSync(lockDir);
       } catch {
         // A stranded lock only blocks a future migration that has already run.
       }
@@ -159,40 +153,60 @@ export function migrateLegacyDataDir(
 }
 
 /**
- * Copy a SQLite database and its WAL sidecars as a set.
+ * Copy a SQLite database, with the rows still in its write-ahead log, as one finished file.
  *
- * Each file goes to a temp name first and is then renamed into place. rename is
- * atomic within a filesystem, so a crash mid-copy leaves a stray .tmp rather
- * than a truncated database that `existsSync` would later mistake for a
- * completed migration and skip forever.
+ * A session that did not wait for the move may start its own database here at any moment.
+ * So nothing at the new place is ever renamed, removed or written over, however it looks:
+ * the copy is completed under a temp name and only takes the name if it is free.
  *
- * @returns 1 if the main .db was copied, else 0.
+ * @returns 1 if the database was copied, else 0.
  */
 function copyDatabase(srcDir: string, destDir: string, name: string): number {
-  // Skip the whole set if the destination DB is already there; a rerun must
-  // never clobber data that is newer than the legacy copy.
-  if (!isRealFile(join(srcDir, name))) return 0;
-  const existing = join(destDir, name);
-  if (existsSync(existing)) {
-    if (isDatabase(existing)) return 0;
-    // Cut short by an older version: set aside, never deleted.
-    renameSync(existing, `${existing}.damaged-${Date.now()}`);
+  const src = join(srcDir, name);
+  if (!isRealFile(src)) return 0;
+  const dest = join(destDir, name);
+  if (existsSync(dest)) {
+    if (isDatabase(dest)) return 0;
+    // Damaged, or another session is creating it right now. The next start looks again.
+    throw new Error(`the file already at ${dest} is empty or cut short`);
   }
-  // With no database beside them these belong to an earlier try. SQLite would replay
-  // them into the copy.
-  for (const suffix of ["-wal", "-shm"]) rmSync(`${existing}${suffix}`, { force: true });
+  // SQLite would replay it into the copy.
+  if (existsSync(`${dest}-wal`)) throw new Error(`a log without its database is at ${dest}-wal`);
 
-  // The files are copied one by one, so a session still writing would leave a set that
-  // does not belong together. Copy again until nothing changed meanwhile.
-  for (let tries = 1; ; tries++) {
-    const before = fingerprint(srcDir, name);
-    const mainTmp = copySet(srcDir, destDir, name);
-    if (fingerprint(srcDir, name) === before) {
-      return publish(mainTmp, existing);
+  const tmp = `${dest}.tmp-${process.pid}`;
+  try {
+    // The files are copied one by one, so a session still writing would leave a set that
+    // does not belong together. Copy again until nothing changed meanwhile.
+    for (let tries = 1; ; tries++) {
+      removeSet(tmp);
+      const before = fingerprint(srcDir, name);
+      copyFileSync(src, tmp);
+      const hasLog = isRealFile(`${src}-wal`);
+      if (hasLog) copyFileSync(`${src}-wal`, `${tmp}-wal`);
+      if (fingerprint(srcDir, name) === before) {
+        if (hasLog) foldLog(tmp);
+        return publish(tmp, dest);
+      }
+      if (tries === 3) throw new Error("still being written to");
     }
-    rmSync(mainTmp, { force: true });
-    if (tries === 3) throw new Error("still being written to");
+  } finally {
+    removeSet(tmp);
   }
+}
+
+/** Write the rows of the log into the database itself, so that one file holds everything. */
+function foldLog(path: string): void {
+  const db = new Database(path);
+  try {
+    db.exec("PRAGMA journal_mode=DELETE");
+  } finally {
+    db.close();
+  }
+  if (existsSync(`${path}-wal`)) throw new Error("its log could not be merged");
+}
+
+function removeSet(path: string): void {
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
 }
 
 /** Give the copy its name, unless a database got there first: a session that did not wait for
@@ -202,39 +216,13 @@ export function publish(tmp: string, dest: string): number {
     linkSync(tmp, dest);
   } catch {
     if (existsSync(dest)) return 0;
-    // A disk without hard links. A copy cut short here fails isDatabase, so the next start redoes it.
+    // A disk without hard links. A copy cut short here fails isDatabase, so the next start reports it.
     copyFileSync(tmp, dest, constants.COPYFILE_EXCL);
     return 1;
   } finally {
     rmSync(tmp, { force: true });
   }
   return 1;
-}
-
-/** Put the sidecars in place and the database under a temp name, which is returned. */
-function copySet(srcDir: string, destDir: string, name: string): string {
-  for (const suffix of SQLITE_SET) {
-    const src = join(srcDir, `${name}${suffix}`);
-    const dest = join(destDir, `${name}${suffix}`);
-    if (!isRealFile(src)) {
-      rmSync(dest, { force: true });
-      continue;
-    }
-    const tmp = `${dest}.tmp-${process.pid}`;
-    try {
-      copyFileSync(src, tmp);
-      if (suffix === "") return tmp;
-      renameSync(tmp, dest);
-    } catch (err) {
-      try {
-        rmSync(tmp, { force: true });
-      } catch {
-        /* best effort */
-      }
-      throw err;
-    }
-  }
-  throw new Error("the database is gone");
 }
 
 /** Size and time of the database and its write-ahead log. */
@@ -272,8 +260,9 @@ function isDatabase(path: string): boolean {
   }
 }
 
-/** A file in the lock directory. Older versions cannot remove a directory that is not empty. */
-const OWNED = "owned";
+/** Ending of the file beside the lock directory that says a version with the guard made it.
+ *  Beside, not inside: older versions can only take over a directory that is empty. */
+const OWNED = ".owned";
 
 /** A lock older than this is assumed to belong to a process that died. */
 const LOCK_STALE_MS = 5 * 60 * 1000;
@@ -286,10 +275,9 @@ const LOCK_STALE_MS = 5 * 60 * 1000;
  */
 function reclaimStaleLock(lockDir: string): boolean {
   try {
-    // Ours, and we hold the guard: its process is gone.
-    if (existsSync(join(lockDir, OWNED))) return true;
+    // With the note, one of ours made it, and we hold the guard: its process is gone.
     const age = Date.now() - lstatSync(lockDir).mtimeMs;
-    if (age < LOCK_STALE_MS) return false;
+    if (age < LOCK_STALE_MS && !existsSync(`${lockDir}${OWNED}`)) return false;
     rmdirSync(lockDir);
     mkdirSync(lockDir);
     return true;

@@ -11,7 +11,7 @@
 | `tool_results` | After-tool hook records name, size and failure flag | Quality signals |
 | `agent_dispatches` | After-tool hook records dispatch prompt and result sizes when a prompt was identified | Quality signals |
 | `.migrate.guard` | `util/migrate.ts` holds a SQLite write lock on it under the resolved data root while it moves old data | Other initializers wait for it, then skip the move |
-| `.migrate.lock` | The same move claims this directory, with a file `owned` in it, inside the guard | Versions up to 1.2.2 use directory presence and age to decide whether to skip or reclaim |
+| `.migrate.lock` | The same move claims this directory inside the guard, and puts the empty file `.migrate.lock.owned` beside it | Versions up to 1.2.2 use directory presence and age to decide whether to skip or reclaim |
 
 ## States
 
@@ -28,7 +28,7 @@ Migration is eligible when the project has a real legacy directory, the source a
 | Populated | Compaction autocontinue | Store available | Delete signal rows and fill key in one transaction | Empty |
 | Eligible | Plugin initialization | Directory claim succeeds or stale claim reclaimed | Recheck completion marker under claim | Claimed |
 | Claimed | Copy loop finishes | Destination database absent for each copied set | Copy real files, attempt marker, release claim | Marked, or eligible if marker write fails |
-| Claimed | Copy throws | Error caught | Warn and release claim | Eligible |
+| Claimed | A copy fails, or an empty, cut-short or log-only leftover is in its place | Error caught, the other databases are still copied | Leave what is there, warn and release claim | Eligible |
 
 ## State Diagram
 
@@ -59,11 +59,11 @@ stateDiagram-v2
 
 The after-tool transaction groups the index, call count, result, optional write and dispatch, and message plus fill update. A failed transaction rolls back that batch. Before-tool reads already committed can survive independently. Compaction increments its counter before the separate reset transaction, so interruption can preserve old signal rows alongside the incremented count.
 
-Migration copies the WAL, the shared-memory file and then the main database, publishing each via a same-directory PID-suffixed temporary file and rename. A crash during copy can leave a temp file. The main database goes last because a retry skips any set that already has one, so a crash before it leaves a set that is copied again in full. A crash before release leaves `.migrate.lock` behind, even if the marker has already been published.
+Migration copies each database and its WAL to a temporary name in the new folder, lets SQLite merge the two, and then gives the finished file its name in one step (a hard link), only if that name is free. Nothing that is already at the new place is renamed, removed or written over. A crash before the last step leaves a temp file and no database, so the set is copied again. On a disk without hard links the last step is an exclusive copy: a crash inside it leaves a cut-short file, which later starts report and leave alone. A crash before release leaves `.migrate.lock` and `.migrate.lock.owned` behind, even if the marker has already been published.
 
 ## Concurrency Behavior
 
-SQLite uses WAL and a 3,000 ms busy timeout. Each batch, cap and reset has its own transaction. Replayed hook calls can append new rows because the signal tables have no event identity constraint. Migration holds a SQLite write lock on `.migrate.guard` for as long as it runs. The system frees it when the process dies, and a slow process keeps it. Another session waits up to 5 seconds, then goes on without moving anything. The file itself stays. Inside that lock it also holds the directory `.migrate.lock` with a file `owned` in it, for versions up to 1.2.2: they cannot remove it, and an empty one left by them is taken over after 5 minutes. **Known limit:** a session that gave up waiting, or a 1.2.2 session that is still running, can start its own database in the middle of the move. That database is never replaced, but the log files put beside it may not be its own.
+SQLite uses WAL and a 3,000 ms busy timeout. Each batch, cap and reset has its own transaction. Replayed hook calls can append new rows because the signal tables have no event identity constraint. Migration holds a SQLite write lock on `.migrate.guard` for as long as it runs. The system frees it when the process dies, and a slow process keeps it. Another session waits up to 5 seconds, then goes on without moving anything. The file itself stays. Inside that lock it also holds the directory `.migrate.lock` for versions up to 1.2.2, which skip the move while it is there and take it over after 5 minutes, also after a rollback. The file `.migrate.lock.owned` beside it tells the next start that its owner had the guard, so one left by a dead process is taken over at once. A session that gave up waiting, or a 1.2.2 session that is still running, can start its own database in the middle of the move: that one is kept, with its log. **Known limit:** the older history then stays in the project folder and is not merged in.
 
 ## Lifecycle Events
 
@@ -71,8 +71,8 @@ Compaction captures recent paths before autocontinue clears the signals. Idle an
 
 ## Recovery
 
-The next eligible initializer takes over from a move whose process died. The legacy directory survives a failed migration and can be selected through `TOKEN_OPTIMIZER_DATA_DIR`. A set an older version left without its WAL still needs recovery from the original, because a retry preserves an existing destination database that is a real one. One that is empty, has no full header, or holds fewer pages than its header counts (with no WAL beside it to supply them) is set aside as `<name>.damaged-<time>` and copied again. If a copy fails and the plugin then starts its own database there, that one is kept, and the older history stays in the project folder.
+The next eligible initializer takes over from a move whose process died. The legacy directory survives a failed migration and can be selected through `TOKEN_OPTIMIZER_DATA_DIR`. A set an older version left without its WAL still needs recovery from the original, because a retry preserves an existing destination database that is a real one. One that is empty, has no full header, or holds fewer pages than its header counts (with no WAL beside it to supply them) may also be another session's database in its first moment. It is left alone, named in a warning, and looked at again at the next start. So is a WAL without its database. If a copy fails and the plugin then starts its own database there, that one is kept, and the older history stays in the project folder.
 
 ## Defects & Verification
 
-The main database used to be copied first, so a crash before its WAL lost the newest rows for good. See “a migration cut short before its WAL is retried, not taken as done” in `opencode/src/util/env.datadir.test.ts`.
+The main database used to be copied first, so a crash before its WAL lost the newest rows for good. See “rows still in the log migrate with their database” in `opencode/src/util/env.datadir.test.ts`.

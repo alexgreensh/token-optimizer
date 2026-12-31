@@ -10,7 +10,7 @@ import { test, expect, afterEach } from "bun:test";
 import { Database } from "bun:sqlite";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmdirSync, symlinkSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import {
   resolveDataDir,
@@ -187,10 +187,33 @@ function seedLegacy(root: string, opts: { wal?: boolean } = {}): string {
   writeFileSync(join(legacy, "trends.db"), "TRENDS");
   writeFileSync(join(legacy, "sessions", "abc.db"), "SESSION");
   if (opts.wal) {
-    writeFileSync(join(legacy, "trends.db-wal"), "TRENDS_WAL");
-    writeFileSync(join(legacy, "sessions", "abc.db-wal"), "SESSION_WAL");
+    unmergedDatabase(join(legacy, "trends.db"), "TRENDS_ROW");
+    unmergedDatabase(join(legacy, "sessions", "abc.db"), "SESSION_ROW");
   }
   return project;
+}
+
+/** A database whose only row is still in its log, as after a crash. */
+function unmergedDatabase(path: string, row: string): void {
+  const live = `${path}.live`;
+  const db = new Database(live, { create: true });
+  db.exec("PRAGMA journal_mode=WAL");
+  db.exec("CREATE TABLE t (v TEXT)");
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  db.exec(`INSERT INTO t VALUES ('${row}')`);
+  writeFileSync(path, readFileSync(live));
+  writeFileSync(`${path}-wal`, readFileSync(`${live}-wal`));
+  db.close();
+  rmSync(live);
+}
+
+function rows(path: string): string[] {
+  const db = new Database(path);
+  try {
+    return (db.query("SELECT v FROM t").all() as Array<{ v: string }>).map((row) => row.v);
+  } finally {
+    db.close();
+  }
 }
 
 test("legacy project-local data is copied, not moved", () => {
@@ -222,34 +245,35 @@ test("REGRESSION: migrated sessions land where the scoped reader actually looks"
   expect(existsSync(join(newBase, "token-optimizer", "sessions", "abc.db"))).toBe(false);
 });
 
-test("REGRESSION: WAL sidecars migrate with their database", () => {
+test("REGRESSION: rows still in the log migrate with their database", () => {
   // Both stores run PRAGMA journal_mode=WAL, so committed-but-uncheckpointed
   // rows live in the -wal file. Copying only the .db silently drops them.
   const root = mkdtempSync(join(tmpdir(), "to-migrate-wal-"));
   const project = seedLegacy(root, { wal: true });
-  const newBase = join(root, "global");
+  const to = join(root, "global", "token-optimizer");
 
-  expect(migrateLegacyDataDir(project, join(newBase, "token-optimizer"), SLUG)).toBe(true);
-  const to = join(newBase, "token-optimizer");
-  expect(readFileSync(join(to, "trends.db-wal"), "utf8")).toBe("TRENDS_WAL");
-  expect(readFileSync(join(to, "sessions", SLUG, "abc.db-wal"), "utf8")).toBe("SESSION_WAL");
+  expect(migrateLegacyDataDir(project, to, SLUG)).toBe(true);
+  // One file holds everything: a log put beside it could meet another session's database.
+  expect(existsSync(join(to, "trends.db-wal"))).toBe(false);
+  expect(rows(join(to, "trends.db"))).toEqual(["TRENDS_ROW"]);
+  expect(rows(join(to, "sessions", SLUG, "abc.db"))).toEqual(["SESSION_ROW"]);
+  expect(existsSync(join(project, "token-optimizer", "trends.db-wal"))).toBe(true);
 });
 
-test("REGRESSION: a migration cut short before its WAL is retried, not taken as done", () => {
-  const root = mkdtempSync(join(tmpdir(), "to-migrate-cut-"));
-  const project = seedLegacy(root);
-  writeFileSync(join(project, "token-optimizer", "trends.db-wal"), "UNCHECKPOINTED");
+test("REGRESSION: a log without its database is neither replayed nor removed", () => {
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-orphan-"));
+  const project = seedLegacy(root, { wal: true });
   const target = join(root, "global", "token-optimizer");
-  const obstacle = join(target, "trends.db-wal"); // a folder here makes that one file fail
-  mkdirSync(obstacle, { recursive: true });
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "trends.db-wal"), "ORPHAN");
 
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
   expect(existsSync(join(target, "trends.db"))).toBe(false);
+  expect(readFileSync(join(target, "trends.db-wal"), "utf8")).toBe("ORPHAN");
 
-  rmdirSync(obstacle);
+  rmSync(join(target, "trends.db-wal"));
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
-  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
-  expect(readFileSync(obstacle, "utf8")).toBe("UNCHECKPOINTED");
+  expect(rows(join(target, "trends.db"))).toEqual(["TRENDS_ROW"]);
 });
 
 /** A SQLite file whose header counts `counted` pages of 512 bytes and which holds `held`. */
@@ -261,19 +285,23 @@ function sqliteFile(counted: number, held: number): string {
   return file.toString("latin1");
 }
 
-test("REGRESSION: a cut-short database at the new place is replaced and set aside", () => {
-  const root = mkdtempSync(join(tmpdir(), "to-migrate-damaged-"));
-  const project = seedLegacy(root);
-  const target = join(root, "global", "token-optimizer");
-  mkdirSync(target, { recursive: true });
-  writeFileSync(join(target, "trends.db"), "SQLite for");
-  writeFileSync(join(target, "trends.db-wal"), "LEFT OVER");
+test("REGRESSION: an empty or cut-short file at the new place is left alone, and looked at again", () => {
+  // Empty is also how another session's database looks in its first moment.
+  for (const found of ["", "SQLite for", sqliteFile(3, 2)]) {
+    const root = mkdtempSync(join(tmpdir(), "to-migrate-damaged-"));
+    const project = seedLegacy(root, { wal: true });
+    const target = join(root, "global", "token-optimizer");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "trends.db"), found);
 
-  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
-  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
-  expect(existsSync(join(target, "trends.db-wal"))).toBe(false);
-  const aside = readdirSync(target).filter((name) => name.startsWith("trends.db.damaged-"));
-  expect(aside.map((name) => readFileSync(join(target, name), "utf8"))).toEqual(["SQLite for"]);
+    expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
+    expect(readFileSync(join(target, "trends.db"), "utf8")).toBe(found);
+    expect(rows(join(target, "sessions", SLUG, "abc.db"))).toEqual(["SESSION_ROW"]);
+
+    rmSync(join(target, "trends.db"));
+    expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+    expect(rows(join(target, "trends.db"))).toEqual(["TRENDS_ROW"]);
+  }
 });
 
 test("REGRESSION: a real database at the new place is never replaced", () => {
@@ -305,8 +333,7 @@ test("REGRESSION: a move that is only slow is never taken over, a dead one is", 
   const target = join(root, "global", "token-optimizer");
   const lock = join(target, ".migrate.lock");
   mkdirSync(lock, { recursive: true });
-  writeFileSync(join(lock, "owned"), "");
-  utimesSync(lock, 1, 1); // however old its lock looks
+  writeFileSync(`${lock}.owned`, ""); // made just now, by a version that has the guard
   const slow = new Database(join(target, ".migrate.guard"), { create: true });
   slow.exec("BEGIN IMMEDIATE");
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
@@ -314,7 +341,7 @@ test("REGRESSION: a move that is only slow is never taken over, a dead one is", 
 
   slow.close(); // as when its process ends
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
-  expect(existsSync(lock)).toBe(false);
+  expect(readdirSync(target).filter((name) => name.startsWith(".migrate.lock"))).toEqual([]);
 }, 20_000); // the refused move first waits out its 5 seconds, bun's own limit for a test
 
 test("REGRESSION: a linked database at the new place is judged by its content", () => {
@@ -329,19 +356,35 @@ test("REGRESSION: a linked database at the new place is judged by its content", 
   expect(readFileSync(join(target, "trends.db"), "utf8")).toBe(sqliteFile(9, 9));
 });
 
-test("REGRESSION: a database cut short after its header is replaced, one with a log is not", () => {
+test("REGRESSION: a short database with a log beside it is a real one", () => {
   const root = mkdtempSync(join(tmpdir(), "to-migrate-pages-"));
   const project = seedLegacy(root);
   const target = join(root, "global", "token-optimizer");
-  mkdirSync(join(target, "sessions", SLUG), { recursive: true });
-  writeFileSync(join(target, "trends.db"), sqliteFile(3, 2));
+  mkdirSync(target, { recursive: true });
   const live = sqliteFile(3, 2);
-  writeFileSync(join(target, "sessions", SLUG, "abc.db"), live);
-  writeFileSync(join(target, "sessions", SLUG, "abc.db-wal"), "PAGE 3");
+  writeFileSync(join(target, "trends.db"), live);
+  writeFileSync(join(target, "trends.db-wal"), "PAGE 3");
 
-  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
-  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
-  expect(readFileSync(join(target, "sessions", SLUG, "abc.db"), "utf8")).toBe(live);
+  expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true); // the session still moves
+  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe(live);
+  expect(readFileSync(join(target, "trends.db-wal"), "utf8")).toBe("PAGE 3");
+});
+
+test("REGRESSION: while the move runs, its lock directory stays empty for older versions", () => {
+  // They can only take over an empty one, and would never move anything after a rollback.
+  const root = mkdtempSync(join(tmpdir(), "to-migrate-rollback-"));
+  const project = seedLegacy(root);
+  const target = join(root, "global", "token-optimizer");
+  const lock = join(target, ".migrate.lock");
+  const seen: string[][] = [];
+  const warn = console.warn;
+  console.warn = () => seen.push(readdirSync(target).filter((n) => n.startsWith(".migrate.lock")), readdirSync(lock));
+  try {
+    expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
+  } finally {
+    console.warn = warn;
+  }
+  expect(seen).toEqual([[".migrate.lock", ".migrate.lock.owned"], []]);
 });
 
 test("REGRESSION: one database that cannot be copied does not keep the others behind", () => {
@@ -352,11 +395,11 @@ test("REGRESSION: one database that cannot be copied does not keep the others be
   mkdirSync(obstacle, { recursive: true });
 
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(false);
-  expect(readFileSync(join(target, "sessions", SLUG, "abc.db"), "utf8")).toBe("SESSION");
+  expect(rows(join(target, "sessions", SLUG, "abc.db"))).toEqual(["SESSION_ROW"]);
 
   rmdirSync(obstacle);
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
-  expect(readFileSync(join(target, "trends.db"), "utf8")).toBe("TRENDS");
+  expect(rows(join(target, "trends.db"))).toEqual(["TRENDS_ROW"]);
 });
 
 test("migration runs at most once and never clobbers newer data", () => {

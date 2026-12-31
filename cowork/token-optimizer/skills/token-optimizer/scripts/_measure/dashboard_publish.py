@@ -72,10 +72,17 @@ def _take(facade, since):
 
 def _put_back(facade, asked):
     """For the newer version, unless somebody asked again in the meantime."""
-    tmp = None
+    tmp, text = None, json.dumps(asked)
+    path = facade.SNAPSHOT_DIR / (QUIET_REQUEST if asked.get("quiet") else REQUEST)
     try:
-        tmp = _temporary(facade, json.dumps(asked))
-        os.link(tmp, facade.SNAPSHOT_DIR / (QUIET_REQUEST if asked.get("quiet") else REQUEST))
+        tmp = _temporary(facade, text)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass
+        except OSError:  # a disk without hard links
+            with open(path, "x", encoding="utf-8") as handle:
+                handle.write(text)
     except OSError:
         pass
     finally:
@@ -90,9 +97,10 @@ def queued(facade, timeout=0):
         return not vacant
 
 
-def _start_waiter(facade, script):
+def _start_waiter(facade, script, since="1"):
+    """`since`: when the first waiter of a hand-over began, so the wait does not start again."""
     env = dict(os.environ, TOKEN_OPTIMIZER_INTERACTIVE="1", TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL="1")
-    env[WAIT_ENV] = "1"
+    env[WAIT_ENV] = str(since)
     for key in ("TOKEN_OPTIMIZER_HOOK", "TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
         env.pop(key, None)
     facade.subprocess.Popen(
@@ -123,7 +131,8 @@ def request_refresh(facade, days, quiet=False):
         if days is None:
             days = dashboard_history.selected_days(facade.RUNTIME_DIR, facade.TRENDS_DB)
         facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = _temporary(facade, json.dumps({"at": time.time(), "days": int(days), "quiet": quiet}))
+        asked_at = time.time()
+        tmp = _temporary(facade, json.dumps({"at": asked_at, "days": int(days), "quiet": quiet}))
         page_at_once.swap(tmp, str(facade.SNAPSHOT_DIR / (QUIET_REQUEST if quiet else REQUEST)))
         tmp = None
         # Another process may only be looking at the lock, which takes a moment.
@@ -135,7 +144,7 @@ def request_refresh(facade, days, quiet=False):
         if tmp:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
-    if not quiet:
+    if not quiet and not already_answered(facade, {"at": asked_at, "days": days}):
         page_at_once.waits(paths(facade))
     return True
 
@@ -145,8 +154,11 @@ def serve_request(facade):
     global _request
     from . import report_work, selfheal_guard
 
-    os.environ.pop(WAIT_ENV, None)
-    began = time.time()
+    began, handed_over = time.time(), False
+    with contextlib.suppress(ValueError):
+        since = float(os.environ.pop(WAIT_ENV, "1"))
+        if 1 < since <= began:  # an older version waited first and passed its request on
+            began, handed_over = since, True
     with _exclusive(facade.SNAPSHOT_DIR / WAIT_LOCK, timeout=1) as only:
         if not only:
             return None
@@ -154,7 +166,7 @@ def serve_request(facade):
             if not held:
                 return None  # the lock cannot be used here
     # Free again, so a request that comes from now on gets a waiter of its own.
-    if _hand_over(facade):
+    if _hand_over(facade, began, handed_over):
         return None
     asked = _take(facade, began)
     if not asked:
@@ -177,21 +189,23 @@ def serve_request(facade):
         if mine:
             if successor(facade):
                 _put_back(facade, {key: asked[key] for key in ("at", "days", "quiet") if key in asked})
-                _hand_over(facade)
+                _hand_over(facade, began, handed_over)
             return out
         if mine is None or time.monotonic() > give_up:
             return None
         time.sleep(1)
 
 
-def _hand_over(facade):
-    """A newer version was installed while this one waited: its own waiter serves the request."""
+def _hand_over(facade, began, handed_over):
+    """A newer version was installed while this one waited: its own waiter serves the request.
+    Only once: two versions that each take the other for newer would start each other forever.
+    A second update leaves the request on disk for the next busy rebuild."""
     newer = successor(facade)
     if not newer:
         return False
-    if any((facade.SNAPSHOT_DIR / name).is_file() for name in (REQUEST, QUIET_REQUEST)):
+    if not handed_over and any((facade.SNAPSHOT_DIR / name).is_file() for name in (REQUEST, QUIET_REQUEST)):
         with contextlib.suppress(OSError, ValueError):
-            _start_waiter(facade, newer["skill_dir"] / "scripts" / "measure.py")
+            _start_waiter(facade, newer["skill_dir"] / "scripts" / "measure.py", began)
     return True
 
 
@@ -231,6 +245,15 @@ def _data_dir(home, entry):
     return home / "plugins" / "data" / ("token-optimizer-" + entry["marketplace"]) / "data"
 
 
+def _is_running(facade, script):
+    """The list can name another version for the very files that run here, after a rollback
+    of a local folder or with an unreadable manifest."""
+    try:
+        return os.path.samefile(script, facade.__file__)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 def successor(facade):
     """The newer installed version that writes the same page, or None.
     Other tools keep their own page, which that version never renews."""
@@ -246,7 +269,8 @@ def successor(facade):
     newer = [entry for entry in _installed_entries(home, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
              if version_key(entry["version"]) > version_key(facade.TOKEN_OPTIMIZER_VERSION)
              and _data_dir(home, entry) == facade.SNAPSHOT_DIR
-             and (entry["skill_dir"] / "scripts" / "measure.py").is_file()]
+             and (entry["skill_dir"] / "scripts" / "measure.py").is_file()
+             and not _is_running(facade, entry["skill_dir"] / "scripts" / "measure.py")]
     return max(newer, key=lambda entry: version_key(entry["version"]), default=None)
 
 

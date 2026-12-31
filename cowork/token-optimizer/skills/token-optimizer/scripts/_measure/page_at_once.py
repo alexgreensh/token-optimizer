@@ -253,6 +253,8 @@ def show(facade):
 
 def finish(facade, shown, out, timed_out=False, behind=False):
     """Say on the page and here how the renewal ended."""
+    global _shown
+    _shown = None  # a later build in this process has no page on the screen
     _on_stop(signal.SIG_DFL, _stopped)
     if shown is None or shown.thread is None:
         return

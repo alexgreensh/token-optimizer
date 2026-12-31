@@ -8,6 +8,16 @@ function switchFailure(resp) {
     'That did not work and nothing changed. Reload the page and try again.';
 }
 
+var SWITCH_NO_ANSWER = 'The dashboard server did not answer, so nothing was confirmed. Reload the page to see the saved state.';
+var switchClicks = 0; // a state asked for before the last click is out of date
+
+// The JSON answer, or one plain sentence when there is none.
+function switchReply(sent) {
+  return sent.then(function(r) { return r.json(); }).catch(function(err) {
+    throw err instanceof TypeError || err instanceof SyntaxError ? new Error(SWITCH_NO_ANSWER) : err;
+  });
+}
+
 function switchToast(text) {
   var toast = document.getElementById('hook-toast');
   if (!toast) {
@@ -46,7 +56,7 @@ function lockedSwitchHtml(name, f, esc) {
   var text = 'This switch is locked: <code>' + esc(lock.var || 'an environment variable') + '</code> in ' +
     esc(lock.place || 'your settings') + ' decides it.';
   if (!lock.can_unlock) {
-    return '<div class="switch-lock">' + text + ' Remove that line there to use the switch.</div>';
+    return '<div class="switch-lock">' + text + (lock.in_file ? ' Remove that line there' : ' Remove it there and start a new session') + ' to use the switch.</div>';
   }
   return '<div class="switch-lock">' + text +
     ' <button type="button" class="cmd-toast-btn" data-switch-unlock="' + esc(name) + '">Unlock</button>' +
@@ -61,8 +71,8 @@ function bindFeatureSwitches(el, features, page) {
     if (row) { row.style.opacity = '0.5'; row.setAttribute('aria-busy', 'true'); }
     var body = { name: name, enabled: enabled };
     if (unlock) body.unlock = true;
-    return page.post('/api/v5/toggle', body)
-      .then(function(r) { return r.json(); })
+    switchClicks++;
+    return switchReply(page.post('/api/v5/toggle', body))
       .then(function(resp) {
         if (resp.v5_features) applySwitchStates(features, resp.v5_features);
         if (!resp.ok) throw new Error(switchFailure(resp));
@@ -72,7 +82,7 @@ function bindFeatureSwitches(el, features, page) {
       .catch(function(err) {
         if (row) { row.style.opacity = '1'; row.removeAttribute('aria-busy'); }
         undo();
-        page.fail(err instanceof TypeError ? 'The dashboard server did not answer, so nothing was confirmed. Reload the page to see the saved state.' : err.message);
+        page.fail(err.message);
       });
   }
   function terminal(name, enabled, unlock) {
@@ -108,8 +118,13 @@ function bindFeatureSwitches(el, features, page) {
 
 // The page is a file built earlier. Ask what is saved now; an older server has no answer.
 function refreshFeatureSwitches(features, page) {
+  var asked = switchClicks;
   return page.post('/api/v5/states', {})
     .then(function(r) { return r.ok ? r.json() : null; })
-    .then(function(resp) { if (resp && resp.ok && applySwitchStates(features, resp.v5_features)) page.render(); })
+    .then(function(resp) {
+      if (!resp || !resp.ok || asked !== switchClicks) return;
+      var lists = page.lists(resp.manage);
+      if (applySwitchStates(features, resp.v5_features) || lists) page.render();
+    })
     .catch(function() {});
 }

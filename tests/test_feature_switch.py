@@ -138,6 +138,17 @@ def test_the_background_server_saves_unlocks_and_shows_what_is_saved(start, home
     assert status == 200 and reply["ok"] and home.on(FEATURE) is not before
     status, reply = post("/api/v5/states", {})
     assert status == 200 and reply["v5_features"][FEATURE]["enabled"] is not before
+    assert set(reply["manage"]) == {"skills", "mcp_servers"}
+    log = home.root / ".claude/projects/p/s.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"type": "assistant", "timestamp": "2026-12-31T10:00:00Z", "message": {
+        "id": "m", "model": "claude-opus-5-6", "role": "assistant", "content": [],
+        "usage": {"input_tokens": 5, "output_tokens": 7}}}) + "\n", encoding="utf-8")
+    status, reply = post("/api/session-turns", {"jsonl_path": str(log)})
+    assert status == 200 and [turn["output_tokens"] for turn in reply["turns"]] == [7]
+    for path, code in ((home.settings, 403), (log.with_name("gone.jsonl"), 404), ("--help", 400), (7, 400)):
+        status, reply = post("/api/session-turns", {"jsonl_path": path if isinstance(path, int) else str(path)})
+        assert status == code and reply["msg"], path
     status, reply = post("/api/v5/toggle", {"name": LOCKED, "enabled": False})
     assert status == 409 and VAR in reply["msg"]
     status, reply = post("/api/v5/toggle", {"name": LOCKED, "enabled": True, "unlock": True})

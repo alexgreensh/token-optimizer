@@ -311,27 +311,13 @@ def _serve_dashboard(filepath, port=None, host=None):
                 return
 
             if path == "/api/session-turns":
-                raw_path = body.get("jsonl_path", "")
-                if not raw_path:
-                    self._json_response(400, {"error": "Missing 'jsonl_path' field"})
-                    return
-                try:
-                    jsonl_path = _measure_facade.Path(raw_path).expanduser().resolve()
-                    allowed_root = (_measure_facade.CLAUDE_DIR / "projects").resolve()
-                    jsonl_path.relative_to(allowed_root)
-                except (ValueError, OSError):
-                    self._json_response(403, {"error": "Forbidden: invalid session path"})
-                    return
-                if not jsonl_path.exists():
-                    self._json_response(404, {"error": "Session log not found"})
-                    return
-                turns = _measure_facade.parse_session_turns(jsonl_path)
-                self._json_response(200, {"ok": True, "turns": turns})
+                import feature_switch
+                self._json_response(*feature_switch.session_turns(_measure_facade, body.get("jsonl_path")))
                 return
 
             if path == "/api/v5/states":
                 import feature_switch
-                self._json_response(200, {"ok": True, "v5_features": feature_switch.states(_measure_facade)})
+                self._json_response(200, feature_switch.command(_measure_facade, ["states"]))
                 return
 
             name = body.get("name", "")

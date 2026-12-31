@@ -927,7 +927,7 @@ def test_savings_is_default_view_and_hashes_are_bookmarkable():
     """F4: Savings opens first when the story payload exists; every tab's hash
     round-trips through showView with replaceState for the default."""
     tpl = TEMPLATE.read_text()
-    assert "data-view=\"savings\" class=\"nav-item active\"" in tpl or "class=\"nav-item active\" data-view=\"savings\"" in tpl
+    assert '<a class="nav-item active" href="#savings" data-view="savings"' in tpl
     assert 'function viewFromHash()' in tpl and "replace(/^#/, '')" in tpl
     assert "indexOf('view-') === 0" in tpl
     assert 'savingsStoryOn(data)' in tpl and "'savings' : 'overview'" in tpl

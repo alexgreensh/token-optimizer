@@ -51,7 +51,7 @@ def test_file_page_shows_the_right_instruction_and_no_button():
 
 def test_file_page_post_is_rejected_without_fetching():
     html = HTML.read_text()
-    start = html.index('  window.__TOKEN_API_POST = function(path, body) {')
+    start = html.index('  window.__TOKEN_API_POST = function(path, body, retried) {')
     end = html.index('\n  function waitForRegen(', start)
     script = '''
 const window = {location:{protocol:'file:'}};

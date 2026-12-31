@@ -1819,10 +1819,10 @@ def main():
         _measure_facade.output_json = "--json" in _measure_facade.args
         _measure_facade.sub = _measure_facade.args[1] if len(_measure_facade.args) > 1 else "status"
 
-        if _measure_facade.sub == "states" or (_measure_facade.output_json and _measure_facade.sub in ("enable", "disable")):
+        if _measure_facade.sub in ("states", "turns") or (_measure_facade.output_json and _measure_facade.sub in ("enable", "disable")):
             import feature_switch
             _measure_facade.reply = feature_switch.command(_measure_facade, _measure_facade.args[1:])
-            print(_measure_facade.json.dumps(_measure_facade.reply))
+            print(_measure_facade.json.dumps(_measure_facade.reply, default=str))
             _measure_facade.sys.exit(0 if _measure_facade.reply["ok"] else 1)
         elif _measure_facade.sub == "status":
             _measure_facade.status = _measure_facade._get_v5_feature_status()

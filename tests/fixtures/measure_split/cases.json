@@ -2134,6 +2134,15 @@
       "values": [
         "cohort-purge-unapplied"
       ]
+    },
+    {
+      "line": 62710,
+      "expression": "sub in ('states', 'turns')",
+      "lhs": "sub",
+      "values": [
+        "states",
+        "turns"
+      ]
     }
   ],
   "required_dispatch_cases": [
@@ -4289,6 +4298,30 @@
         "cohort-purge-unapplied"
       ],
       "line": 64371
+    },
+    {
+      "expression": "sub in ('states', 'turns')",
+      "argv": [
+        "v5",
+        "states"
+      ],
+      "line": 62710
+    },
+    {
+      "expression": "sub in ('states', 'turns')",
+      "argv": [
+        "v5",
+        "turns"
+      ],
+      "line": 62710
+    },
+    {
+      "expression": "'--unlock' in args",
+      "argv": [
+        "v5",
+        "--unlock"
+      ],
+      "line": 62749
     }
   ],
   "hooks": [
@@ -19320,6 +19353,51 @@
       "stdout": "cli-cohort-purge-unapplied---help/stdout",
       "stderr": "cli-cohort-purge-unapplied---help/stderr",
       "side_effects": "cli-cohort-purge-unapplied---help/effects.json"
+    },
+    {
+      "id": "cli-v5-states",
+      "entry": "cli",
+      "argv": [
+        "v5",
+        "states"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-v5-states/stdout",
+      "stderr": "cli-v5-states/stderr",
+      "side_effects": "cli-v5-states/effects.json"
+    },
+    {
+      "id": "cli-v5-turns",
+      "entry": "cli",
+      "argv": [
+        "v5",
+        "turns"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-v5-turns/stdout",
+      "stderr": "cli-v5-turns/stderr",
+      "side_effects": "cli-v5-turns/effects.json"
+    },
+    {
+      "id": "cli-v5---unlock",
+      "entry": "cli",
+      "argv": [
+        "v5",
+        "--unlock"
+      ],
+      "runtime": "claude",
+      "stdin_base64": "",
+      "fixture": "synthetic-current",
+      "expected_exit": "capture-from-BASE",
+      "stdout": "cli-v5---unlock/stdout",
+      "stderr": "cli-v5---unlock/stderr",
+      "side_effects": "cli-v5---unlock/effects.json"
     }
   ]
 }

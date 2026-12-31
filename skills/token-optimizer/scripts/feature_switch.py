@@ -1,8 +1,10 @@
-"""Turn a feature on or off, and say truthfully what happened.
+"""Answers for the dashboard page: turn a feature on or off and say truthfully what happened.
 
 Used by the command line and by both dashboard servers. Every answer is
 (done, message), and "done" is read back from the settings, never assumed.
 """
+import contextlib
+import io
 import os
 import sys
 import time
@@ -34,15 +36,27 @@ def lock_of(facade, name):
     found = list(_in_settings(facade, var))
     ours = len(found) == 1 and os.path.realpath(found[0][0]) == os.path.realpath(facade.SETTINGS_PATH)
     if ours and process in (None, found[0][1]):
-        return {"var": var, "place": "~/.claude/settings.json", "can_unlock": True}
-    place = "a Claude Code settings file" if found else "the shell or app that started this"
-    return {"var": var, "place": place, "can_unlock": False}
+        return {"var": var, "place": "~/.claude/settings.json", "in_file": True, "can_unlock": True}
+    home = os.path.expanduser("~")
+    files = [str(path).replace(home, "~", 1) for path, _value in found]
+    place = " and ".join(files) or "the environment of the app that started this"
+    return {"var": var, "place": place, "in_file": bool(files), "can_unlock": False}
 
 
 def states(facade):
     """What a page needs to show each switch as it is now."""
     return {name: {key: info[key] for key in ("enabled", "source", "locked_by") if key in info}
             for name, info in facade._get_v5_feature_status().items()}
+
+
+def lists(facade):
+    """The skills and MCP servers as they are now, or None when they cannot be read."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):  # the answer on stdout is one JSON object
+            now = facade._collect_management_data()
+        return {part: now[part] for part in ("skills", "mcp_servers")}
+    except Exception:
+        return None
 
 
 def _store(facade, key, value, wait):
@@ -107,10 +121,27 @@ def save(facade, name, enabled, *, unlock=False, wait=PERSON_WAIT_S):
     return True, message
 
 
+def session_turns(facade, raw_path):
+    """(HTTP status, body) for a page that asks for one session's turns. Only logs under projects/ are read."""
+    if not raw_path or not isinstance(raw_path, str):
+        return 400, {"ok": False, "msg": "No session was named."}
+    try:
+        path = facade.Path(raw_path).expanduser().resolve()
+        path.relative_to((facade.CLAUDE_DIR / "projects").resolve())
+    except (ValueError, OSError, RuntimeError):
+        return 403, {"ok": False, "msg": "This session's log is outside the Claude Code projects folder."}
+    if not path.is_file():
+        return 404, {"ok": False, "msg": "This session's log is no longer on this computer."}
+    return 200, {"ok": True, "turns": facade.parse_session_turns(path)}
+
+
 def command(facade, args):
-    """`v5 states` and `v5 enable|disable <feature> --json [--unlock]`: one JSON answer."""
+    """`v5 states`, `v5 turns <log>` and `v5 enable|disable <feature> --json [--unlock]`: one JSON answer."""
     if args[0] == "states":
-        return {"ok": True, "v5_features": states(facade)}
+        return {"ok": True, "v5_features": states(facade), "manage": lists(facade)}
     name = args[1] if len(args) > 1 else ""
+    if args[0] == "turns":
+        code, reply = session_turns(facade, name)
+        return {**reply, "code": code}
     ok, message = save(facade, name, args[0] == "enable", unlock="--unlock" in args)
     return {"ok": ok, "msg": message, "v5_features": states(facade)}

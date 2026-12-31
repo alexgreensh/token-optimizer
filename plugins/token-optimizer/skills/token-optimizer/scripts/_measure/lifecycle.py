@@ -3879,6 +3879,8 @@ def _get_v5_savings_recommendation():
     total_impact = 0
 
     for name, info in status.items():
+        if name == "keepwarm":  # it has its own controls
+            continue
         if info["enabled"]:
             enabled.append({"name": name, "label": info["label"]})
         else:
@@ -3917,11 +3919,11 @@ def _get_v5_savings_recommendation():
     if _measure_facade.detect_runtime() == "codex" and not has_savings:
         recommendation = "Codex-safe active features are enabled. Claude-only read substitution features are shown as API gaps, not promised savings."
     elif total_impact > 0:
-        recommendation = f"Turn on {sum(1 for f in disabled if f['recommended'])} more recommended feature(s) to save up to {total_impact}% more tokens per session"
+        recommendation = f"Turn on {sum(1 for f in disabled if f['recommended'] and f['impact_pct'])} more recommended feature(s) to save up to {total_impact}% more tokens per session"
     elif aggressive_impact > 0:
-        recommendation = f"All recommended features are on. Enable opt-in features for up to {aggressive_impact}% more savings (with trade-offs)"
+        recommendation = f"Opt-in features can save up to {aggressive_impact}% more, with trade-offs."
     else:
-        recommendation = "All v5 features enabled. You're running at maximum token efficiency."
+        recommendation = "Every feature that saves tokens is on."
 
     return {
         "total_disabled_impact_pct": total_impact,

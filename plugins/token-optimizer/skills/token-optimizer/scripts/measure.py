@@ -6568,7 +6568,7 @@ V5_FEATURES = {**__import__('_measure.keepwarm_economics', fromlist=['feature_se
         "label": "Structure Map Measurement",
         "what": "Logs compression events when structure map fires, so you can track actual savings via compression-stats.",
         "value": "Structure Map itself is always ON (soft-block mode). This flag enables local measurement logging. A 180K-token file re-read becomes 250 tokens.",
-        "impact_pct": 30,
+        "impact_pct": 0,  # it records, it does not save
         "how": "Writes one row to your local SQLite when a code file re-read gets replaced with a function/class summary. The substitution runs regardless of this flag. This only controls whether savings events are recorded.",
         "risk": "None. Local SQLite writes only. The actual substitution is controlled by the read-cache mode, not this flag.",
         "risk_level": "none",

@@ -15,7 +15,8 @@ function node(data) { return {dataset: data || {}, style: {}, hidden: false, dis
 var toast = node(); global.document = {getElementById: function() { return toast; }};
 var esc = function(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); };
 var sent = [], log = [], answer, live = true;
-var page = {live: function() { return live; }, fail: function(m) { log.push('fail: ' + m); },
+var have = {skills: {active: []}, mcp_servers: {active: [1]}};
+var page = {lists: function(m) { return applyManageLists(have, m, 'claude'); }, manage: function(m) { log.push('list ' + m.n); }, live: function() { return live; }, fail: function(m) { log.push('fail: ' + m); },
   render: function(n) { log.push('render ' + (n || 'all')); }, terminal: function(c) { log.push('cmd ' + c); },
   post: function(path, body) { sent.push([path, body]);
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ok: answer.ok, json: function() { return Promise.resolve(answer); }}); }};
@@ -35,7 +36,8 @@ def run(scene):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    script = (ASSETS / "feature_switches.js").read_text(encoding="utf-8") + DOM.replace("SCENE", scene)
+    code = [(ASSETS / name).read_text(encoding="utf-8") for name in ("feature_switches.js", "manage_switches.js")]
+    script = "".join(code) + DOM.replace("SCENE", scene)
     ran = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert ran.returncode == 0, ran.stderr
     return json.loads(ran.stdout)
@@ -75,7 +77,7 @@ def test_unlocking_asks_first_and_keeps_the_feature_as_it_is():
 
 
 def test_a_locked_switch_names_the_line_and_offers_a_way_out():
-    out = run("""out.can = lockedSwitchHtml('b', features.b, esc); features.b.locked_by.can_unlock = false;
+    out = run("""out.can = lockedSwitchHtml('b', features.b, esc); features.b.locked_by.can_unlock = false; features.b.locked_by.in_file = true;
       out.cannot = lockedSwitchHtml('b', features.b, esc); out.none = lockedSwitchHtml('a', features.a, esc);
       features.b.locked_by.var = '<img>'; out.odd = lockedSwitchHtml('b', features.b, esc);""")
     assert "X_VAR" in out["can"] and "data-switch-unlock=" in out["can"] and "settings.json" in out["can"]
@@ -91,9 +93,65 @@ def test_an_older_page_learns_what_is_saved_now():
     assert out == {"log": ["render all"], "a": True, "z": False, "path": "/api/v5/states"}
 
 
+def test_an_answer_older_than_the_last_click_is_ignored():
+    out = run("""var late; page.post = function(path) { return path === '/api/v5/states'
+        ? new Promise(function(r) { late = r; }) : Promise.resolve({json: function() { return {ok: true, v5_features: {a: {enabled: true}}}; }}); };
+      var asked = refreshFeatureSwitches(features, page); click(true); await wait();
+      late({ok: true, json: function() { return {ok: true, v5_features: {a: {enabled: false}}}; }}); await asked; out.a = features.a.enabled;""")
+    assert out["a"] is True
+
+
+def test_skill_and_server_lists_are_refreshed_too():
+    out = run("""answer = {ok: true, v5_features: {}, manage: {skills: {active: []}, mcp_servers: {active: []}}};
+      await refreshFeatureSwitches(features, page); out.have = have; out.log = log;
+      out.codex = applyManageLists({skills: 1, mcp_servers: 2}, {skills: 3, mcp_servers: 2}, 'codex');""")
+    assert out == {"have": {"skills": {"active": []}, "mcp_servers": {"active": []}}, "log": ["render all"], "codex": False}
+
+
+MANAGE = """var sk = node({manageType: 'skill-off', manageName: 's'}); sk.row = node(); sk.checked = false; var changes = new Set();
+  var go = async function(type) { sk.dataset.manageType = type; sk.disabled = false; sendManageSwitch(sk, changes, 'Claude', page);
+    sendManageSwitch(sk, changes, 'Claude', page); await wait(); return toast.textContent; };"""
+
+
+def test_a_skill_switch_sends_once_and_names_the_restart_only_when_needed():
+    out = run(MANAGE + """answer = {ok: true, manage: {n: 1}}; out.off = await go('skill-off'); out.sent = sent.length;
+      out.back = await go('skill-on'); out.earlier = await go('skill-on'); out.left = changes.size; out.path = sent[0][0];""")
+    assert out["sent"] == 1 and out["path"] == "/api/skill/archive"
+    assert out["off"] == "Turned off. Restart Claude to apply."
+    assert out["back"] == "Back to how it was. No restart needed."
+    assert out["earlier"] == "Turned on. Restart Claude to apply." and out["left"] == 1
+
+
+@pytest.mark.parametrize("answer,said", [("{ok: false, message: 'Failed to archive: s'}", "Failed to archive: s"),
+                                         ("new SyntaxError('Unexpected token')", "did not answer")])
+def test_a_skill_switch_that_failed_goes_back(answer, said):
+    out = run(MANAGE + "answer = %s; await go('skill-off'); out.log = log; out.back = [sk.checked, sk.disabled]; out.left = changes.size;" % answer)
+    assert said in out["log"][0] and out["back"] == [True, False] and out["left"] == 0
+
+
+def test_the_overview_counts_only_what_saves():
+    out = run("""var f = {m: {label: 'M', recommended: true, impact_pct: 0}, d: {label: 'D', recommended: true, impact_pct: 20},
+        keepwarm: {label: 'K'}, e: {label: 'E', source: 'env', impact_pct: 9}};
+      var r = switchRecommendation(f); out.first = [r.total_disabled_impact_pct, r.recommendation, r.disabled_features.length];
+      f.d.enabled = true; r = switchRecommendation(f); out.then = [r.has_savings_available, r.disabled_features.length];""")
+    assert out["first"] == [20, "Turn on 1 more recommended feature to save up to 20% more tokens per session", 3]
+    assert out["then"] == [False, 2]
+
+
+def test_rows_open_with_the_keyboard():
+    out = run("""var key, row = {hasAttribute: function() { return true; }, click: function() { log.push('open'); }}, stop = function() { log.push('kept'); };
+      bindRowKeys({addEventListener: function(k, f) { key = f; }});
+      key({key: 'Enter', target: row, preventDefault: stop}); key({key: 'a', target: row, preventDefault: stop});
+      key({key: ' ', target: {hasAttribute: function() { return false; }}, preventDefault: stop}); out.log = log;""")
+    assert out["log"] == ["kept", "open"]
+
+
 def test_the_page_uses_the_module():
     page = (ASSETS / "dashboard.html").read_text(encoding="utf-8")
     for piece in ("/*@include feature_switches.js*/", "bindFeatureSwitches(el, v5Features, switchPage)",
                   "lockedSwitchHtml(fname, f, esc)", "refreshFeatureSwitches(saved, window.__TOKEN_SWITCH_PAGE)",
-                  "window.__TOKEN_API_POST(path, body, true)"):
+                  "window.__TOKEN_API_POST(path, body, true)", "/*@include manage_switches.js*/",
+                  "sendManageSwitch(e.target, window._managePending", "bindRowKeys(document)"):
         assert page.count(piece) == 1, piece
+    assert page.count('<a class="nav-item') == 11 and page.count('aria-current="page"') == 1
+    assert page.count(" data-opens") >= 4

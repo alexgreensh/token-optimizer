@@ -119,13 +119,15 @@ def test_two_process_interleaving(tmp_path):
         "    time.sleep(1.0)\n"
         "    ok = store.upsert_file_entry('/repo/a.py', entry, expected_reset_epoch=epoch)\n"
         "    print('writer_ok', ok)\n"
-        "else:\n"
+        "elif role == 'resetter':\n"
         "    time.sleep(0.3)\n"
         "    store.reset_context_state()\n"
         "    print('reset_done')\n",
         encoding="utf-8",
     )
     env = dict(os.environ, TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path))
+    # The race under test is the reset, not two processes creating the database at once.
+    subprocess.run([sys.executable, str(runner), "create"], env=env, check=True, timeout=30)
     writer = subprocess.Popen(
         [sys.executable, str(runner), "writer"],
         env=env, stdout=subprocess.PIPE, text=True,

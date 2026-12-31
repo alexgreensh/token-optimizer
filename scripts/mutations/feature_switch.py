@@ -7,6 +7,7 @@ R = "skills/token-optimizer/"
 SWITCH, PAGE, LOCK = R + "scripts/feature_switch.py", R + "assets/feature_switches.js", R + "scripts/hook_runtime.py"
 S = "tests/test_feature_switch.py::test_"
 P = "tests/test_feature_switch_page.py::test_"
+MANAGE = R + "assets/manage_switches.js"
 C = "tests/test_dead_lock_claim.py::test_"
 UNLOCK = [S + "unlocking_removes_one_line_and_keeps_the_feature_as_it_is"]
 SERVER = [S + "the_background_server_saves_unlocks_and_shows_what_is_saved"]
@@ -41,5 +42,19 @@ MUTATIONS = [
     ("feature switch: an unlock happens without asking", [P + "unlocking_asks_first_and_keeps_the_feature_as_it_is"], PAGE,
      [("function() { ask.hidden = false; open.hidden = true; yes.focus(); }", "function() { ask.hidden = false; yes.on.click(); }")]),
     ("feature switch: a reload shows the old state", [P + "an_older_page_learns_what_is_saved_now"], PAGE,
-     [("applySwitchStates(features, resp.v5_features)) page.render(); })", "false) page.render(); })")]),
+     [("if (applySwitchStates(features, resp.v5_features) || lists) page.render();", "if (lists) page.render();")]),
+    ("feature switch: an older answer undoes the last click", [P + "an_answer_older_than_the_last_click_is_ignored"], PAGE,
+     [(" || asked !== switchClicks) return;", ") return;")]),
+    ("feature switch: a skill switch sends twice", [P + "a_skill_switch_sends_once_and_names_the_restart_only_when_needed"], MANAGE,
+     [("  if (input.disabled) return Promise.resolve();\n", "")]),
+    ("feature switch: a needed restart is not named", [P + "a_skill_switch_sends_once_and_names_the_restart_only_when_needed"], MANAGE,
+     [("switchToast(!pending.has(key) ?", "switchToast(pending.size < 2 ?")]),
+    ("feature switch: a failed skill switch stays flipped", [P + "a_skill_switch_that_failed_goes_back"], MANAGE,
+     [("      input.checked = !on;\n", "")]),
+    ("feature switch: the skill list stays old after a reload", [P + "skill_and_server_lists_are_refreshed_too"], MANAGE,
+     [("    have[part] = now[part];\n", "")]),
+    ("feature switch: a switch that saves nothing is recommended", [P + "the_overview_counts_only_what_saves"], MANAGE,
+     [("if (f.impact_pct) worth++;", "worth++;")]),
+    ("feature switch: any file on the disk is read as a session", SERVER, SWITCH,
+     [('        path.relative_to((facade.CLAUDE_DIR / "projects").resolve())\n', "")]),
 ]

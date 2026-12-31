@@ -192,14 +192,17 @@ def test_concurrency_mutual_exclusion_and_single_reclaimer(tmp_path):
     })
     reclaim_winners = []
     barrier2 = threading.Barrier(4)
+    all_tried2 = threading.Barrier(4)
 
     def reclaim_worker():
         barrier2.wait()
-        lk = LeaseLock(lease_path, acquire_timeout=0.0, lease_seconds=10.0)
-        if lk.acquire():
+        lk = LeaseLock(lease_path, acquire_timeout=0.0, lease_seconds=60.0)
+        won = lk.acquire()
+        if won:
             with lock_mu:
                 reclaim_winners.append(lk.nonce)
-            time.sleep(0.03)
+        all_tried2.wait(timeout=30)
+        if won:
             lk.release()
 
     threads2 = [threading.Thread(target=reclaim_worker) for _ in range(4)]

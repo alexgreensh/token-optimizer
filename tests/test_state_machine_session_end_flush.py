@@ -83,6 +83,7 @@ def test_concurrency_flush_lock_single_winner(tmp_path):
     snap = tmp_path / "snap"
     facade = SimpleNamespace(SNAPSHOT_DIR=snap)
     barrier = threading.Barrier(2)
+    all_tried = threading.Barrier(2)  # after a release, a slow thread would win fairly
     handles = []
     mu = threading.Lock()
 
@@ -91,8 +92,8 @@ def test_concurrency_flush_lock_single_winner(tmp_path):
         h = session_flush_lock.acquire(facade, max_age_seconds=120)
         with mu:
             handles.append(h)
+        all_tried.wait(timeout=30)
         if h is not None:
-            time.sleep(0.03)
             session_flush_lock.release(h)
 
     t1 = threading.Thread(target=worker)

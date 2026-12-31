@@ -48,15 +48,15 @@ def test_acquire_lock_is_mutually_exclusive(tmp_path, monkeypatch):
     mod = _load_measure(tmp_path, monkeypatch)
     results = []
     barrier = threading.Barrier(2)
+    all_tried = threading.Barrier(2)
 
     def attempt():
         barrier.wait()  # maximise overlap
         lock = mod._acquire_session_end_flush_lock()
         results.append(lock)
-        # Hold briefly so the loser definitely sees the lock
+        # Hold until both have tried, so the loser definitely sees the lock
+        all_tried.wait(timeout=30)
         if lock is not None:
-            import time
-            time.sleep(0.05)
             mod._release_session_end_flush_lock(lock)
 
     t1 = threading.Thread(target=attempt)

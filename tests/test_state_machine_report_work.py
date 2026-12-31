@@ -196,23 +196,20 @@ def test_concurrency_single_flight_strictly_one_winner(tmp_path):
     barrier = threading.Barrier(4)
     winners = []
     mu = threading.Lock()
-    release_evt = threading.Event()
+    all_tried = threading.Barrier(4)  # after a release, a slow thread would win fairly
 
     def contender(idx: int):
         barrier.wait(timeout=5)
         with report_work.single_flight(snap) as held:
             with mu:
                 winners.append((idx, held))
-            if held:
-                release_evt.wait(timeout=1.0)
+            all_tried.wait(timeout=30)
 
     threads = [threading.Thread(target=contender, args=(i,)) for i in range(4)]
     for t in threads:
         t.start()
-    time.sleep(0.15)
-    release_evt.set()
     for t in threads:
-        t.join(timeout=5)
+        t.join(timeout=60)
 
     held_count = sum(1 for _, h in winners if h)
     assert held_count == 1, f"Expected exactly 1 single-flight winner, got {winners}"

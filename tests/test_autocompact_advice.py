@@ -310,6 +310,30 @@ def test_transcript_to_ledger_with_real_parser(tmp_path, monkeypatch):
     conn.close()
     assert len(rows) == 1
     assert json.loads(rows[0][1])['basis'] == 'estimate from measured costs'
+    from _measure import report_work
+    applications = autocompact_advice._applications(measure)
+    conn = measure._init_trends_db()
+    try:
+        uncached = list(autocompact_advice._counted(measure, conn, applications, {}))
+        work = report_work.Pass(measure)
+        work.connect()
+        assert work.db is not None
+        token = report_work._active.set(work)
+        try:
+            assert list(autocompact_advice._counted(measure, conn, applications, {})) == uncached
+
+            def unexpected_read(*args):
+                pytest.fail('unchanged transcript was rescanned or repriced')
+
+            monkeypatch.setattr(autocompact_advice, '_automatic_boundaries', unexpected_read)
+            monkeypatch.setattr(measure, '_counted_walk_transcript', unexpected_read)
+            monkeypatch.setattr(autocompact_advice.earlier_compaction, 'replay', unexpected_read)
+            assert list(autocompact_advice._counted(measure, conn, applications, {})) == uncached
+        finally:
+            report_work._active.reset(token)
+            work.db.close()
+    finally:
+        conn.close()
 
 
 def test_hook_process_never_refreshes_compaction_history(monkeypatch):

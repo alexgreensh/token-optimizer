@@ -1,6 +1,7 @@
 """Lane B: compact-window advice."""
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import os
 import statistics
 import json
@@ -35,6 +36,7 @@ def _recent_sessions(facade, include_paths=False, days=30, wanted=None):
                              (cutoff.date().isoformat(), wanted is not None)).fetchall()
     finally:
         conn.close()
+    from . import report_work
     sessions = []
     seen = set()
     for (path,) in paths:
@@ -56,7 +58,9 @@ def _recent_sessions(facade, include_paths=False, days=30, wanted=None):
                 seen.add(request_id)
             turns.append(dict(turn, stamp=stamp, context=sum(max(0, int(turn.get(k) or 0)) for k in ('input_tokens', 'cache_read', 'cache_creation'))))
         if turns:
-            _, boundaries, _ = facade._counted_walk_transcript(path)
+            boundaries = report_work.cached('auto-compact-stops', path,
+                                            lambda: list(facade._counted_walk_transcript(path)[1]),
+                                            extra=COMPACTION_FORMULA)
             boundaries = [boundary for boundary in boundaries if boundary >= cutoff]
             sessions.append((turns, boundaries, path) if include_paths else (turns, boundaries))
     return sessions
@@ -102,6 +106,10 @@ def _automatic_boundaries(path):
 # was replaced. Today it compacts at the new default by itself: a window at or above
 # that changes nothing, and a smaller one is measured against the new default.
 OLD_DEFAULT_WINDOW = 967000
+# Reused results belong to the exact code that made them, so a changed charge
+# or rule can never leave an old amount behind.
+COMPACTION_FORMULA = hashlib.sha256(b''.join(
+    Path(source).read_bytes() for source in (__file__, earlier_compaction.__file__))).hexdigest()
 
 
 def _applications(facade, rows=None):
@@ -186,7 +194,8 @@ def _counted(facade, conn, applications, owners):
 
     def compactions(path):
         try:
-            return report_work.cached('auto-compact-sizes', path, lambda: _automatic_boundaries(path))
+            return report_work.cached('auto-compact-sizes', path, lambda: _automatic_boundaries(path),
+                                      extra=COMPACTION_FORMULA)
         except OSError:
             return []
     days = max(30, (datetime.now(timezone.utc).replace(tzinfo=None) - min(a['start'] for a in applications)).days + 1)
@@ -221,7 +230,16 @@ def _counted(facade, conn, applications, owners):
                                                  'turns': 0, 'basis': 'voided: manual compaction receipt'}
         # The walk that finds every compaction, manual ones too, reports whole seconds.
         counted = {event['stamp'].replace(microsecond=0) for event in events}
-        found = earlier_compaction.replay(facade, turns, events, [stop for stop in all_boundaries if stop.replace(microsecond=0) not in counted]) if events else {}
+        if not events:
+            continue
+        stops = [stop for stop in all_boundaries if stop.replace(microsecond=0) not in counted]
+        # Cross-session request deduplication and receipt edits can change the
+        # replay inputs even when this transcript's fingerprint stays the same.
+        inputs = json.dumps((turns, events, stops), default=str, sort_keys=True)
+        replay_key = (COMPACTION_FORMULA, hashlib.sha256(inputs.encode()).hexdigest())
+        found = report_work.cached('auto-compact-replay', path,
+                                   lambda: earlier_compaction.replay(facade, turns, events, stops),
+                                   extra=replay_key, priced=True)
         for event in events:
             if event['boundary_id'] in found:
                 owners.setdefault(event['boundary_id'], session_uuid)
@@ -277,12 +295,13 @@ def refresh_if_allowed(facade, explicit=False):
     if not explicit and report_work.building() != 'generate_standalone_dashboard':
         return
     if time.monotonic() - _last_refresh < 60:
-        return
-    _last_refresh = time.monotonic()
+        return True
     try:
         refresh_bookings(facade)
     except Exception:
-        return
+        return False
+    _last_refresh = time.monotonic()
+    return True
 
 
 def _median_compaction_cost(facade):

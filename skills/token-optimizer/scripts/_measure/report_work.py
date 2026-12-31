@@ -1,6 +1,7 @@
 """Coordinate historical report work across processes sharing a state directory."""
 
 import contextlib
+import errno
 import functools
 import hashlib
 import json
@@ -40,8 +41,8 @@ _MARKER = re.compile(
 
 
 @contextlib.contextmanager
-def single_flight(state):
-    """Never queue a second scan behind a current one. Keep the lock inode stable."""
+def single_flight(state, *, wait=False):
+    """Keep the lock inode stable. Only the claimed dashboard child waits."""
     state = Path(state)
     try:
         state.mkdir(parents=True, exist_ok=True)
@@ -55,11 +56,17 @@ def single_flight(state):
                 import msvcrt
 
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                while True:
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as error:
+                        if not wait or error.errno not in (errno.EACCES, errno.EDEADLK):
+                            raise
             else:
                 import fcntl
 
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             yield False
         else:
@@ -137,6 +144,9 @@ def checkpoint():
     work = _active.get()
     if not work:
         return
+    if getattr(work, "name", None) in ("generate_standalone_dashboard", "generate_dashboard", "_run_session_end_flush_worker"):
+        from . import dashboard_publish
+        dashboard_publish.checkpoint(work.facade)
     brisk = getattr(work, "brisk", False)
     if brisk:
         _say_working(work)
@@ -326,12 +336,23 @@ def invoke(domain, name, *args, **kwargs):
 
 @contextlib.contextmanager
 def report_lock(m, name):
+    from . import dashboard_publish
     # An explicit settings install persists instructions based on the last
     # week's trends. Let a concurrent flush publish them before that read.
     # Hooks and competing scans always make a single nonblocking attempt.
     install = (name == "_collect_trends_from_db" and sys.argv[1:2] == ["compact-instructions"]
                and "--install" in sys.argv and "--dry-run" not in sys.argv)
     deadline = time.monotonic() + 2 if install else None
+    if name == "generate_standalone_dashboard" and os.environ.get(dashboard_publish.WAIT_ENV) == "1":
+        from hook_provenance import _exclusive
+        with contextlib.ExitStack() as pending:
+            if not pending.enter_context(_exclusive(m.SNAPSHOT_DIR / "dashboard.report-wait.lock", timeout=0)):
+                yield False
+                return
+            with single_flight(m.SNAPSHOT_DIR, wait=True) as held:
+                pending.close()
+                yield held and not dashboard_publish.already_answered(m)
+        return
     while True:
         with single_flight(m.SNAPSHOT_DIR) as held:
             if held or deadline is None or time.monotonic() >= deadline:
@@ -362,22 +383,35 @@ def guarded(operation):
             return _defer(m, name)
         work = Pass(m, worker)
         work.name = name
+        dashboard = name == "generate_standalone_dashboard"
+        from . import dashboard_publish
         with work.after_release, report_lock(m, name) as held:
             if not held:
                 if worker:
                     with hook_only():
                         return operation(*args, **kwargs)
-                if name == "generate_standalone_dashboard" and not kwargs.get("quiet", args[1] if len(args) > 1 else None):
-                    print(_busy_line(m.DASHBOARD_PATH), file=sys.stderr)
+                if dashboard and os.environ.get(dashboard_publish.WAIT_ENV) != "1":
+                    quiet = kwargs.get("quiet", args[1] if len(args) > 1 else None)
+                    requested = (dashboard_publish.worth_waiting(m, quiet)
+                                 and dashboard_publish.request_refresh(m, kwargs.get("days", args[0] if args else None)))
+                    if not quiet:
+                        print(_busy_line(m.DASHBOARD_PATH, requested), file=sys.stderr)
                 return _defer(m, name)
             # Not the background class of macOS: it made the same work about three times as slow. The rests keep it cool.
             _give_way()
             token = _active.set(work)
             try:
                 work.connect()
+                if dashboard:
+                    dashboard_publish.checkpoint(m)
+                    if os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
+                        from . import selfheal_guard
+                        selfheal_guard.start(m.SNAPSHOT_DIR, m.DASHBOARD_PATH)
                 if name in ("collect_sessions", "generate_standalone_dashboard"):
                     m._cleanup_quality_cache()
                 return operation(*args, **kwargs)
+            except dashboard_publish.Superseded:
+                return _defer(m, name)
             finally:
                 _active.reset(token)
                 if work.db:
@@ -385,15 +419,15 @@ def guarded(operation):
     return run
 
 
-def _busy_line(page):
+def _busy_line(page, requested):
     """What a person reads when their dashboard has to wait for a running report."""
+    followup = "The dashboard refresh has been requested." if requested else "The dashboard refresh could not be started."
     try:
         built = datetime.fromtimestamp(page.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
     except OSError:
-        return ("Another report is being built right now, so there is no page yet. Run this again in a few minutes. "
-                "Right after an update it can take up to an hour.")
+        return f"Another report is being built right now, so there is no page yet. {followup}"
     return (f"Another report is being built right now. This is the last page, from {built}: {page}\n"
-            "Run this again in a few minutes for a new one. Right after an update it can take up to an hour.")
+            f"{followup}")
 
 
 def _defer(m, name):

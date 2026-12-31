@@ -54,18 +54,12 @@ def test_dashboard_write_is_atomic():
     """The dashboard write loop must use a temp file + swap (os.replace; its
     behaviour: test_windows_fchmod_guard, test_the_live_page_is_whole), never a bare
     O_TRUNC write onto the live path (which lets two regens interleave)."""
-    src = _split_measure_source(SCRIPTS / "measure.py")
-    m = re.search(r"for wp in write_paths:(.*?)\n    if not wrote_any:", src, re.S)
-    assert m, "dashboard write loop not found"
-    body = m.group(1)
+    src = (SCRIPTS / "_measure" / "dashboard_publish.py").read_text(encoding="utf-8")
+    body = src.split("def publish(facade,", 1)[1]
     assert "tempfile.mkstemp(" in body, "dashboard write is not using a temp file"
     assert "page_at_once.swap(" in body, "dashboard write is not atomically replaced"
-    # the truncating open must target the temp fd, never the live path directly
-    assert "os.open(str(wp)" not in body, "dashboard still opens the live path with O_TRUNC (non-atomic)"
-    # the temp-cleanup must catch BaseException, not just OSError: this write runs
-    # under the flush worker's hook budget, which raises _HookTimeout (a
-    # BaseException). A bare `except OSError` would leak the temp on timeout.
-    assert "except BaseException" in body, "temp cleanup must catch BaseException so a _HookTimeout mid-write doesn't leak the temp"
+    assert "os.open(" not in body, "dashboard still opens the live path with O_TRUNC (non-atomic)"
+    assert "finally:" in body and "os.unlink(tmp)" in body, "temp cleanup must run even on hook timeout"
 
 
 # --- bounded transcript preload --------------------------------------

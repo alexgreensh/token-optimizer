@@ -320,7 +320,8 @@ def _save_pricing_tier(tier):
     """Persist pricing tier preference via the atomic+locked config writer."""
     _measure_facade = _compat.facade()
     run_memo.forget()
-    _measure_facade._write_config_flag("pricing_tier", tier)
+    import feature_switch
+    return feature_switch.keep_choice(_measure_facade, "pricing_tier", tier)
 
 
 def _is_priced_model(model, tier=None):

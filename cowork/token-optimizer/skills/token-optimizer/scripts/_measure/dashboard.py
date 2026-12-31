@@ -329,6 +329,11 @@ def _serve_dashboard(filepath, port=None, host=None):
                 self._json_response(200, {"ok": True, "turns": turns})
                 return
 
+            if path == "/api/v5/states":
+                import feature_switch
+                self._json_response(200, {"ok": True, "v5_features": feature_switch.states(_measure_facade)})
+                return
+
             name = body.get("name", "")
             if not name:
                 self._json_response(400, {"error": "Missing 'name' field"})
@@ -359,31 +364,10 @@ def _serve_dashboard(filepath, port=None, host=None):
                 if name not in _measure_facade.V5_FEATURES:
                     self._json_response(400, {"error": f"Unknown v5 feature: {name}"})
                     return
-                # An env-managed feature can't be toggled from the dashboard: a
-                # config.json write would be silently shadowed by the env var,
-                # leaving the UI out of sync with runtime. Reject it honestly
-                # rather than pretend the toggle took effect.
-                if _measure_facade._resolve_feature_env(_measure_facade.V5_FEATURES[name]["env_var"]) is not None:
-                    self._json_response(409, {
-                        "ok": False,
-                        "msg": f"{_measure_facade.V5_FEATURES[name]['label']} is set via an environment "
-                               f"variable and cannot be toggled from the dashboard. "
-                               f"Change {_measure_facade.V5_FEATURES[name]['env_var']} in your settings.",
-                    })
-                    return
-                ok = _measure_facade._set_v5_feature(name, enabled)
-                label = _measure_facade.V5_FEATURES[name]["label"]
-                msg = f"{'Enabled' if enabled else 'Disabled'}: {label}" if ok else f"Failed to toggle {name}"
-                # Strip internal implementation keys before returning over HTTP
-                public_status = {}
-                for fname, info in _measure_facade._get_v5_feature_status().items():
-                    public_status[fname] = {k: v for k, v in info.items() if k not in ("env_var", "config_key")}
-                # Return updated status so dashboard refreshes
-                self._json_response(200 if ok else 500, {
-                    "ok": ok,
-                    "msg": msg,
-                    "v5_features": public_status,
-                })
+                import feature_switch
+                ok, msg = feature_switch.save(_measure_facade, name, enabled, unlock=body.get("unlock") is True)
+                self._json_response(200 if ok else 409, {
+                    "ok": ok, "msg": msg, "v5_features": feature_switch.states(_measure_facade)})
                 return
             else:
                 self._json_response(404, {"error": "Unknown endpoint"})

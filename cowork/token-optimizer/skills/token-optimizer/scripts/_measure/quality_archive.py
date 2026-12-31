@@ -3827,7 +3827,8 @@ def maybe_sweep_stale_leases(directory=None):
             return 0
         from . import lease_candidate_cleanup
         target = _measure_facade.Path(directory) if directory is not None else _measure_facade.QUALITY_CACHE_DIR
-        removed = _measure_facade._sweep_stale_leases(target) + lease_candidate_cleanup.sweep(_measure_facade.SNAPSHOT_DIR)
+        removed = _measure_facade._sweep_stale_leases(target) + sum(
+            lease_candidate_cleanup.sweep(folder) for folder in {_measure_facade.SNAPSHOT_DIR, _measure_facade.CONFIG_DIR})
         # Stamp AFTER a successful run so a mid-sweep crash retries next session.
         try:
             _measure_facade._QLEASE_SWEEP_MARKER.parent.mkdir(parents=True, exist_ok=True)

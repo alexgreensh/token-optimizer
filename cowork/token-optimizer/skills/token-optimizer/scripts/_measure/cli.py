@@ -569,7 +569,8 @@ def main():
             print()
     elif _measure_facade.args[0] == "pricing-tier":
         if len(_measure_facade.args) > 1 and _measure_facade.args[1] in _measure_facade.PRICING_TIERS:
-            _measure_facade._save_pricing_tier(_measure_facade.args[1])
+            if not _measure_facade._save_pricing_tier(_measure_facade.args[1]):
+                _measure_facade.sys.exit(1)
             print(f"[Token Optimizer] Pricing tier set to: {_measure_facade.PRICING_TIERS[_measure_facade.args[1]]['label']}")
         elif len(_measure_facade.args) > 1:
             print(f"[Error] Unknown tier '{_measure_facade.args[1]}'. Available: {', '.join(_measure_facade.PRICING_TIERS.keys())}")
@@ -1818,7 +1819,12 @@ def main():
         _measure_facade.output_json = "--json" in _measure_facade.args
         _measure_facade.sub = _measure_facade.args[1] if len(_measure_facade.args) > 1 else "status"
 
-        if _measure_facade.sub == "status":
+        if _measure_facade.sub == "states" or (_measure_facade.output_json and _measure_facade.sub in ("enable", "disable")):
+            import feature_switch
+            _measure_facade.reply = feature_switch.command(_measure_facade, _measure_facade.args[1:])
+            print(_measure_facade.json.dumps(_measure_facade.reply))
+            _measure_facade.sys.exit(0 if _measure_facade.reply["ok"] else 1)
+        elif _measure_facade.sub == "status":
             _measure_facade.status = _measure_facade._get_v5_feature_status()
             if _measure_facade.output_json:
                 print(_measure_facade.json.dumps(_measure_facade.status, indent=2))
@@ -1849,27 +1855,19 @@ def main():
                 print(f"  Available: {', '.join(_measure_facade.V5_FEATURES.keys())}")
                 _measure_facade.sys.exit(1)
             _measure_facade.enabled = (_measure_facade.sub == "enable")
-            if _measure_facade._set_v5_feature(_measure_facade.feature_name, _measure_facade.enabled):
-                if _measure_facade.output_json:
-                    _measure_facade.status = _measure_facade._get_v5_feature_status()
-                    _measure_facade.v5_map = {}
-                    for _measure_facade.n, _measure_facade.info in _measure_facade.status.items():
-                        _measure_facade.v5_map[_measure_facade.n] = {"enabled": _measure_facade.info["enabled"]}
-                    print(_measure_facade.json.dumps({"ok": True, "v5_features": _measure_facade.v5_map}))
-                else:
-                    _measure_facade.feat = _measure_facade.V5_FEATURES[_measure_facade.feature_name]
-                    _measure_facade.state = "ENABLED" if _measure_facade.enabled else "DISABLED"
-                    print(f"  {_measure_facade.state}: {_measure_facade.feat['label']}")
-                    print(f"  Stored in: {_measure_facade.CONFIG_PATH}")
-                    if _measure_facade.enabled and _measure_facade.feat.get("risk") and _measure_facade.feat["risk"] != "None.":
-                        print(f"\n  Note: {_measure_facade.feat['risk']}")
-                    print()
-            else:
-                if _measure_facade.output_json:
-                    print(_measure_facade.json.dumps({"ok": False}))
-                else:
-                    print(f"[Error] Failed to update {_measure_facade.feature_name}")
+            import feature_switch
+            _measure_facade.saved, _measure_facade.message = feature_switch.save(
+                _measure_facade, _measure_facade.feature_name, _measure_facade.enabled,
+                unlock="--unlock" in _measure_facade.args)
+            if not _measure_facade.saved:
+                print(f"[Error] {_measure_facade.message}")
                 _measure_facade.sys.exit(1)
+            _measure_facade.feat = _measure_facade.V5_FEATURES[_measure_facade.feature_name]
+            print(f"  {_measure_facade.message}")
+            print(f"  Stored in: {_measure_facade.CONFIG_PATH}")
+            if _measure_facade.enabled and _measure_facade.feat.get("risk") and _measure_facade.feat["risk"] != "None.":
+                print(f"\n  Note: {_measure_facade.feat['risk']}")
+            print()
         elif _measure_facade.sub == "welcome":
             # First-run welcome: show all features with full details
             _measure_facade._show_v5_welcome()

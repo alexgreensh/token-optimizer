@@ -138,12 +138,11 @@ def test_legacy_backfill_preserves_concurrent_opt_out(tmp_path, monkeypatch):
     def concurrent_reset(file, *args, **kwargs):
         config = load(file, *args, **kwargs)
         if config == {"v5_welcome_shown": True}:
-            replacement = cfg_path.with_suffix(".new")
-            replacement.write_text(
+            # In place: the caller still has the file open, and Windows refuses to replace it then.
+            cfg_path.write_text(
                 '{"v5_welcome_shown": true, "enterprise_consent_shown": false}',
                 encoding="utf-8",
             )
-            os.replace(replacement, cfg_path)
         return config
 
     monkeypatch.setattr(json, "load", concurrent_reset)

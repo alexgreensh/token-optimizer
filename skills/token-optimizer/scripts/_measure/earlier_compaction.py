@@ -86,7 +86,7 @@ def replay(facade, turns, events, stops=()):
         row['own_cost_usd'] += own
 
     gap, row, pending, last, position = 0, None, None, None, 0
-    left = wrote = summary = back = extra = 0
+    left = wrote = summary = back = extra = owed = 0
     # Claude Code writes its own error lines as turns too. They are no requests and end nothing.
     for turn in sorted((t for t in turns if t['context']), key=lambda t: t['stamp']):
         while position < len(marks) and marks[position][0] < turn['stamp']:
@@ -116,18 +116,26 @@ def replay(facade, turns, events, stops=()):
             cold = (event['stamp'] - last['stamp']).total_seconds() > lifetime
             old, rate = event['old_fires_at'], write if cold else read
             cost = _compaction(event['before'], rate, card, write, summary, left, wrote, back, extra)
+            if event['before'] + gap >= old:
+                # Both sessions compact here, and both start again from the same size.
+                add(row, _compaction(old, rate, card, write, summary, left, wrote, back, extra) - cost, card, own=cost)
+                row['turns'], gap, owed, last = 1, 0, back, turn
+                continue
             # The other session pays for this request too: at the size it has grown to by now, with the newest text written.
             newest = max(0, event['before'] - last['context'])
-            add(row, (min(old, event['before'] + gap) * rate + newest * (write - rate)) / 1000000 - cost, card, own=cost)
+            add(row, ((event['before'] + gap) * rate + newest * (write - rate)) / 1000000 - cost, card, own=cost)
             row['turns'] = 1
-            gap += dropped
+            gap, owed = gap + dropped, back
         elif row is not None:
             row['turns'] += 1
             cold = int(turn.get('cache_read') or 0) < context * .5 and idle > lifetime
             rate = write if cold else read
+            # What is read back in after our compaction is already in its bill, so it is not new text again.
+            newest = max(0, context - last['context'])
+            owed, newest = max(0, owed - newest), max(0, newest - owed)
             if context + gap >= old:
                 add(row, _compaction(old, rate, card, write, summary, left, wrote, back, extra)
-                    - (context * rate + max(0, context - last['context']) * (write - rate)) / 1000000, card)
+                    - (context * rate + newest * (write - rate)) / 1000000, card)
                 # Never above zero: right after our own compaction, our reading back is still to come.
                 gap = min(0, left + back - context)
             else:

@@ -75,12 +75,6 @@ def test_an_error_line_of_claude_code_does_not_end_the_credit(flat, monkeypatch)
     assert ec.replay(measure, turns + [dict(turn(11, 0), model="<synthetic>")], [event(5)])["b"]["cost_saved_usd"] == clean
 
 
-def test_a_window_just_above_ours_is_worth_about_nothing(flat):
-    turns = [turn(0, 267_000), turn(10, 100_000)] + [turn(20 + n, 100_000 + 4_000 * n) for n in range(9)]
-    row = ec.replay(measure, turns, [event(5, old=275_000)])["b"]
-    assert abs(row["cost_saved_usd"]) < COST / 4
-
-
 @pytest.mark.parametrize("window,size", [(500_000, 467_000), (300_000, 267_000), (367_000, 367_000), (967_000, 967_000)])
 def test_where_a_window_fires(window, size):
     assert ec.fires_at(window) == size

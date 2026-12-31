@@ -116,8 +116,9 @@ def replay(facade, turns, events, stops=()):
             cold = (event['stamp'] - last['stamp']).total_seconds() > lifetime
             old, rate = event['old_fires_at'], write if cold else read
             cost = _compaction(event['before'], rate, card, write, summary, left, wrote, back, extra)
-            # The other session pays for this request too, at the size it has grown to by now.
-            add(row, min(old, event['before'] + gap) * rate / 1000000 - cost, card, own=cost)
+            # The other session pays for this request too: at the size it has grown to by now, with the newest text written.
+            newest = max(0, event['before'] - last['context'])
+            add(row, (min(old, event['before'] + gap) * rate + newest * (write - rate)) / 1000000 - cost, card, own=cost)
             row['turns'] = 1
             gap += dropped
         elif row is not None:
@@ -126,7 +127,7 @@ def replay(facade, turns, events, stops=()):
             rate = write if cold else read
             if context + gap >= old:
                 add(row, _compaction(old, rate, card, write, summary, left, wrote, back, extra)
-                    - context * rate / 1000000, card)
+                    - (context * rate + max(0, context - last['context']) * (write - rate)) / 1000000, card)
                 # Never above zero: right after our own compaction, our reading back is still to come.
                 gap = min(0, left + back - context)
             else:

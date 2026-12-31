@@ -30,13 +30,13 @@ def prices(model):
     return card["input"], card["cache_read"], card.get("cache_write", card["input"] * 1.25), card["output"]
 
 
-def play(model, growth, requests, pause_before=()):
+def play(model, growth, requests, pause_before=(), old=OLD):
     """Turns and compactions of the real session, and the two bills in dollars."""
     fresh, read, write, output = prices(model)
     back, extra = BACK[model]
     turns, events = [], []
     bills, sizes = {"new": 0.0, "old": 0.0}, {"new": NEW, "old": NEW}
-    limits, grown = {"new": NEW, "old": OLD}, 0
+    limits, grown = {"new": NEW, "old": old}, 0
     owed = {"new": 0, "old": 0}
     clock = T0
 
@@ -55,7 +55,7 @@ def play(model, growth, requests, pause_before=()):
             if sizes[name] >= limits[name]:
                 if name == "new":
                     events.append({"stamp": clock - timedelta(seconds=1), "before": sizes[name], "after": LEFT,
-                                   "summary_chars": SUMMARY_CHARS, "old_fires_at": OLD, "boundary_id": f"b{n}"})
+                                   "summary_chars": SUMMARY_CHARS, "old_fires_at": old, "boundary_id": f"b{n}"})
                 bills[name] += compact(name, sizes[name], rate)
                 sizes[name], owed[name] = LEFT, back
                 if name == "new":
@@ -78,19 +78,20 @@ def turn(stamp, model, context, written):
 CASES = {
     "one compaction, long work after it": (1_000, 150, ()),
     "a short end": (3_000, 6, ()),
+    "much new text in every request": (9_000, 60, ()),
     "savings compound over several compactions": (4_000, 170, ()),
     "a pause while the smaller session is open": (2_000, 60, (30,)),
+    "an old window just above ours": (4_000, 170, (), 275_000),
 }
 
 
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("case", CASES)
 def test_the_amount_is_the_difference_between_the_two_bills(case, model):
-    growth, requests, pauses = CASES[case]
-    turns, events, truth = play(model, growth, requests, pauses)
+    turns, events, truth = play(model, *CASES[case])
     booked = sum(row["cost_saved_usd"] for row in ec.replay(measure, turns, events).values())
     assert events
-    assert booked == pytest.approx(truth, rel=0.03, abs=0.02), f"{'too low' if booked < truth else 'too high'}: {booked:.3f} for {truth:.3f}"
+    assert booked == pytest.approx(truth, rel=0.01, abs=0.005), f"{'too low' if booked < truth else 'too high'}: {booked:.3f} for {truth:.3f}"
 
 
 def test_every_charge_is_the_measured_value():

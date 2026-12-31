@@ -62,10 +62,7 @@ def test_a_button_on_the_page_counts_as_a_person(host):  # noqa: F811
 
 
 def test_a_waiter_that_was_replaced_leaves_the_request_to_the_new_version(host, monkeypatch):  # noqa: F811
-    def no_links(*args):
-        raise OSError("this disk has no hard links, so nothing can be put back")
-
-    monkeypatch.setattr(dashboard_publish.os, "link", no_links)
+    monkeypatch.setattr(dashboard_publish, "_put_back", lambda *args: None)  # it was never taken
     use_plugin_data(host)
     passed = []
     host.generate_standalone_dashboard = pages(host, passed)
@@ -77,8 +74,14 @@ def test_a_waiter_that_was_replaced_leaves_the_request_to_the_new_version(host, 
     assert [argv[1] for argv in host.started] == [str(host.CLAUDE_DIR / "installed/skills/token-optimizer/scripts/measure.py")]
 
 
+@pytest.mark.parametrize("links", [True, False])
 @pytest.mark.parametrize("newer", [None, 60])
-def test_a_waiter_that_is_replaced_during_the_build_puts_the_request_back(host, newer):  # noqa: F811
+def test_a_waiter_that_is_replaced_during_the_build_puts_the_request_back(host, monkeypatch, newer, links):  # noqa: F811
+    def no_links(*args):
+        raise OSError("this disk has no hard links")
+
+    if not links:
+        monkeypatch.setattr(dashboard_publish.os, "link", no_links)
     use_plugin_data(host)
     dashboard_publish.request_refresh(host, 90)
     host.started.clear()
@@ -189,14 +192,19 @@ def test_the_early_page_is_never_without_its_note(tmp_path, monkeypatch):
     assert seen and all("to-headline" in text and "location.reload" in text for text in seen)
 
 
-def test_days_chosen_on_a_first_install_are_kept(tmp_path):
-    """No page yet and a report is running: the waiter builds these days, and so does every later build."""
+@pytest.mark.parametrize("current_page", [False, True])
+def test_days_chosen_on_a_first_install_are_kept(tmp_path, current_page):
+    """A report is running: the waiter builds these days, and so does every later build. With
+    a current page only a person may ask for another, so this also shows who is taken for one."""
     code = """
 import sys
 sys.path.insert(0, sys.argv[1])
 import measure
 from _measure import dashboard_publish, report_work
 dashboard_publish._start_waiter = lambda *args: None
+if sys.argv[2] == "True":
+    measure.DASHBOARD_PATH.write_text("<html></html>")
+    dashboard_publish.needs_headline = lambda facade: False
 sys.argv = ["measure.py", "dashboard", "--days", "90", "--quiet"]
 with report_work.single_flight(measure.SNAPSHOT_DIR) as held:
     assert held
@@ -212,6 +220,66 @@ print("KEPT", dashboard_history.load(measure.RUNTIME_DIR))
     snap.mkdir()
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"), TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(snap),
                TOKEN_OPTIMIZER_INTERACTIVE="1", TOKEN_OPTIMIZER_RUNTIME="claude", PYTHONDONTWRITEBYTECODE="1")
-    run = subprocess.run([sys.executable, "-c", code, str(SCRIPTS)], env=env, cwd=str(tmp_path),
+    run = subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(current_page)], env=env, cwd=str(tmp_path),
                          capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert "KEPT 90" in run.stdout, (run.stdout, run.stderr[-1500:])
+
+
+def test_an_install_that_calls_itself_newer_does_not_start_itself(host):  # noqa: F811
+    use_plugin_data(host)
+    passed = []
+    host.generate_standalone_dashboard = pages(host, passed)
+    dashboard_publish.request_refresh(host, 90)
+    host.started.clear()
+    install(host, "5.13.95")
+    host.__file__ = str(host.CLAUDE_DIR / "installed/skills/token-optimizer/scripts/measure.py")
+    dashboard_publish.serve_request(host)
+    assert passed == [90] and not host.started
+
+
+def test_a_request_is_handed_over_once_and_keeps_its_age(host, monkeypatch):  # noqa: F811
+    """The first waiter waited two hours. The next one must neither drop the request nor pass it on again."""
+    use_plugin_data(host)
+    path = host.SNAPSHOT_DIR / dashboard_publish.REQUEST
+    path.write_text(json.dumps({"at": time.time() - 7200, "days": 90, "quiet": False}))
+    monkeypatch.setenv(dashboard_publish.WAIT_ENV, str(time.time() - 7200))
+    install(host, "5.13.95")
+    dashboard_publish.serve_request(host)
+    assert not host.started and path.is_file()
+    (host.CLAUDE_DIR / "plugins/installed_plugins.json").unlink()
+    passed = []
+    host.generate_standalone_dashboard = pages(host, passed)
+    monkeypatch.setenv(dashboard_publish.WAIT_ENV, str(time.time() - 7200))
+    dashboard_publish.serve_request(host)
+    assert passed == [90]
+
+
+def test_the_waiter_of_the_newer_version_learns_when_the_wait_began(host, monkeypatch):  # noqa: F811
+    use_plugin_data(host)
+    dashboard_publish.request_refresh(host, 90)
+    install(host, "5.13.95")
+    begun = []
+    monkeypatch.setattr(dashboard_publish, "_start_waiter", lambda facade, script, since="1": begun.append(since))
+    before = time.time()
+    dashboard_publish.serve_request(host)
+    assert len(begun) == 1 and before <= begun[0] <= time.time()
+
+
+def test_a_page_that_already_answers_is_not_marked_as_waiting(host, monkeypatch):  # noqa: F811
+    def published(facade, script, since="1"):
+        full_page(host, 90)  # the running report finishes at this very moment
+
+    monkeypatch.setattr(dashboard_publish, "_start_waiter", published)
+    dashboard_publish.request_refresh(host, 90)
+    assert '"state": "behind"' not in host.DASHBOARD_PATH.read_text()
+
+
+def test_a_finished_renewal_leaves_nothing_on_the_screen(tmp_path, monkeypatch):
+    """Otherwise the next early page of this process says that a renewal runs, and nobody ends it."""
+    m = facade(tmp_path)
+    m.DASHBOARD_PATH.write_text(page(20, "5.13.93", [3]))
+    shown = page_at_once.Shown([str(m.DASHBOARD_PATH)])
+    monkeypatch.setattr(page_at_once, "_shown", shown)
+    page_at_once.finish(m, shown, None)
+    assert dashboard_publish.publish_headline(m, {"total_tokens": 30})
+    assert '"state": "behind"' in m.DASHBOARD_PATH.read_text()

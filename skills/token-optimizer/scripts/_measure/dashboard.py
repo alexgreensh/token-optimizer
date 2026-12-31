@@ -2521,7 +2521,7 @@ def _dispatch_dashboard(args):
                 _measure_facade.sys.exit(1)
             serve = True
 
-    if not cp and _measure_facade.os.environ.get(dashboard_publish.WAIT_ENV) == "1":
+    if not cp and _measure_facade.os.environ.get(dashboard_publish.WAIT_ENV):
         dashboard_publish.serve_request(_measure_facade)
         _measure_facade.sys.exit(0)
     if not cp:

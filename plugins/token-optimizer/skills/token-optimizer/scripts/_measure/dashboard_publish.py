@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import time
+from contextvars import ContextVar
 from functools import lru_cache
 
 from hook_provenance import _exclusive
@@ -15,82 +16,127 @@ from . import page_at_once
 
 WAIT_ENV = "TOKEN_OPTIMIZER_DASHBOARD_REPORT_WAIT"
 WAIT_LOCK = "dashboard.report-wait.lock"
+# One file for a person's request and one for a background request. Each is only ever
+# replaced or taken whole, so neither can undo the other.
 REQUEST = "dashboard.report-wait.json"
+QUIET_REQUEST = "dashboard.report-wait.quiet.json"
 REQUEST_LIFE_S = 3600
 _request = None  # what the waiter in this process was asked for
+_person = ContextVar("dashboard_asked_by_a_person", default=False)
 
 
 class Superseded(BaseException):
     """Unwind a page build past fail-open handlers without swallowing hook timeouts."""
 
 
-def _pending(facade):
+@contextlib.contextmanager
+def by_person():
+    """A quiet build is a background one, unless it runs in here: a page button is quiet too."""
+    token = _person.set(True)
     try:
-        asked = json.loads((facade.SNAPSHOT_DIR / REQUEST).read_text(encoding="utf-8"))
-        if -60 <= time.time() - asked["at"] < REQUEST_LIFE_S and int(asked["days"]) > 0:
-            return asked
-    except (OSError, ValueError, KeyError, TypeError):
+        yield
+    finally:
+        _person.reset(token)
+
+
+def _temporary(facade, text=""):
+    fd, tmp = tempfile.mkstemp(dir=facade.SNAPSHOT_DIR, prefix=".dash-", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return tmp
+
+
+def _take(facade, since):
+    """Remove the requests and return the one to serve, a person's first. `since` is when
+    this waiter began: a request it waited for never gets too old, however long that took."""
+    found = None
+    for name in (REQUEST, QUIET_REQUEST):
+        tmp = None
+        try:
+            if not (facade.SNAPSHOT_DIR / name).is_file():
+                continue
+            tmp = _temporary(facade)
+            page_at_once.swap(str(facade.SNAPSHOT_DIR / name), tmp)  # taken before it is read
+            with open(tmp, encoding="utf-8") as handle:
+                asked = json.load(handle)
+            if asked["at"] >= since - REQUEST_LIFE_S and int(asked["days"]) > 0:
+                found = found or asked
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        finally:
+            if tmp:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+    return found
+
+
+def _put_back(facade, asked):
+    """For the newer version, unless somebody asked again in the meantime."""
+    tmp = None
+    try:
+        tmp = _temporary(facade, json.dumps(asked))
+        os.link(tmp, facade.SNAPSHOT_DIR / (QUIET_REQUEST if asked.get("quiet") else REQUEST))
+    except OSError:
         pass
-    return None
+    finally:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
 
 
-def _take(facade):
-    asked = _pending(facade)
-    with contextlib.suppress(OSError):
-        (facade.SNAPSHOT_DIR / REQUEST).unlink()
-    return asked
-
-
-def queued(facade):
+def queued(facade, timeout=0):
     """Is a rebuild waiting for the running report?"""
-    with _exclusive(facade.SNAPSHOT_DIR / WAIT_LOCK, timeout=0) as vacant:
+    with _exclusive(facade.SNAPSHOT_DIR / WAIT_LOCK, timeout=timeout) as vacant:
         return not vacant
+
+
+def _start_waiter(facade, script):
+    env = dict(os.environ, TOKEN_OPTIMIZER_INTERACTIVE="1", TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL="1")
+    env[WAIT_ENV] = "1"
+    for key in ("TOKEN_OPTIMIZER_HOOK", "TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+        env.pop(key, None)
+    facade.subprocess.Popen(
+        [facade.sys.executable, str(script), "dashboard", "--quiet", "--force"],
+        stdin=facade.subprocess.DEVNULL, stdout=facade.subprocess.DEVNULL,
+        stderr=facade.subprocess.DEVNULL, close_fds=True,
+        env=env, start_new_session=os.name != "nt",
+        creationflags=(getattr(facade.subprocess, "DETACHED_PROCESS", 0) | facade._NO_WINDOW),
+    )
 
 
 def request_refresh(facade, days, quiet=False):
     """Leave the request on disk, then make sure one process waits to serve it.
 
     The request is written before the look at the waiter, and the waiter lets go of its
-    lock before it takes the request, so none is lost in between. A person's choice of
-    days replaces an earlier one, and a background request never replaces a person's.
+    lock before it takes the request, so none is lost in between.
     """
     from . import dashboard_history, selfheal_guard
 
+    quiet = bool(quiet) and not _person.get()
     if quiet:
         if facade.DASHBOARD_PATH.is_file() and not needs_headline(facade):
             return False  # each session that ends during a report would start another
         if selfheal_guard.backoff_active(facade.SNAPSHOT_DIR):
             return False
+    tmp = None
     try:
         if days is None:
             days = dashboard_history.selected_days(facade.RUNTIME_DIR, facade.TRENDS_DB)
-        earlier = _pending(facade)
-        if not (quiet and earlier and not earlier.get("quiet")):
-            facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=facade.SNAPSHOT_DIR, prefix=".dash-", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump({"at": time.time(), "days": int(days), "quiet": bool(quiet)}, handle)
-                os.replace(tmp, facade.SNAPSHOT_DIR / REQUEST)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp)
-                raise
-        if queued(facade):
-            return True
-        env = dict(os.environ, TOKEN_OPTIMIZER_INTERACTIVE="1", TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL="1")
-        env[WAIT_ENV] = "1"
-        for key in ("TOKEN_OPTIMIZER_HOOK", "TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
-            env.pop(key, None)
-        facade.subprocess.Popen(
-            [facade.sys.executable, facade.__file__, "dashboard", "--quiet", "--force"],
-            stdin=facade.subprocess.DEVNULL, stdout=facade.subprocess.DEVNULL,
-            stderr=facade.subprocess.DEVNULL, close_fds=True,
-            env=env, start_new_session=os.name != "nt",
-            creationflags=(getattr(facade.subprocess, "DETACHED_PROCESS", 0) | facade._NO_WINDOW),
-        )
+        facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _temporary(facade, json.dumps({"at": time.time(), "days": int(days), "quiet": quiet}))
+        page_at_once.swap(tmp, str(facade.SNAPSHOT_DIR / (QUIET_REQUEST if quiet else REQUEST)))
+        tmp = None
+        # Another process may only be looking at the lock, which takes a moment.
+        if not queued(facade, timeout=0.2):
+            _start_waiter(facade, facade.__file__)
     except (OSError, ValueError, TypeError):
         return False
+    finally:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    if not quiet:
+        page_at_once.waits(paths(facade))
     return True
 
 
@@ -100,14 +146,17 @@ def serve_request(facade):
     from . import report_work, selfheal_guard
 
     os.environ.pop(WAIT_ENV, None)
-    with _exclusive(facade.SNAPSHOT_DIR / WAIT_LOCK, timeout=0) as only:
+    began = time.time()
+    with _exclusive(facade.SNAPSHOT_DIR / WAIT_LOCK, timeout=1) as only:
         if not only:
             return None
         with report_work.single_flight(facade.SNAPSHOT_DIR, wait=True) as held:
             if not held:
                 return None  # the lock cannot be used here
     # Free again, so a request that comes from now on gets a waiter of its own.
-    asked = _take(facade)
+    if _hand_over(facade):
+        return None
+    asked = _take(facade, began)
     if not asked:
         return None
     # The build lock comes before the report lock, as in every other background build.
@@ -118,18 +167,41 @@ def serve_request(facade):
                 if already_answered(facade, asked) or (
                         asked.get("quiet") and selfheal_guard.backoff_active(facade.SNAPSHOT_DIR)):
                     return None
-                selfheal_guard.start(facade.SNAPSHOT_DIR, facade.DASHBOARD_PATH)
                 _request = asked
                 try:
                     out = facade.generate_standalone_dashboard(days=int(asked["days"]), quiet=True, force=True)
                 finally:
                     _request = None
-                if out:
+                if asked.get("started") and out:
                     selfheal_guard.finished(facade.SNAPSHOT_DIR, facade.DASHBOARD_PATH)
-                return out
+        if mine:
+            if successor(facade):
+                _put_back(facade, {key: asked[key] for key in ("at", "days", "quiet") if key in asked})
+                _hand_over(facade)
+            return out
         if mine is None or time.monotonic() > give_up:
             return None
         time.sleep(1)
+
+
+def _hand_over(facade):
+    """A newer version was installed while this one waited: its own waiter serves the request."""
+    newer = successor(facade)
+    if not newer:
+        return False
+    if any((facade.SNAPSHOT_DIR / name).is_file() for name in (REQUEST, QUIET_REQUEST)):
+        with contextlib.suppress(OSError, ValueError):
+            _start_waiter(facade, newer["skill_dir"] / "scripts" / "measure.py")
+    return True
+
+
+def building():
+    """The waiter has the report lock: from here on its time and memory are limited."""
+    from . import selfheal_guard, _compat
+
+    facade = _compat.facade()
+    selfheal_guard.start(facade.SNAPSHOT_DIR, facade.DASHBOARD_PATH)
+    _request["started"] = True
 
 
 def waiting():
@@ -159,23 +231,30 @@ def _data_dir(home, entry):
     return home / "plugins" / "data" / ("token-optimizer-" + entry["marketplace"]) / "data"
 
 
-def checkpoint(facade):
-    """Stop a page build once a newer version is installed that writes the same page.
+def successor(facade):
+    """The newer installed version that writes the same page, or None.
     Other tools keep their own page, which that version never renews."""
     from .dashboard_restart import version_key
 
     home = getattr(facade, "CLAUDE_DIR", None)
     if home is None or facade.detect_runtime() != "claude":
-        return
+        return None
     try:
         stat = (home / "plugins" / "installed_plugins.json").stat()
     except OSError:
-        return
-    mine = version_key(facade.TOKEN_OPTIMIZER_VERSION)
-    for entry in _installed_entries(home, (stat.st_ino, stat.st_mtime_ns, stat.st_size)):
-        if (version_key(entry["version"]) > mine and _data_dir(home, entry) == facade.SNAPSHOT_DIR
-                and (entry["skill_dir"] / "scripts" / "measure.py").is_file()):
-            raise Superseded(entry["version"])
+        return None
+    newer = [entry for entry in _installed_entries(home, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+             if version_key(entry["version"]) > version_key(facade.TOKEN_OPTIMIZER_VERSION)
+             and _data_dir(home, entry) == facade.SNAPSHOT_DIR
+             and (entry["skill_dir"] / "scripts" / "measure.py").is_file()]
+    return max(newer, key=lambda entry: version_key(entry["version"]), default=None)
+
+
+def checkpoint(facade):
+    """Stop a page build once a newer version is installed that writes the same page."""
+    newer = successor(facade)
+    if newer:
+        raise Superseded(newer["version"])
 
 
 def paths(facade):
@@ -239,7 +318,7 @@ def publish_headline(facade, savings):
     page = headline_page(prior, savings)
     if not (page and publish(facade, page, partial=True)):
         return False
-    page_at_once.renewing(facade, paths(facade))  # the open page moves on to the full one by itself
+    page_at_once.renewing()
     return True
 
 
@@ -255,6 +334,8 @@ def publish(facade, page, *, partial=False, days=None):
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".dash-", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(page)
+            if partial:
+                page_at_once.sign(tmp)  # the open page moves on to the full one by itself
 
             with _exclusive(path.with_suffix(".publish.lock"), timeout=2) as held:
                 if not held:

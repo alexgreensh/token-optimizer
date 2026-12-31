@@ -5,6 +5,7 @@ security rule lets it load nothing else, and it is opened from disk as often as
 from the local server. The note works on a page of any version. The page keeps
 its file time. The new page replaces the file and with it the note.
 """
+import contextlib
 import json
 import os
 import re
@@ -114,14 +115,16 @@ class Shown:
         except OSError:
             return False
 
+    def state(self, state, stamp, limit, pad=""):
+        return {"state": state, "page": int(self.time), "file": stamp // 10**9, "at": int(time.time()), "limit": limit, "pad": pad}
+
     def note(self, state, limit=BEHIND_S):
         """Write the state into each page that is still the one shown."""
         # The page asks for the length only. Every new note has another one.
         pad = " " * (self.beats % 2 if state == "running" else 6)
         for path, stamp in self.pages.items():
             try:
-                _write_note(path, stamp, {"state": state, "page": int(self.time), "file": stamp // 10**9,
-                                          "at": int(time.time()), "limit": limit, "pad": pad})
+                _write_note(path, stamp, self.state(state, stamp, limit, pad))
             except OSError:
                 pass  # the command's own lines still say it
 
@@ -133,7 +136,7 @@ class Shown:
                     if self.end.is_set():
                         return
                     if self.renewed():
-                        continue  # an early page: `renewing` is about to sign it
+                        continue  # an early page: `renewing` takes it over in a moment
                     self.beats += 1
                     self.note("running", SILENT_S)
         self.note("running", SILENT_S)
@@ -146,22 +149,31 @@ class Shown:
             pass  # a note that is being written is the last one
 
 
-def renewing(facade, paths):
-    """An early page replaced the shown one. It waits for the full page like the one before it."""
+def sign(path):
+    """Put the note into an early page before anybody can open it: it waits for the full one."""
     try:
-        shown = _shown or Shown([str(path) for path in paths if os.path.isfile(path)])
-    except (OSError, ValueError, IndexError):
-        return
-    with shown.writing:
-        for path in shown.pages:
-            try:
-                shown.pages[path] = os.stat(path).st_mtime_ns
-            except OSError:
-                pass
-        if _shown:
-            shown.note("running", SILENT_S)
-        else:
-            shown.note("behind")
+        early = Shown([str(path)])
+        stamp = time.time_ns()  # set by hand: Windows may report the time of a new file late
+        _write_note(str(path), stamp, early.state("running" if _shown else "behind", stamp, SILENT_S if _shown else BEHIND_S), private=True)
+    except (OSError, ValueError):
+        pass  # then the page is right, but does not move on by itself
+
+
+def renewing():
+    """An early page replaced the shown one, so from now on that one is kept up to date."""
+    if _shown:
+        with _shown.writing:
+            for path in _shown.pages:
+                with contextlib.suppress(OSError):
+                    _shown.pages[path] = os.stat(path).st_mtime_ns
+
+
+def waits(paths):
+    """Somebody asked for a page that has to wait. The last one says so and moves on by itself."""
+    if _shown:
+        return  # `finish` says it
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        Shown([str(path) for path in paths if os.path.isfile(path)]).note("behind")
 
 
 def swap(tmp, path, still=lambda: True):
@@ -179,7 +191,7 @@ def swap(tmp, path, still=lambda: True):
             time.sleep(0.1)
 
 
-def _write_note(path, stamp, state):
+def _write_note(path, stamp, state, private=False):
     with open(path, "rb") as fh:
         shown = fh.read()
     page = _NOTE.sub(b"", shown)
@@ -194,7 +206,10 @@ def _write_note(path, stamp, state):
                 note = (_HTML % json.dumps(dict(state, pad=state["pad"] + " "))).encode("ascii")
             fh.write(head + note + end + tail)
         os.utime(tmp, ns=(stamp, stamp))
-        swap(tmp, path, lambda: os.stat(path).st_mtime_ns == stamp)  # a newer page has no need of a note
+        if private:
+            swap(tmp, path)
+        else:
+            swap(tmp, path, lambda: os.stat(path).st_mtime_ns == stamp)  # a newer page has no need of a note
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -245,7 +260,8 @@ def finish(facade, shown, out, timed_out=False, behind=False):
     if out and shown.renewed():
         print("  Renewed.")
     elif (out or timed_out) and not behind and _report_running(facade):
-        shown.note("busy")  # and the command said so when it met the other report
+        from . import report_work  # the command said it when it met the other report
+        shown.note("behind" if report_work.outcome["requested"] else "busy")
     elif behind:
         shown.note("behind")
         print("  The new page is still being made in the background. The open page shows the numbers as of %s until then."

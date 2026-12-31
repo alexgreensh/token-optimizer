@@ -298,8 +298,12 @@ def _serve_dashboard(filepath, port=None, host=None):
                     return
                 try:
                     days = dashboard_history.resolve_days(choice, _measure_facade.TRENDS_DB)
-                    out = _measure_facade.generate_standalone_dashboard(days=days, quiet=True, force=True)
-                    if out and "days" in body:
+                    with dashboard_publish.by_person():
+                        out = _measure_facade.generate_standalone_dashboard(days=days, quiet=True, force=True)
+                    if _measure_facade._report_work.outcome["replaced"]:
+                        self._json_response(409, {"ok": False, "msg": "a newer version is installed, restart the session"})
+                        return
+                    if "days" in body and (out or _measure_facade._report_work.outcome["requested"]):
                         dashboard_history.save(_measure_facade.RUNTIME_DIR, choice)
                     self._json_response(200 if out else 500, {"ok": bool(out)})
                 except Exception:
@@ -2166,7 +2170,7 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
     # version-mismatch regen path so a freshly-updated plugin always
     # wins over a recently-written stale file.
     _measure_facade = _compat.facade()
-    if not _measure_facade._report_work.active():
+    if not _measure_facade._report_work.making_page():
         return _measure_facade._report_work.invoke("dashboard", "generate_standalone_dashboard", days, quiet, force)
     if days is None:
         days = dashboard_history.resolve_days(dashboard_history.load(_measure_facade.RUNTIME_DIR), _measure_facade.TRENDS_DB)
@@ -2560,7 +2564,10 @@ def _dispatch_dashboard(args):
                 if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
                     from . import selfheal_guard
                     selfheal_guard.start(_measure_facade.SNAPSHOT_DIR, _measure_facade.DASHBOARD_PATH)
-                out = _measure_facade.generate_standalone_dashboard(days=days, quiet=quiet, force=force)
+                # A button on the page runs this quietly with --force.
+                person = force and not (deadline or _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"))
+                with dashboard_publish.by_person() if person else _measure_facade.nullcontext():
+                    out = _measure_facade.generate_standalone_dashboard(days=days, quiet=quiet, force=force)
                 if out and _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
                     from . import selfheal_guard
                     selfheal_guard.finished(_measure_facade.SNAPSHOT_DIR, _measure_facade.DASHBOARD_PATH)
@@ -2581,7 +2588,8 @@ def _dispatch_dashboard(args):
         # applies, so a forced heal never clobbers a newer dashboard).
         behind = timed_out and _measure_facade._spawn_detached_dashboard_selfheal(days=days, force=force)
         page_at_once.finish(_measure_facade, shown, out, timed_out, behind)
-        if out and explicit and not _measure_facade._report_work.replaced() and not _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"):
+        outcome = _measure_facade._report_work.outcome
+        if explicit and (out or outcome["requested"]) and not outcome["replaced"] and not _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"):
             try:
                 dashboard_history.save(_measure_facade.RUNTIME_DIR, choice)
             except OSError:

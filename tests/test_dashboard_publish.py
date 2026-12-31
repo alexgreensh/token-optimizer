@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"))
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"
+sys.path.insert(0, str(SCRIPTS))
 from _measure import dashboard_publish, page_at_once, report_work, selfheal_guard  # noqa: E402
 
 
@@ -109,7 +110,7 @@ def test_a_replaced_version_stops_and_says_so(host, capsys):
     install(host, "5.13.95")
     passed = []
     assert pages(host, passed)(90, False) == str(host.DASHBOARD_PATH)
-    assert passed == [] and report_work.replaced()
+    assert passed == [] and report_work.outcome["replaced"]
     said = capsys.readouterr().err
     assert "5.13.95 is installed" in said and "Restart the session" in said
     with report_work.single_flight(host.SNAPSHOT_DIR) as held:
@@ -224,6 +225,7 @@ def test_a_busy_report_gets_one_request_behind_it(host):
         host.DASHBOARD_PATH.unlink()
         build(30, True)
         assert asked(host)["days"] == 90  # a background request leaves the person's choice alone
+        assert json.loads((host.SNAPSHOT_DIR / dashboard_publish.QUIET_REQUEST).read_text())["days"] == 30
         build(60, False)
         assert asked(host)["days"] == 60  # and a later choice replaces an earlier one
 

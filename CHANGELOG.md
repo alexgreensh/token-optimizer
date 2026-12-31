@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.13.92] - 2026-12-31
+
+- **The saving from compacting earlier is counted properly again.** If you made Claude Code compact earlier on our advice, that line could shrink with every compaction until the page showed $0 saved for the last 30 days. Each compaction was charged for a worst case of reading things back in, a request that happens either way was charged to one side only, and a second compaction in the same session forgot what the first one had saved. Each charge is now a measured value, listed with its evidence in `docs/METHODOLOGY.md`. Your past days are corrected by themselves the next time the dashboard is built, for every session still on your disk.
+- **A saving that is counted too low now fails our tests, like one that is too high.** The amount is worked out a second time by adding up both full bills, request by request. A new release check compares every savings line with the last release on the same data and stops when one falls without a measured reason.
+
 ## [5.13.91] - 2026-12-31
 
 - **Code Mode scripts get their files and results whole (#401).** When Claude Code runs a script that calls tools, we no longer refuse a file the script reads, shorten a result the script works with, or tell the model it already has a file that only the script saw.

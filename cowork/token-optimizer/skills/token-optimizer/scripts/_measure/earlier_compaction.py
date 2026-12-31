@@ -89,9 +89,11 @@ def replay(facade, turns, events, stops=()):
     left = wrote = summary = back = extra = owed = 0
     # Claude Code writes its own error lines as turns too. They are no requests and end nothing.
     for turn in sorted((t for t in turns if t['context']), key=lambda t: t['stamp']):
+        ended = None
         while position < len(marks) and marks[position][0] < turn['stamp']:
             pending = marks[position][2]
             if pending is None or last is None:
+                ended = ended or (row, gap, marks[position][0])
                 gap, row, pending = 0, None, None
             position += 1
         card, context = card_for(turn), turn['context']
@@ -101,6 +103,10 @@ def replay(facade, turns, events, stops=()):
         read, write = card['cache_read'], _write_rate(card, turn)
         idle = (turn['stamp'] - last['stamp']).total_seconds() if last else 0
         lifetime = 3600 if last and int(last.get('cache_creation_1h') or 0) else 300
+        if ended and ended[0] is not None:
+            # The other compaction reads the larger session too, so the difference counts once more.
+            late = (ended[2] - last['stamp']).total_seconds() > lifetime
+            add(ended[0], ended[1] * (write if late else read) / 1000000, card, tokens=ended[1])
         if pending:
             event, pending = pending, None
             row = found[event['boundary_id']] = {'tokens_saved': 0, 'cost_saved_usd': 0.0, 'net_limit_units': 0.0,
@@ -128,18 +134,21 @@ def replay(facade, turns, events, stops=()):
             gap, owed = gap + dropped, back
         elif row is not None:
             row['turns'] += 1
-            cold = int(turn.get('cache_read') or 0) < context * .5 and idle > lifetime
+            # A model has no cache of its own yet at its first request, so both sessions write everything again.
+            cold = int(turn.get('cache_read') or 0) < context * .5 and (idle > lifetime or turn.get('model') != last.get('model'))
+            # The extra requests exist only because we compacted. The larger session never makes them.
+            shared = 1 - min(1, max(0, extra - (row['turns'] - 2)))
             rate = write if cold else read
             # What is read back in after our compaction is already in its bill, so it is not new text again.
             newest = max(0, context - last['context'])
             owed, newest = max(0, owed - newest), max(0, newest - owed)
-            if context + gap >= old:
+            if shared and context + gap >= old:
                 add(row, _compaction(old, rate, card, write, summary, left, wrote, back, extra)
                     - (context * rate + newest * (write - rate)) / 1000000, card)
                 # Never above zero: right after our own compaction, our reading back is still to come.
                 gap = min(0, left + back - context)
             else:
-                add(row, gap * rate / 1000000, card, tokens=gap)
+                add(row, shared * gap * rate / 1000000, card, tokens=int(shared * gap))
         last = turn
     return found
 

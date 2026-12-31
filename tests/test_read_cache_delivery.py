@@ -136,9 +136,17 @@ def test_busy_read_savings_replay_once(tmp_path, monkeypatch):
     with sqlite3.connect(database) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("BEGIN IMMEDIATE")
-        started = time.monotonic()
-        assert not read_cache._log_savings_event("delta_read", 75, SESSION, "file", compression=(100, 25, "Read:file"))
-        assert time.monotonic() - started < NO_WAIT_S
+        waits, connect = [], sqlite3.connect
+        with monkeypatch.context() as patch:
+            def opened(*args, **kwargs):
+                waits.append(kwargs.get("timeout"))
+                return connect(*args, **kwargs)
+            patch.setattr(sqlite3, "connect", opened)
+            started = time.monotonic()
+            assert not read_cache._log_savings_event("delta_read", 75, SESSION, "file", compression=(100, 25, "Read:file"))
+            assert time.monotonic() - started < NO_WAIT_S
+        # The clock allows more on Windows, so the code must also ask for no wait at all.
+        assert waits and set(waits) == {0}
         ticket, = (tmp_path / "read-savings-pending").glob("*.json")
         writer.rollback()
         # Simulate interruption after commit but before unlink.

@@ -313,12 +313,27 @@ if json.load(sys.stdin)["tool_use_id"] == "call2":
     assert stats.report()["other_denial_calls"] == [[1, 2]]
 
 
-def _replayed(tmp_path, calls):
+def _replayed(tmp_path, calls, tree=TREE):
     folder = transcript(tmp_path / "logs", calls)
     runtime, events = replay.read_run(next(folder.iterdir()))
-    home = tmp_path / "replayed"
-    home.mkdir()
-    return replay.run_tree(replay.Hooks(TREE, home, runtime), events, 1)
+    # A hook that runs out of time says so and passes the answer on whole. Only such a run is repeated.
+    for n in range(3):
+        home = tmp_path / f"replayed{n}"
+        home.mkdir()
+        hooks = OnTime(tree, home, runtime)
+        result = replay.run_tree(hooks, events, 1)
+        if not hooks.late:
+            break
+    return result
+
+
+class OnTime(replay.Hooks):
+    late = False
+
+    def invoke(self, *args, **kwargs):
+        done = super().invoke(*args, **kwargs)
+        self.late |= b"budget" in done.stderr
+        return done
 
 
 def test_polling_runs_every_call_and_points_identical_repeats(tmp_path):

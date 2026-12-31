@@ -164,7 +164,8 @@ function leverSavingsHtml(data, headline, routing) {
     }
     var tier = (item.tier === 'measured' || item.tier === 'observed') ? item.tier : 'estimated';
     var usdVal = Number(item.cost_saved_usd);
-    if (usdVal <= 0) {
+    if (usdVal <= 0 && !hasHeadline && key !== 'keepwarm') usdVal = 0;  // switched on and used, and never a loss
+    else if (usdVal <= 0) {
       return key === 'keepwarm' && item.ping_cost_usd != null
         ? '<li data-lever="keepwarm"><span>' + esc(label) + '</span><span class="st-sub">after the cost of keeping it warm</span></li>' : '';
     }

@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality, page_at_once
+from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality, page_at_once, dashboard_publish
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -818,35 +818,11 @@ def generate_dashboard(coord_path):
         f.write(injected)
     print(f"  Dashboard written to: {out_path}")
 
-    # v5.3.6 / v5.4.10: mirror the same HTML to BOTH dashboard paths so
-    # the daemon serves fresh audit content regardless of which path it
-    # was configured to use. Same dual-path pattern as v5.4.7 daemon script.
-    legacy_dashboard = _measure_facade.RUNTIME_DIR / "_backups" / "token-optimizer" / "dashboard.html"
-    wrote_mirror = False
-    skipped_all = True
-    for mirror_path in {_measure_facade.DASHBOARD_PATH, legacy_dashboard}:
-        # Version-downgrade guard: an older build's audit must not clobber a
-        # shared dashboard a newer build already wrote. The per-run audit artifact
-        # (out_path) is still written above; only the SHARED served copies are
-        # guarded. Fail-open (see _dashboard_on_disk_is_newer).
-        if _measure_facade._dashboard_on_disk_is_newer(mirror_path):
-            continue
-        skipped_all = False
-        try:
-            mirror_path.parent.mkdir(parents=True, exist_ok=True)
-            mirror_fd = _measure_facade.os.open(str(mirror_path), _measure_facade.os.O_WRONLY | _measure_facade.os.O_CREAT | _measure_facade.os.O_TRUNC, 0o600)
-            with _measure_facade.os.fdopen(mirror_fd, "w", encoding="utf-8") as f:
-                f.write(injected)
-            # The sidecar must name the build that wrote THIS HTML, or the guard
-            # reads a stale version and a middle build could clobber a newer file.
-            _measure_facade._write_dashboard_meta(mirror_path)
-            wrote_mirror = True
-        except OSError:
-            pass
-    # Only a real write FAILURE warrants the warning; an intentional guard skip
-    # (all shared copies are already newer) is not a failure.
-    if not wrote_mirror and not skipped_all:
-        print("  [Warning] Could not mirror dashboard to daemon paths.")
+    try:
+        if injected != template and not dashboard_publish.publish(_measure_facade, injected):
+            print("  [Warning] Could not mirror dashboard to daemon paths.")
+    except dashboard_publish.Superseded:
+        pass  # The per-run audit artifact is still available.
 
     # Prefer the bookmarkable URL when the daemon is live; fall back to
     # the coord-path file://. This removes the v5.3.5-era UX bug where
@@ -2197,7 +2173,7 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
     if quiet and not force and _measure_facade.DASHBOARD_PATH.exists():
         try:
             age = _measure_facade.time.time() - _measure_facade.DASHBOARD_PATH.stat().st_mtime
-            if age < 60:
+            if age < 60 and not dashboard_publish.needs_headline(_measure_facade):
                 return str(_measure_facade.DASHBOARD_PATH)
         except OSError:
             pass
@@ -2222,6 +2198,13 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
         if not quiet:
             print(f"Error: dashboard template not found at: {template_path}")
         return None
+
+    if dashboard_publish.needs_headline(_measure_facade):
+        from . import autocompact_advice
+        if autocompact_advice.refresh_if_allowed(_measure_facade):
+            savings_data = _measure_facade._dashboard_savings_data(days=30, include_billing_mode=True, fail_open=True)
+            if "token_headline" in savings_data:
+                dashboard_publish.publish_headline(_measure_facade, capacity_gain.attach(savings_data))
 
     if not quiet:
         print("  Measuring current token overhead...")
@@ -2491,61 +2474,8 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
             print("  [Warning] Data injection failed: placeholder not found in template.")
         return None
 
-    # v5.4.10: dual-path write (same pattern as daemon script in v5.4.7).
-    # DASHBOARD_PATH depends on SNAPSHOT_DIR which resolves differently in
-    # plugin-hook context (runtime plugin data set) vs standalone CLI.
-    # The daemon script's DASHBOARD constant points to whichever path was
-    # active when setup-daemon ran. Write to BOTH so the daemon always
-    # serves current content regardless of which path it expects.
-    legacy_dashboard = _measure_facade.RUNTIME_DIR / "_backups" / "token-optimizer" / "dashboard.html"
-    write_paths = {_measure_facade.DASHBOARD_PATH, legacy_dashboard}
-    wrote_any = False
-    for wp in write_paths:
-        try:
-            wp.parent.mkdir(parents=True, exist_ok=True)
-            # Atomic write: three uncoordinated callers can target this same path
-            # (background freshness regen, manual POST /api/regenerate, and the
-            # SessionEnd flush worker's inline gen). A plain O_TRUNC write lets two
-            # of them interleave into a torn/mixed file, and a GET between the
-            # truncate and the final byte serves partial HTML. Write to a temp
-            # sibling then os.replace so every reader sees one complete generation.
-            tmp_fd, tmp_name = _measure_facade.tempfile.mkstemp(dir=str(wp.parent), prefix=".dash-", suffix=".tmp")
-            try:
-                if hasattr(_measure_facade.os, "fchmod"):  # POSIX only (os.fchmod is absent on Windows)
-                    _measure_facade.os.fchmod(tmp_fd, 0o600)
-                with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
-                    f.write(injected)
-                page_at_once.swap(tmp_name, str(wp))
-            except BaseException:
-                # BaseException, not OSError: the SessionEnd flush worker runs this
-                # under a 20s hook budget that raises _HookTimeout (a BaseException).
-                # A bare `except OSError` would let a mid-write timeout skip the
-                # unlink and leak a ~5MB .dash-*.tmp. Clean up on any interruption,
-                # then re-raise so the timeout still propagates to the worker.
-                try:
-                    _measure_facade.os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
-            wrote_any = True
-        except OSError:
-            continue
-    if not wrote_any:
-        if not quiet:
-            print("  [Error] Failed to write dashboard to any path")
+    if not dashboard_publish.publish(_measure_facade, injected):
         return None
-
-    # Sidecar meta (version + shape) next to each written HTML, so ensure-health's
-    # staleness check reads a few bytes instead of the whole 4-5MB file. Written
-    # AFTER the HTML os.replace above and itself atomic: a torn or
-    # (html_new, meta_old) sidecar can let an OLDER concurrent build's downgrade
-    # guard clobber a NEWER dashboard, so both writes must be all-or-nothing.
-    for wp in write_paths:
-        try:
-            if wp.exists():
-                _measure_facade._write_dashboard_meta_atomic(_measure_facade._dashboard_meta_path(wp))
-        except OSError:
-            pass
 
     if not quiet:
         print(f"  Dashboard: {_measure_facade.DASHBOARD_PATH}")
@@ -2620,13 +2550,11 @@ def _dispatch_dashboard(args):
             shown = page_at_once.show(_measure_facade) if at_once else None
             lock = (_measure_facade._dashboard_selfheal_build_lock()
                     if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1"
+                    and _measure_facade.os.environ.get(dashboard_publish.WAIT_ENV) != "1"
                     else _measure_facade.nullcontext(True))
             with lock as acquired:
                 if not acquired:
                     _measure_facade.sys.exit(0)
-                if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
-                    from . import selfheal_guard
-                    selfheal_guard.start(_measure_facade.SNAPSHOT_DIR, _measure_facade.DASHBOARD_PATH)
                 out = _measure_facade.generate_standalone_dashboard(days=days, quiet=quiet, force=force)
                 if out and _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
                     from . import selfheal_guard

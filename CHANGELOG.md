@@ -4,7 +4,7 @@
 
 - **"Savings by feature" adds up to the total above it.** The list left out some of what the 30-day total counts, so the biggest line, compacting earlier, could be missing from it. Every part of the total now has its own line, very small ones share one, and a sentence says when the total is after what Token Optimizer itself uses.
 - **Your corrected savings appear first after an update.** The first dashboard after an update can take long on a big history. If you already had a page, it now gets the new savings as soon as they are counted, with a note that the other sections still show the previous build. A page asked for while another report runs is built right after it, and an older version that is still running no longer overwrites a newer page.
-- **Later dashboards are faster.** Compactions that were already counted are not worked out again while nothing about them changed.
+- **Less repeated work.** Compactions that were already counted are not worked out again while nothing about them changed.
 - **The charge for Opus 5.6 after a compaction is measured.** We take off the extra requests a session needs to look things up again. For Opus 5.6 that was scaled from Opus 5.5 at 2 per compaction. Counted in real sessions, we found no increase, with a margin that reaches about half a request, so we now take off 0.6. `docs/METHODOLOGY.md` has the numbers and the limits of the count, and `scripts/measure_compaction_readback.py` repeats it on your own sessions.
 
 ## [5.13.92] - 2026-12-31

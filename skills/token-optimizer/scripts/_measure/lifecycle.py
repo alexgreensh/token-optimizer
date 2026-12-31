@@ -3334,8 +3334,8 @@ def _set_quality_bar_disabled(disabled):
     this flag. Routed through _write_config_flag so concurrent writers
     (toggle clicks, ensure-health timestamps) never see partial JSON.
     """
-    _measure_facade = _compat.facade()
-    _measure_facade._write_config_flag("quality_bar_disabled", bool(disabled))
+    import feature_switch
+    feature_switch.keep_choice(_compat.facade(), "quality_bar_disabled", bool(disabled))
 
 
 def _set_daemon_disabled(disabled):
@@ -3348,8 +3348,8 @@ def _set_daemon_disabled(disabled):
     (explicit opt-in). Routed through _write_config_flag so it never races the
     ensure-health timestamp / dashboard-toggle writers.
     """
-    _measure_facade = _compat.facade()
-    _measure_facade._write_config_flag("daemon_disabled", bool(disabled))
+    import feature_switch
+    feature_switch.keep_choice(_compat.facade(), "daemon_disabled", bool(disabled))
 
 
 def _set_vscode_ext_disabled(disabled):
@@ -3357,8 +3357,8 @@ def _set_vscode_ext_disabled(disabled):
     SessionStart), symmetric with `_set_quality_bar_disabled` /
     `_set_daemon_disabled`. `setup-vscode-extension --uninstall` sets it; an
     explicit `--install` clears it (opt back in)."""
-    _measure_facade = _compat.facade()
-    _measure_facade._write_config_flag("vscode_ext_disabled", bool(disabled))
+    import feature_switch
+    feature_switch.keep_choice(_compat.facade(), "vscode_ext_disabled", bool(disabled))
 
 
 def _detect_vscode_family_cli():
@@ -3732,8 +3732,7 @@ def _set_v5_feature(feature_name, enabled):
     feat = _measure_facade.V5_FEATURES.get(feature_name)
     if not feat: return False
     if feature_name == "keepwarm": return False
-    _measure_facade._write_config_flag(feat["config_key"], bool(enabled))
-    return True
+    return bool(_measure_facade._write_config_flag(feat["config_key"], bool(enabled)))
 
 
 def _show_v5_welcome():
@@ -3834,6 +3833,9 @@ def _get_v5_feature_status():
             "env_var": feat["env_var"],
             "config_key": feat["config_key"],
         }
+        if status[name]["source"] == "env":
+            import feature_switch
+            status[name]["locked_by"] = feature_switch.lock_of(_measure_facade, name)
         if _measure_facade.detect_runtime() == "codex":
             if name in {"quality_nudges", "loop_detection"}:
                 hook_enabled = "UserPromptSubmit" in codex_hooks_text and "codex_hook_bridge.py" in codex_hooks_text

@@ -1,11 +1,11 @@
-"""Reap old candidates belonging to the two root-level lease locks."""
+"""Reap old candidates that killed processes left beside the shared lease locks."""
 import json
 import os
 import re
 import stat
 import time
 
-_NAME = re.compile(r"^\.\.(?:archive-cleanup\.lease|cohort_tripwire\.lock\.lease)\.candidate-[0-9a-f]{32}$")
+_NAME = re.compile(r"^\.\.(?:archive-cleanup\.lease|cohort_tripwire\.lock\.lease|keepwarm_state\.lock\.lease|config\.lease)\.candidate-[0-9a-f]{32}$")
 _AGE = 24 * 60 * 60
 
 

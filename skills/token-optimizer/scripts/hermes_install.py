@@ -139,6 +139,7 @@ _ENGINE_SCRIPTS = (
     "recovery_output.py",
     "refetch_fingerprint.py",
     "config_mutation.py",
+    "feature_switch.py",
     "token_estimate.py",
     "context_delivery.py",
     "delta_diff.py",

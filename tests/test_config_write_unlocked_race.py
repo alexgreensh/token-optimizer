@@ -68,10 +68,12 @@ def test_a_keep_warm_choice_is_still_refused(fresh, monkeypatch):
     assert seen and json.loads(f.CONFIG_PATH.read_text(encoding='utf-8')) == {'from_unlocked_writer': 1}
 
 
-def test_a_config_that_is_not_utf8_is_not_replaced(fresh):
+def test_a_config_that_is_not_utf8_is_not_replaced(fresh, capsys):
     f = fresh.f
     damaged = b'{"keepwarm_auto": false, "name": "\xff"}'
     f.CONFIG_PATH.write_bytes(damaged)
     with pytest.raises(UnicodeDecodeError):
-        f._set_daemon_disabled(True)
+        f._write_config_flag('daemon_disabled', True)
+    f._set_daemon_disabled(True)
+    assert 'not saved' in capsys.readouterr().err
     assert f.CONFIG_PATH.read_bytes() == damaged

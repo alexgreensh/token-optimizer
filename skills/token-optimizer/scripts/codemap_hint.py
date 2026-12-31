@@ -99,7 +99,7 @@ def _project_root(cwd: str) -> Path | None:
 def _claim_building_lock(lock: Path) -> bool:
     """Atomically claim ``lock`` via O_EXCL; reclaim stale locks without pathname-unlink race."""
     lock.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
+    for _ in range(3):  # clear a dead claim, clear the stale lock, take it
         try:
             fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -115,6 +115,9 @@ def _claim_building_lock(lock: Path) -> bool:
             try:
                 os.link(str(lock), str(claim))
             except FileExistsError:
+                from hook_runtime import clear_dead_claim
+                if clear_dead_claim(claim):
+                    continue
                 return False
             except OSError:
                 # Filesystems without hard links (e.g. exFAT): fallback unlink.

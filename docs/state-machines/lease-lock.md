@@ -35,6 +35,8 @@
 | `RELEASED_RESERVED` | `acquire()` by different PID | `reclaim_released=False` and `now <= reuse_wall` | Return `False` early (cohort throttle) | `RELEASED_RESERVED` |
 | `RELEASED_RECLAIMABLE` | `acquire()` | Claim-by-generation wins | Reclaim tombstone, then `_try_create()` | `FREE` -> `HELD` |
 | `MALFORMED` | `acquire()` | Stable across two `lstat`s and `age > max(reclaim_grace, 0.25)` | Reclaim malformed inode | `FREE` -> `HELD` |
+| `EXPIRED` / `RELEASED_RECLAIMABLE` / `MALFORMED` | `acquire()` finds a claim for this generation | Claim made 300 s ago or less | Return `False`: another contender is reclaiming | unchanged |
+| `EXPIRED` / `RELEASED_RECLAIMABLE` / `MALFORMED` | `acquire()` finds a claim for this generation | Claim older than 300 s (its owner died) | `clear_dead_claim` renames and removes the claim, then reclaims as above | `FREE` -> `HELD` |
 | `CLOCK_SKEWED` | `acquire()` | `created_wall > now + reclaim_grace` | Fail open without stealing | `CLOCK_SKEWED` |
 | `CLOCK_SKEWED` | Later acquire | Unreleased time-based lease and wall time passes expiry plus grace | Apply the usual expiry check | `EXPIRED` |
 | `EXPIRED` / `RELEASED_*` / `MALFORMED` | `_sweep_stale_leases()` (24h) | `expires_wall < now - 3600` (valid) or `mtime < now - 86400` (corrupt/candidate/reclaim) | Unlink stale artifact | `FREE` |
@@ -71,7 +73,7 @@ stateDiagram-v2
 1. **Crash after `O_CREAT|O_EXCL` candidate, before `os.link`**: Canonical path stays `FREE`; orphan `.candidate-*` is cleaned by `_sweep_stale_leases` (24h) or archive sweeper (10.25s).
 2. **Crash after `os.link`, before `release()`** (e.g., `HookDeadline` `os._exit(0)`): Path remains `HELD` until `expires_wall + reclaim_grace`, then transitions to `EXPIRED` and is reclaimed by the next contender or sweeper.
 3. **Crash inside `release()` after flipping `1` and before unlinking candidate**: Canonical path is `RELEASED_*`; orphan candidate is swept later.
-4. **Crash inside `_reclaim_path` after creating `.reclaim-<digest>` and before unlinking it**: Future contenders attempting to reclaim the same generation fail open until the sweeper unlinks `.reclaim-*` (300s in archive, 24h in quality-cache).
+4. **Crash inside `_reclaim_path` after creating `.reclaim-<digest>` and before unlinking it**: Contenders for the same generation fail open for 300 s, then the next one clears the claim itself (`clear_dead_claim`). No sweeper is needed, so locks outside the swept folders recover too. The age is the later of the modification and change time; Windows has no change time, so there it is the age of the lock file.
 5. **No directory `fsync`**: `os.link` and `os.rename` do not `fsync` the parent directory; on sudden power loss, an uncommitted link may vanish, reverting to `FREE`.
 
 ## Concurrency Behavior
@@ -90,3 +92,4 @@ Self-heals via generation-pinned reclaim on the next `acquire()` and periodic sw
 - **Non-object lease records**: `test_non_object_owner_is_reclaimed_after_grace` and `test_sweep_removes_aged_non_object_owner` verify reclaim and sweep of JSON arrays through the existing malformed-record age gates.
 - Verified by [test_state_machine_lease_lock.py](../../tests/test_state_machine_lease_lock.py).
 - **D12 (FIXED)**: `cursor_bridge_rollup._sweep_stale_locks` and `grok_hook_bridge._sweep_stale_locks` now sweep `.*.lock.reclaim-*` and `.*.lock.stale-*` artifacts alongside `*.lock` and `.*.lock.candidate-*`.
+- **Dead claim blocked a lock for good (FIXED, 5.13.93)**: only the archive and quality-cache folders were swept, so a process killed inside `_reclaim_path` on `.config.lease` stopped every later settings save. The same shape in `codemap_hint._claim_building_lock` and `module_runner._take_compile_lock` is fixed too. `tests/test_dead_lock_claim.py`.

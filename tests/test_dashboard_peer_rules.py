@@ -35,7 +35,8 @@ m.DAEMON_TOKEN_PATH, m.TRENDS_DB = root / "daemon-token", root / "trends.db"
 m.generate_standalone_dashboard = lambda **kw: note("regenerate") or str(root / "dashboard.html")
 m.parse_session_turns = lambda path: note("turns") or []
 m._manage_skill = m._manage_mcp = m._manage_codex_skill = m._manage_codex_mcp = lambda *a, **k: note("manage") or True
-m._set_v5_feature = lambda *a: note("toggle") or True
+import feature_switch
+feature_switch.save = lambda *a, **k: (note("toggle") or True, "Invented is on.")
 m._get_v5_feature_status = dict
 m._collect_management_data = dict
 m._live_savings_payload = lambda days: {"invented": days}

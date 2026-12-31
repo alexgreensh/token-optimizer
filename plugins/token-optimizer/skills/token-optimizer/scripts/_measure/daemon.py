@@ -3108,7 +3108,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_error(403, "Forbidden: invalid token")
             return
 
-        if clean == "api/v5/toggle":
+        if clean in ("api/v5/toggle", "api/v5/states"):
             length = int(self.headers.get("Content-Length", 0))
             if length > 4096:
                 self._json_response(413, {{"ok": False, "msg": "payload too large"}})
@@ -3118,35 +3118,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except (ValueError, UnicodeDecodeError):
                 self._json_response(400, {{"ok": False, "msg": "invalid json"}})
                 return
-            name = body.get("name", "")
-            enabled = bool(body.get("enabled", False))
-            # Validate name: alphanumeric + hyphens/underscores only.
-            # Prevents argument injection via subprocess argv.
             import re as _re, subprocess
-            if not name or not _re.match(r'^[a-zA-Z0-9_-]{{1,64}}$', name):
-                self._json_response(400, {{"ok": False, "msg": "invalid feature name"}})
-                return
-            action = "enable" if enabled else "disable"
+            if clean == "api/v5/states":
+                call = ["states"]
+            else:
+                name = body.get("name", "") if isinstance(body, dict) else ""
+                # Alphanumeric, hyphen and underscore only: nothing that argv could read as an option.
+                if not isinstance(name, str) or not _re.match(r'^[a-zA-Z0-9_][a-zA-Z0-9_-]{{0,63}}$', name):
+                    self._json_response(400, {{"ok": False, "msg": "invalid feature name"}})
+                    return
+                call = ["enable" if body.get("enabled") else "disable", name, "--json"]
+                if body.get("unlock") is True:
+                    call.append("--unlock")
             try:
                 result = subprocess.run(
-                    [sys.executable, _resolve_measure_py(), "v5", action, name, "--json"],
-                    capture_output=True, text=True, timeout=10,
+                    [sys.executable, _resolve_measure_py(), "v5"] + call,
+                    capture_output=True, text=True, timeout=15,
                     creationflags=_NO_WINDOW
                 )
-            except (subprocess.TimeoutExpired, OSError) as e:
-                self._json_response(500, {{"ok": False, "msg": "toggle backend unavailable: " + str(e)}})
+                reply = json.loads(result.stdout)
+                if not isinstance(reply, dict): raise ValueError("no answer")
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                self._json_response(500, {{"ok": False, "msg": "Token Optimizer did not answer, so nothing was confirmed. Reload the page to see the saved state."}})
                 return
-            if result.returncode == 0:
-                v5_features = {{}}
-                try:
-                    parsed = json.loads(result.stdout)
-                    v5_features = parsed.get("v5_features", {{}})
-                except (ValueError, KeyError):
-                    pass
-                state = "ENABLED" if enabled else "DISABLED"
-                self._json_response(200, {{"ok": True, "msg": state + ": " + name, "v5_features": v5_features}})
-            else:
-                self._json_response(500, {{"ok": False, "msg": result.stderr.strip()}})
+            self._json_response(200 if reply.get("ok") else 409, reply)
             return
         if clean in ("api/skill/archive", "api/skill/restore", "api/mcp/disable", "api/mcp/enable"):
             # The backend validates the displayed MCP snapshot under the config lease.

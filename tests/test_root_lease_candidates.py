@@ -17,6 +17,7 @@ def test_collect_sweeps_only_old_root_candidates(monkeypatch, tmp_path):
     root.mkdir()
     cache.mkdir()
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", root)
+    monkeypatch.setattr(measure, "CONFIG_DIR", root)
     monkeypatch.setattr(measure, "QUALITY_CACHE_DIR", cache)
     monkeypatch.setattr(measure, "_QLEASE_SWEEP_MARKER", cache / "sweep")
 
@@ -26,7 +27,7 @@ def test_collect_sweeps_only_old_root_candidates(monkeypatch, tmp_path):
         "assert lock.acquire(); print('locked', flush=True); time.sleep(60)"
     )
     env = dict(os.environ, PYTHONPATH=str(SCRIPTS))
-    for name in (".archive-cleanup.lease", ".cohort_tripwire.lock.lease"):
+    for name in (".archive-cleanup.lease", ".cohort_tripwire.lock.lease", ".config.lease", ".keepwarm_state.lock.lease"):
         proc = subprocess.Popen([sys.executable, "-c", code, str(root / name)],
                                 env=env, stdout=subprocess.PIPE, text=True)
         try:
@@ -35,7 +36,7 @@ def test_collect_sweeps_only_old_root_candidates(monkeypatch, tmp_path):
             proc.kill()
             proc.wait(timeout=5)
     candidates = list(root.glob("..*.candidate-*"))
-    assert len(candidates) == 2
+    assert len(candidates) == 4
     old = time.time() - 90000
     for candidate in candidates:
         os.utime(candidate, (old, old))

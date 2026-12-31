@@ -1870,7 +1870,13 @@ button.st-mega { text-align: left; align-self: flex-start; }
 }
 /* ========== HOOK TOGGLES ========== */
 .hook-toggle { position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }
-.hook-toggle input { opacity: 0; width: 0; height: 0; }
+.hook-toggle input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; z-index: 1; cursor: pointer; }
+.hook-toggle input:focus-visible + .hook-slider { outline: 2px solid var(--c-accent-cyan); outline-offset: 2px; }
+.hook-toggle input:disabled { cursor: not-allowed; }
+.hook-toggle input:disabled + .hook-slider { opacity: 0.45; }
+.switch-lock { font-size: 14px; line-height: 1.6; color: var(--c-text-dim); margin-bottom: 8px; }
+.switch-lock-ask { margin-top: 8px; padding: 12px; border: 1px solid var(--c-border); border-radius: 6px; color: var(--c-text-main); }
+.switch-lock-ask[hidden] { display: none; }
 .hook-slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background: var(--c-border); border-radius: 24px; transition: 0.3s; }
 .hook-slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background: var(--c-text-dim); border-radius: 50%; transition: 0.3s; }
 .hook-toggle input:checked + .hook-slider { background: var(--c-accent-cyan); }
@@ -2440,17 +2446,18 @@ function showCmdToast(opts) {
   });
 }
 
-// Brief error toast -- auto-dismisses after ~4s.
+// Error toast. Stays long enough to read two sentences.
 function showErrorToast(message) {
   var el = document.createElement('div');
   el.className = 'hook-cmd-toast visible';
   el.style.background = 'var(--c-waste-strong, #ef4444)';
   el.style.color = '#fff';
+  el.setAttribute('role', 'alert');
   el.textContent = message;
   document.body.appendChild(el);
   setTimeout(function() {
     if (el.parentNode) el.parentNode.removeChild(el);
-  }, 4000);
+  }, 10000);
 }
 
 function formatGap(seconds) {
@@ -2533,7 +2540,7 @@ function tokenSplitText(h, fmt) {
   parts.push(h.reread_available ? '~' + fmt(h.reread_tokens || 0) + ' re-reads avoided' : 're-reads unavailable');
   return parts.join(' &middot; ');
 }
-/*@include savings_story.js*//*@include weekly_limit_card.js*//*@include first_call_context.js*//*@include lever_savings.js*/
+/*@include savings_story.js*//*@include weekly_limit_card.js*//*@include first_call_context.js*//*@include lever_savings.js*//*@include feature_switches.js*/
 // Feature health card (Health tab): assets/feature_health.js.
 /*@include feature_health.js*/
 // Command-output coverage card (Health tab): assets/coverage_funnel.js.
@@ -5897,6 +5904,27 @@ var DB = (function() {
     if (sc) sc.scrollTop = y;
   }
 
+  var switchPage = {
+    live: function() { return window.__TOKEN_API_LIVE === true; },
+    post: function(path, body) { return window.__TOKEN_API_POST(path, body); },
+    fail: showErrorToast,
+    render: function(name) {
+      renderManagePreservingScroll();
+      var input = name && document.querySelector('[data-v5-name="' + name + '"]');
+      if (input) input.focus({ preventScroll: true });
+    },
+    terminal: function(args) {
+      showCmdToast({
+        title: 'This page cannot save changes',
+        body: 'It is open as a file, or its server is not running. Run this in a terminal:',
+        cmd: tcli('python3 measure.py ') + args,
+        hint: tcli('Or open the live dashboard: python3 measure.py dashboard --user --serve')
+      });
+    }
+  };
+
+  window.__TOKEN_SWITCH_PAGE = switchPage;
+
   function renderManage() {
     var el = document.getElementById('view-manage');
     if (!el) return;
@@ -5984,12 +6012,12 @@ var DB = (function() {
           : unavailable
           ? '<span style="background:var(--c-border);color:var(--c-text-dim);font-size:12px;padding:3px 10px;border-radius:4px;margin-left:10px;vertical-align:middle;">CODEX API GAP</span>'
           : envManaged
-          ? '<span style="background:var(--c-border);color:var(--c-text-dim);font-size:12px;padding:3px 10px;border-radius:4px;margin-left:10px;vertical-align:middle;">ENV-MANAGED</span>'
+          ? '<span style="background:var(--c-border);color:var(--c-text-dim);font-size:12px;padding:3px 10px;border-radius:4px;margin-left:10px;vertical-align:middle;">LOCKED</span>'
           : f.recommended
           ? '<span style="background:var(--c-badge-savings);color:#000;font-size:12px;padding:3px 10px;border-radius:4px;margin-left:10px;font-weight:700;vertical-align:middle;">RECOMMENDED</span>'
           : '<span style="background:var(--c-border);color:var(--c-text-dim);font-size:12px;padding:3px 10px;border-radius:4px;margin-left:10px;vertical-align:middle;">OPT-IN</span>';
         var sourceBadge = f.source === 'env'
-          ? '<span style="font-size:12px;color:var(--c-text-dim);margin-left:10px;">(set via env var, cannot toggle from dashboard)</span>'
+          ? ''
           : managedByHooks
           ? '<span style="font-size:12px;color:var(--c-text-dim);margin-left:10px;">(enable from Hooks / balanced profile)</span>'
           : unavailable
@@ -6001,14 +6029,14 @@ var DB = (function() {
         html += '<div class="hook-row" style="padding:20px var(--s-3);align-items:flex-start;border-top:1px solid var(--c-border);">' +
           '<label class="hook-toggle" style="margin-top:4px;transform:scale(1.2);transform-origin:left top;">' +
           '<input type="checkbox"' + (f.enabled ? ' checked' : '') +
-            ' data-v5-name="' + esc(fname) + '"' +
+            ' data-v5-name="' + esc(fname) + '" aria-label="' + esc(f.label) + '"' +
             (f.source === 'env' || unavailable || managedByHooks ? ' disabled' : '') + '>' +
           '<span class="hook-slider"></span></label>' +
           '<div class="hook-info" style="margin-left:8px;">' +
           '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">' +
           '<div style="font-size:19px;font-weight:700;">' + esc(f.label) + '</div>' +
           recBadge + sourceBadge + impactBadge +
-          '</div>' +
+          '</div>' + lockedSwitchHtml(fname, f, esc) +
           '<div style="font-size:16px;color:var(--c-text-main);margin-top:8px;line-height:1.6;">' +
           '<strong style="color:var(--c-accent-cyan);">What it does:</strong> ' + esc(f.what) +
           '</div>' +
@@ -6280,81 +6308,7 @@ var DB = (function() {
     // Bind manage toggles - live API if our custom server, clipboard fallback otherwise
     var isServed = window.__TOKEN_API_LIVE === true;
 
-    // --- v5 feature toggles ---
-    el.querySelectorAll('[data-v5-name]').forEach(function(input) {
-      input.addEventListener('change', function(e) {
-        // Env-managed / hook-managed / unavailable rows render the checkbox as
-        // disabled. Native clicks are blocked, but a programmatic change must not
-        // POST a config write the env var would silently shadow.
-        if (e.target.disabled) { return; }
-        var fname = e.target.dataset.v5Name;
-        var newState = e.target.checked;
-        var row = e.target.closest('.hook-row');
-
-        if (!isServed) {
-          // File:// or read-only daemon mode: can't write config from
-          // browser. Show a dashboard toast with the CLI command and a
-          // copy button instead of a blocking alert().
-          e.target.checked = !newState;
-          var cliCmd = tcli('python3 measure.py v5 ') + (newState ? 'enable' : 'disable') + ' ' + fname;
-          showCmdToast({
-            title: 'Toggling v5 features needs a terminal',
-            body: 'The read-only dashboard server can\u2019t write config. Run this in a terminal:',
-            cmd: cliCmd,
-            hint: tcli('Or re-open the dashboard with full API: python3 measure.py dashboard --user --serve')
-          });
-          return;
-        }
-
-        if (row) row.style.opacity = '0.5';
-
-        window.__TOKEN_API_POST('/api/v5/toggle', { name: fname, enabled: newState })
-        .then(function(r) { return r.json(); })
-        .then(function(resp) {
-          if (row) row.style.opacity = '1';
-          if (resp.ok) {
-            // Merge the enabled flags from resp.v5_features into the local
-            // data without dropping the render-time metadata (label,
-            // risk_level, desc, etc.). The daemon's response only carries
-            // {enabled: bool} per feature — a full replace would strip the
-            // descriptive fields that renderManage needs and trigger a
-            // TypeError inside esc(f.label). Fall back to flipping the
-            // single feature the user toggled if no v5_features came back.
-            if (data.manage && data.manage.v5_features) {
-              if (resp.v5_features && Object.keys(resp.v5_features).length > 0) {
-                Object.keys(resp.v5_features).forEach(function(k) {
-                  if (data.manage.v5_features[k] && typeof resp.v5_features[k] === 'object' && resp.v5_features[k] !== null) {
-                    data.manage.v5_features[k].enabled = !!resp.v5_features[k].enabled;
-                  }
-                });
-              } else if (data.manage.v5_features[fname]) {
-                data.manage.v5_features[fname].enabled = newState;
-              }
-            }
-            renderManagePreservingScroll();
-            // Toast
-            var toast = document.getElementById('hook-toast');
-            if (!toast) {
-              toast = document.createElement('div');
-              toast.id = 'hook-toast';
-              toast.className = 'hook-cmd-toast';
-              document.body.appendChild(toast);
-            }
-            toast.textContent = resp.msg || (newState ? 'Enabled.' : 'Disabled.');
-            toast.classList.add('visible');
-            setTimeout(function() { toast.classList.remove('visible'); }, 2500);
-          } else {
-            e.target.checked = !newState;
-            showErrorToast('Failed: ' + (resp.error || resp.msg || 'Unknown error'));
-          }
-        })
-        .catch(function(err) {
-          if (row) row.style.opacity = '1';
-          e.target.checked = !newState;
-          showErrorToast('Network error: ' + err.message);
-        });
-      });
-    });
+    bindFeatureSwitches(el, v5Features, switchPage);
 
     el.querySelectorAll('[data-manage-cmd]').forEach(function(input) {
       input.addEventListener('change', function(e) {
@@ -6415,7 +6369,7 @@ var DB = (function() {
             } else {
               if (row) row.style.opacity = '1';
               e.target.checked = !e.target.checked;
-              showErrorToast('Failed: ' + (resp.message || 'Unknown error'));
+              showErrorToast(switchFailure(resp));
             }
           })
           .catch(function(err) {
@@ -7512,7 +7466,7 @@ document.addEventListener('DOMContentLoaded', function() {
     window.__TOKEN_API_BASE = baseUrl || '';
   }
   // All mutations carry the per-install token and surface authorization failures.
-  window.__TOKEN_API_POST = function(path, body) {
+  window.__TOKEN_API_POST = function(path, body, retried) {
     if (window.location && window.location.protocol === 'file:') return Promise.reject(new Error('Open the live dashboard to make changes.'));
     var base = window.__TOKEN_API_BASE || '';
     var headers = { 'Content-Type': 'application/json' };
@@ -7523,6 +7477,10 @@ document.addEventListener('DOMContentLoaded', function() {
       headers: headers,
       body: JSON.stringify(body || {})
     }).then(function(r) {
+      // The key changes when the server restarts. Fetch the new one and try once more.
+      if (r.status === 403 && !retried) {
+        return _fetchToken(base).then(function() { return window.__TOKEN_API_POST(path, body, true); });
+      }
       if (r.status === 403) {
         var err = new Error('Authentication failed — reload the page to refresh the token.');
         err.authError = true;
@@ -7663,7 +7621,11 @@ document.addEventListener('DOMContentLoaded', function() {
           }
         })
         .catch(function() {})
-        .finally(startApp);
+        .finally(function() {
+          startApp();
+          var saved = data.manage && data.manage.v5_features;
+          if (window.__TOKEN_API_LIVE && saved && window.__TOKEN_SWITCH_PAGE) refreshFeatureSwitches(saved, window.__TOKEN_SWITCH_PAGE);
+        });
     } catch(e) {
       startApp();
     }

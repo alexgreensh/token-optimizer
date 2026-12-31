@@ -129,6 +129,8 @@ _COLD_COMPILE_WAIT_ENV = "TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S"
 # A lock older than this belongs to a compile that died (killed, machine
 # slept): the next hook takes over. ~4x the slowest compile measured (28 s).
 _COLD_COMPILE_LOCK_STALE_S = 120.0
+# A claim on a stale lock is held for milliseconds; an older one was left by a dead process.
+_DEAD_CLAIM_S = 300.0
 _COLD_COMPILE_LOCK = ".token-optimizer-compile.lock"
 _COLD_COMPILE_FAILED = ".token-optimizer-compile.failed"
 _COLD_COMPILE_TAG = "token-optimizer-bytecode-warmup"
@@ -313,7 +315,7 @@ def _take_compile_lock(lock: str):
     once via inode-verified hardlink-pin + rename (D9)."""
     import time
 
-    for _attempt in range(2):
+    for _attempt in range(3):  # clear a dead claim, clear the stale lock, take it
         try:
             fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -329,7 +331,20 @@ def _take_compile_lock(lock: str):
             try:
                 os.link(lock, claim)
             except FileExistsError:
-                return False  # another contender already claimed this stale inode
+                # Another contender has this stale inode, unless it died holding
+                # it: a claim lives for milliseconds, so an old one is cleared.
+                try:
+                    held = os.stat(claim)
+                    if time.time() - max(held.st_mtime, held.st_ctime) <= _DEAD_CLAIM_S:
+                        return False
+                    gone = f"{claim}.dead-{os.urandom(8).hex()}"
+                    os.rename(claim, gone)
+                    os.unlink(gone)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return False
+                continue
             except OSError:
                 # Filesystems without hard links: best-effort stale unlink.
                 try:

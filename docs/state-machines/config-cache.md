@@ -61,7 +61,7 @@ stateDiagram-v2
 3. **Callable updater race**: When `callable(value)` is passed to `_write_config_flag`, it checks `config_cache.raw(CONFIG_PATH) != held` before `os.replace` and aborts if the lease expired and another writer saved.
 
 ## Concurrency Behavior
-- **Two writers (`_write_config_flag`)**: Serialized by `.config.lease` (`acquire_timeout=0.075`, `reclaim_released=True`). Contenders that time out skip the write silently.
+- **Two writers (`_write_config_flag`)**: Serialized by `.config.lease` (`acquire_timeout=0.075`, `reclaim_released=True`). Contenders that time out skip the write and return `False`. A hook may ignore that. A choice made by a person goes through `feature_switch.save` or `keep_choice`, which retry (3 s or 0.5 s), read the value back and report a failure.
 - **Two threads calling `config_cache.read`**: Serialized by `threading.Lock` (`_lock`), though `path.stat()` executes outside `_lock`.
 - **Two sessions**: Share one `config.json`; `plugin_env._safe_load_json` uses `(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)` inside hooks only.
 
@@ -76,3 +76,23 @@ Call `config_cache.clear()` in long-lived processes (daemon/tests) or restart th
 - **D4 (FIXED)**: `config_cache.read` now keys on `(str(path), stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)`. Verified by passing regression test `test_defect_d4_stale_read_on_same_size_same_mtime_atomic_replace` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
 - **D5 (FIXED)**: `_write_config_flag` fails closed without overwriting `config.json` (returns `False` on corrupt JSON, non-dict JSON, symlink, or unreadable file; propagates `UnicodeDecodeError` while leaving bytes intact on invalid UTF-8 per `test_config_write_unlocked_race`). Verified by passing regression test `test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
 - **D14 (FIXED)**: `_write_config_flag` now `os.fsync`s both the temp file and parent directory around `os.replace`.
+
+## Feature switches
+
+One switch on the Manage tab, `feature_switch.py` and `assets/feature_switches.js`. The page is a file built earlier, so it asks for the saved states (`/api/v5/states`) each time it opens. A server from before 5.13.93 has no answer, and the page keeps what it was built with.
+
+| State | Event | Next state |
+|---|---|---|
+| Free (the saved choice or the default decides) | A click | Saving. The switch is disabled until the answer, so one click is one request. |
+| Saving | The value is read back as saved | Free, with the new choice and a message. |
+| Saving | The lock stays busy for 3 s, or `config.json` cannot be written | Free, unchanged. The switch goes back and the page says why. |
+| Saving | The server does not answer | Unknown. The switch goes back, and the page says that nothing was confirmed and to reload. |
+| Saving | The server refuses the key (it changed at a restart) | Saving. The page fetches the new key and tries once more, then says to reload. |
+| Free or locked | The page is opened as a file | Unchanged. The page shows the command to run. |
+| Locked (an environment variable decides) | The variable is only in the global settings file | Locked, with an Unlock button. |
+| Locked | The variable comes from a project file, a shell, or differs between them | Locked. The page says where, and offers no button. |
+| Locked, asked | Cancel | Locked. |
+| Locked, asked | Remove the line | Free. The present state is saved first, then exactly that one line leaves the settings file. |
+| Locked, asked | The choice cannot be saved, or the settings file cannot be changed | Locked. The variable still decides, as before. |
+
+Verified by `tests/test_feature_switch.py` (real command line and server) and `tests/test_feature_switch_page.py`.

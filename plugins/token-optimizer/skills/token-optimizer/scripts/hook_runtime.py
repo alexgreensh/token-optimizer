@@ -273,6 +273,33 @@ _NO_HARD_LINK_ERRNOS = frozenset(
 )
 
 
+# A claim is held for milliseconds. One this old belongs to a process that died.
+DEAD_CLAIM_SECONDS = 300.0
+
+
+def clear_dead_claim(claim, now=None):
+    """Remove a reclaim claim whose owner died. True when the name is free again.
+
+    A claim is a hard link, so it shares the lock file's modification time. The
+    change time is when the link was made (Windows has none, and falls back to
+    the file's own age). Renaming first means only one contender removes it.
+    """
+    claim = str(claim)
+    try:
+        info = os.lstat(claim)
+        made = max(info.st_mtime, info.st_ctime)
+        if (time.time() if now is None else now) - made <= DEAD_CLAIM_SECONDS:
+            return False
+        gone = f"{claim}.dead-{os.urandom(8).hex()}"
+        os.rename(claim, gone)
+        os.unlink(gone)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 class LeaseLock:
     """Portable, bounded, fail-open lock backed by an exclusive-create file."""
 
@@ -457,7 +484,7 @@ class LeaseLock:
         unlink into a conditional operation without platform-specific APIs.
         A paused stale reclaimer may link a successor, but validation prevents
         it from unlinking that successor. A process killed mid-reclaim leaves
-        its claim behind, making future contenders fail open.
+        its claim behind; clear_dead_claim removes it once it is old enough.
         """
 
         import hashlib
@@ -465,7 +492,14 @@ class LeaseLock:
         claim = self.path.with_name(f".{self.path.name}.reclaim-{digest}")
         try:
             os.link(str(self.path), str(claim))
-        except (FileExistsError, OSError):
+        except FileExistsError:
+            if not clear_dead_claim(claim):
+                return False
+            try:
+                os.link(str(self.path), str(claim))
+            except OSError:
+                return False
+        except OSError:
             return False
         try:
             current = os.stat(self.path)

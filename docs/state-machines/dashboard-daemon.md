@@ -129,3 +129,17 @@ A reachable daemon can clear a stale install failure. Explicit successful setup 
 - Fixed invalid UTF-8 aborting consent reads before the existing JSON fallback. `tests/test_state_machine_dashboard_daemon.py::test_daemon_consent_get_recovers_from_invalid_utf8`.
 - Fixed concurrent consent writes sharing one staging file. The final successful replacement determines the decision. `tests/test_state_machine_dashboard_daemon.py::test_overlapping_daemon_consent_writes_keep_separate_staging_files`.
 - Fixed consent unset reporting success when removal failed. `tests/test_state_machine_dashboard_daemon.py::test_daemon_consent_unset_reports_failed_removal`.
+
+## Rebuild publication and recovery
+
+| State | Event | Next state |
+|---|---|---|
+| Running | The shared report lock is busy when a standalone rebuild arrives | Waiting. A separate kernel lock admits one detached waiter, including when a self-heal child is the holder. |
+| Waiting | The report holder exits, crashes, or unwinds | Running. The child takes the report lock and starts its build watchdog. |
+| Running | A checkpoint sees a newer installed version, or publication finds a newer page | Superseded. The report unwinds and releases its lock. |
+| Running | The version or shape is stale, the savings calculation succeeds, and a complete previous page exists | Published partial. Replace its savings payload atomically and label the other sections as previous data. Mark the sidecar refreshing so the page remains eligible for rebuild. |
+| Running or published partial | The full render succeeds | Published full. Replace the entire page and write the normal freshness sidecar. |
+| Running or published partial | The process exits unexpectedly or the build watchdog reaches its time limit | Crashed or timed out. The report lock is released and the last complete document remains readable. |
+| Crashed or timed out | The next eligible self-heal or explicit rebuild claims the report lock | Retried. A provisional sidecar still makes the snapshot stale. |
+
+Publication takes a per-path kernel lock from the version check through the sidecar write. The HTML and sidecar are separate atomic replacements. A crash between replacements leaves the sidecar from the earlier publication. The new HTML also identifies its writer so the next publication can reject a downgrade even if the sidecar is stale. Already released rebuilds still follow the rules they shipped with. A queued child can start as soon as those rebuilds release their report lock.

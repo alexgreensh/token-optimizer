@@ -19,6 +19,8 @@ from _measure import report_work  # noqa: E402
 BUSY = "Another report is being built right now"
 # The real command, except that the browser stays closed.
 RUN = """import sys, measure
+from _measure import dashboard_publish
+dashboard_publish.request_refresh = lambda facade, days: True
 measure._open_dashboard = lambda fallback_filepath: print("OPENED", fallback_filepath)
 sys.argv = ["measure.py", *sys.argv[1:]]
 measure._dispatch_dashboard(sys.argv[1:])
@@ -51,7 +53,7 @@ def test_a_running_report_is_named_to_the_person_who_waits(tmp_path, page, old_p
         out = _dashboard(tmp_path, *flags)
     assert out.returncode == (0 if old_page else 1)
     assert page.exists() is old_page
-    assert ("Right after an update it can take up to an hour." in out.stderr) is not bool(flags)
+    assert ("The dashboard refresh has been requested." in out.stderr) is not bool(flags)
     if flags:
         assert out.stdout == out.stderr == ""
     elif old_page:

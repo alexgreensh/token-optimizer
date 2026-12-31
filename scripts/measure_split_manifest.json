@@ -27598,6 +27598,7 @@
     "archive_proof",
     "own_note_price",
     "page_at_once",
+    "dashboard_publish",
     "price_catchup",
     "setup_writes",
     "setup_subagents"

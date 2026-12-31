@@ -16,7 +16,7 @@
 ### Single-Flight Coordinator (`report-work.lock`)
 1. `UNLOCKED`: `report-work.lock` exists (or absent) with no active `LOCK_EX` (`fcntl.flock` / `msvcrt.locking`).
 2. `ACTIVE_SINGLE_FLIGHT`: One background/CLI report pass holds `LOCK_EX` on `report-work.lock`, sets `_active` `ContextVar`, opens `report-inputs.db`, and yields CPU slices via `checkpoint()` (`CPU_SECONDS=0.4`, `REST_SECONDS=0.6`).
-3. `DEFERRED_CONTENDED`: Competing non-blocking `single_flight` attempt gets `EAGAIN`/`EWOULDBLOCK` and immediately returns `_defer(m, name)` without queuing (except `compact-instructions --install`, which waits up to 2 s).
+3. `DEFERRED_CONTENDED`: Competing non-blocking `single_flight` attempt gets `EAGAIN`/`EWOULDBLOCK` and immediately returns `_defer(m, name)` and requests a detached waiter for standalone dashboards. The `compact-instructions --install` command waits up to 2 s.
 4. `DEFERRED_HOOK`: `explicit_hook()` is True; `guarded()` never takes the lock or runs a heavy scan (for `generate_standalone_dashboard`, arms self-heal and spawns a detached worker instead).
 
 ### Derived Input Cache (`report-inputs.db` row)
@@ -34,7 +34,7 @@
 | From | Event / Trigger | Guard | Action | To |
 |---|---|---|---|---|
 | `UNLOCKED` | CLI / detached worker calls `guarded(op)` | `not explicit_hook()`, non-blocking `flock(LOCK_EX)` succeeds | Open `report-inputs.db`, set `_active`, run op, release on exit | `ACTIVE_SINGLE_FLIGHT` -> `UNLOCKED` |
-| `ACTIVE_SINGLE_FLIGHT` | Second CLI/worker enters `guarded(op)` | `flock(LOCK_EX | LOCK_NB)` fails | Return `_defer(m, name)` without queuing | `DEFERRED_CONTENDED` |
+| `ACTIVE_SINGLE_FLIGHT` | Second CLI/worker enters `guarded(op)` | `flock(LOCK_EX | LOCK_NB)` fails | Return `_defer(m, name)` and request one detached waiter for standalone dashboards | `DEFERRED_CONTENDED` |
 | Any | Hook process enters `guarded(op)` | `explicit_hook() == True` | Return `_defer` (or checkpoint-only for flush worker) | `DEFERRED_HOOK` |
 | `INPUTS_CACHE_MISS` | `cached(kind, path, compute)` | `before == fingerprint(path)`, `valid(v)`, not `needs_resume` | Compress + `INSERT OR REPLACE INTO inputs` | `INPUTS_CACHE_HIT` |
 | `INPUTS_CACHE_HIT` | Source file changes or version/price key changes | Stamp mismatch | Recompute and replace row | `INPUTS_CACHE_HIT` |
@@ -54,7 +54,7 @@ stateDiagram-v2
     INPUTS_CACHE_MISS --> INPUTS_CACHE_HIT: "compute valid & fingerprint stable"
     INPUTS_CACHE_MISS --> UNSTAMPABLE_EVOLVING: "file changed mid-compute or needs_resume"
     DEFERRED_HOOK --> [*]: "hook invocation returns without an inline report"
-    DEFERRED_CONTENDED --> [*]: "contender returns without queuing this pass"
+    DEFERRED_CONTENDED --> [*]: "contender returns, dashboard requests a detached waiter"
     UNSTAMPABLE_EVOLVING --> [*]: "computed result returned without a cache stamp"
     INPUTS_CACHE_HIT --> INPUTS_CACHE_CORRUPT_SELF_HEAL: "zlib/JSON decode error"
     INPUTS_CACHE_CORRUPT_SELF_HEAL --> INPUTS_CACHE_HIT: "recompute + INSERT OR REPLACE"
@@ -88,3 +88,5 @@ Deleting `report-inputs.db` (and `-wal`/`-shm`) is always safe: it is a purely d
 ## Defects & Verification
 - No confirmed invariant violations on current code.
 - Verified by [test_state_machine_report_work.py](../../tests/test_state_machine_report_work.py).
+
+Automatic compaction reuses transcript boundaries and per-session replay results. The replay key includes the formula version, effective pricing, and a digest of the deduplicated turns, receipt-selected boundaries, and replay stops. Cross-session deduplication and changed receipts therefore invalidate replay independently of transcript changes.

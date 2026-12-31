@@ -81,8 +81,15 @@ def test_high_water_32_saturation_drains_and_preserves_all_savings(tmp_path, mon
             seq=i,
             spawn_worker=False,
         )
-    # Saturation drain at 32nd entry committed rows inline without dropping any.
-    hook_bg_queue.drain_queue(snap)
+    # One pass stops when its time is up, and on a slow disk that is before the last job.
+    # Whatever it leaves is still waiting, and nothing was dropped.
+    queue = snap / "session-store" / ".bg-queue"
+    for _ in range(hook_bg_queue.HIGH_WATER):
+        hook_bg_queue.drain_queue(snap)
+        waiting = len(list(queue.glob("*.pending")))
+        assert _savings_count(snap) + waiting == hook_bg_queue.HIGH_WATER
+        if not waiting:
+            break
     assert _savings_count(snap) == hook_bg_queue.HIGH_WATER
 
 

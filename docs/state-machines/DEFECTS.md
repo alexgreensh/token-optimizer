@@ -75,6 +75,7 @@ Each test below fails on the code before its fix.
 | **D56** | **FIXED** | P2 | OpenCode: a move could replace, or take the log from, a database another process had already put in place | [opencode](opencode.md) | `opencode/src/util/env.datadir.test.ts` |
 | **D57** | **FIXED** | P2 | OpenClaw: two processes pruning the event log at once could drop new events | [openclaw](openclaw.md) | `openclaw/src/telemetry-prune.test.cjs` |
 | **D58** | **FIXED** | P3 | For some hours around midnight, "unused for 30 days" could be decided on 29 or 31, because local days were compared with UTC ones | [savings-levers](savings-levers.md) | `tests/test_usage_truth_matrix.py::test_f1_the_30_days_are_the_users_own_days` |
+| **D59** | **FIXED** | P3 | A prompt in a new session, sent without a transcript path, could refresh and save the session that wrote last | [quality-cache](quality-cache.md) | `tests/test_hook_routes_agree.py::test_a_prompt_in_a_new_session_leaves_the_other_sessions_alone` |
 
 ---
 

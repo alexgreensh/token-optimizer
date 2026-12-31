@@ -576,13 +576,12 @@ def test_windows_simulation_uses_portable_config_and_tripwire_leases(
         with monkeypatch.context() as backend:
             if os.name == 'posix':
                 from _measure import keepwarm_rearm
+                import hook_provenance  # before the stand-in: a first import keeps what it finds
                 backend.setitem(sys.modules, 'msvcrt', SimpleNamespace(LK_NBLCK=2, locking=windows_lock))
                 backend.setattr(keepwarm_rearm, 'os', SimpleNamespace(**{**vars(os), 'name': 'nt'}))
-                # keepwarm_rearm.os_lock locks through hook_provenance, which bound its
-                # backend at FIRST import: real fcntl when an earlier test imported it,
-                # nothing when this test did. Give it the Windows backend either way.
+                # keepwarm_rearm.os_lock locks through hook_provenance, which bound the real
+                # fcntl at import. Give it the Windows backend.
                 import errno
-                import hook_provenance
                 backend.setattr(hook_provenance, 'fcntl', None)
                 backend.setattr(hook_provenance, 'msvcrt', SimpleNamespace(LK_NBLCK=2, locking=windows_lock))
                 backend.setattr(hook_provenance, '_BUSY', frozenset((errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK))))

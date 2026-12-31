@@ -65,7 +65,9 @@ class _Session:
         self.state = self.home / ".claude" / "token-optimizer"
 
     def fire(self, event: str, needle: str = "", matcher: str | None = None, **more):
-        """One hook, with the refresh throttle and the save cooldown run out."""
+        """One hook, with the refresh throttle, its lock's reservation and the save cooldown run out."""
+        for lease in self.state.glob("quality-cache-*.qlease"):
+            lease.unlink()  # nobody holds it: _settle() saw every job end
         for path in self.state.glob("quality-cache-*.json"):
             cache = json.loads(path.read_text(encoding="utf-8"))
             if "last_checkpoint_epoch" in cache:
@@ -144,6 +146,24 @@ def test_a_whole_session_says_and_saves_the_same(both):
     for key in ("score", "fill_pct", "compactions", "turns", "tool_calls", "decisions_found", "total_messages",
                 "milestones_captured", "progressive_bands_captured", "last_checkpoint_trigger"):
         assert short_cache.get(key) == long_cache.get(key), key
+
+
+def test_a_prompt_in_a_new_session_leaves_the_other_sessions_alone(tmp_path):
+    """A session without a transcript yet: the newest one is another session's."""
+    session = _Session(tmp_path, "short", 170_000)
+    session.fire("SessionStart")
+    session.fire("PostCompact", "quality-cache --force")
+    before = session.cache()
+    new = {"session_id": OTHER_SESSION, "transcript_path": "", "prompt": "continue the parser work"}
+    for event in ("SessionStart", "UserPromptSubmit"):
+        _said, saves = session.fire(event, **new)
+        assert saves == [], event
+    after = session.cache()
+    # The harness itself sets the save clock back.
+    assert {**after, "last_checkpoint_epoch": 0} == {**before, "last_checkpoint_epoch": 0}
+    # Control: its own prompt does refresh and save.
+    _said, saves = session.fire("UserPromptSubmit", prompt=LOOPING)
+    assert saves
 
 
 @pytest.mark.parametrize("event, needle, trigger", [

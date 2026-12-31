@@ -772,9 +772,9 @@ def test_hook_with_explicit_session_id_never_falls_through_to_env_thread():
         assert measure._current_jsonl_for_hook(None).name == "parent-thread.jsonl"
 
 
-def test_claude_hook_resolution_is_id_first_then_mtime_guess(tmp_path):
-    """Claude runtime unchanged: the session id wins over a newer transcript; with
-    no match the mtime guess still applies (behavioral pin for the helper)."""
+def test_claude_hook_resolution_with_an_id_is_never_another_session(tmp_path):
+    """The session id wins over a newer transcript, and with no match there is no guess:
+    the newest transcript belongs to somebody else. Only a call without an id takes it."""
     projects = tmp_path / "projects" / "proj"
     projects.mkdir(parents=True)
     mine = projects / "my-session-id.jsonl"
@@ -788,7 +788,8 @@ def test_claude_hook_resolution_is_id_first_then_mtime_guess(tmp_path):
     measure.CLAUDE_DIR = tmp_path
     try:
         assert measure._current_jsonl_for_hook("my-session-id") == mine
-        assert measure._current_jsonl_for_hook("no-such-session") == newer
+        assert measure._current_jsonl_for_hook("no-such-session") is None
+        assert measure._current_jsonl_for_hook("unknown") == newer
         assert measure._current_jsonl_for_hook(None) == newer
     finally:
         measure.detect_runtime, measure.CLAUDE_DIR = saved

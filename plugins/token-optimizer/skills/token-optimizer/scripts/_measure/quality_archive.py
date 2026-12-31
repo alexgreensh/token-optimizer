@@ -1744,22 +1744,19 @@ def _codex_unresolved_message(res):
 
 
 def _current_jsonl_for_hook(session_id):
-    """Resolve the transcript for a hook that may carry an explicit session id.
+    """The transcript for a hook that may carry a session id: that session's own, or None.
 
-    Claude/other runtimes: session id first, then the mtime guess (unchanged).
-    Codex: when a session id is supplied, its own transcript or None. Falling
-    through to the invoking-thread resolver would mix another session's
-    transcript into this session's checkpoint/cache (a subagent hook can
-    inherit the parent's CODEX_THREAD_ID). With no session id, the invoking
-    thread resolver applies.
+    A guess here is another session's transcript. A prompt in a session without a
+    transcript yet would refresh, warn about and checkpoint whichever session wrote last.
+    Only a call without a usable id takes the current session: on Codex the invoking
+    thread's, elsewhere the newest transcript.
     """
     _measure_facade = _compat.facade()
-    if session_id and _measure_facade._use_codex_session_adapter():
+    if session_id and _measure_facade.sanitize_session_id(session_id) != "unknown":
         return _measure_facade._find_session_jsonl_by_id(session_id)
-    filepath = _measure_facade._find_session_jsonl_by_id(session_id) if session_id else None
-    if filepath is None:
-        filepath = _measure_facade._find_current_session_jsonl()
-    return filepath
+    if session_id and _measure_facade._use_codex_session_adapter():
+        return None
+    return _measure_facade._find_current_session_jsonl()
 
 
 def _find_current_session_jsonl():
@@ -5392,8 +5389,8 @@ def quality_cache(throttle_seconds=None, warn_threshold=None, quiet=None, sessio
     if session_jsonl:
         filepath = _measure_facade.Path(session_jsonl) if _measure_facade.Path(session_jsonl).exists() else None
     else:
-        # Resolve by identity before falling back to an mtime guess: a wrong
-        # guess writes this session's score into another session's cache.
+        # By identity, never a guess when there is an id: a wrong one writes
+        # this session's score into another session's cache.
         filepath = _measure_facade._current_jsonl_for_hook(session_id)
 
     # Per-session cache: each session has its own file to avoid cross-session pollution

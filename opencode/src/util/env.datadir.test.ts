@@ -315,7 +315,7 @@ test("REGRESSION: a move that is only slow is never taken over, a dead one is", 
   slow.close(); // as when its process ends
   expect(migrateLegacyDataDir(project, target, SLUG)).toBe(true);
   expect(existsSync(lock)).toBe(false);
-});
+}, 20_000); // the refused move first waits out its 5 seconds, bun's own limit for a test
 
 test("REGRESSION: a linked database at the new place is judged by its content", () => {
   const root = mkdtempSync(join(tmpdir(), "to-migrate-link-real-"));

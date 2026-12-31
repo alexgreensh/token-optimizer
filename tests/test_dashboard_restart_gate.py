@@ -180,6 +180,38 @@ def test_an_update_left_for_a_busy_moment_is_finished_later(job, monkeypatch):
     assert dashboard_restart.settle(measure, "Darwin") == "noop-healthy"
 
 
+@pytest.mark.parametrize("cut_off_at", ["before the restart", "while stopping the old one"])
+def test_an_update_that_was_cut_off_is_finished_later(job, monkeypatch, cut_off_at):
+    from _measure import dashboard_restart
+
+    class Stopped(BaseException):
+        pass
+
+    def stopped(*args, **kwargs):
+        raise Stopped
+
+    job.version = "0.0.1"
+    script = job.data / "dashboard-server.py"
+    _own_script(job, "0.0.1")
+    job.start()
+    assert dashboard_restart.refresh_due(measure, {script})
+    _own_script(job, measure.TOKEN_OPTIMIZER_VERSION)
+    if cut_off_at != "before the restart":
+        with monkeypatch.context() as patch, pytest.raises(Stopped):
+            patch.setattr(measure, "_reclaim_posix_daemon_port", stopped)
+            measure._restart_dashboard_daemon("Darwin")
+    assert not dashboard_restart.refresh_due(measure, {script}), "the script alone looks finished"
+
+    with monkeypatch.context() as patch, pytest.raises(Stopped):  # the next session is cut off too
+        patch.setattr(measure, "_reclaim_posix_daemon_port", stopped)
+        dashboard_restart.settle(measure, "Darwin")
+    job.version = measure.TOKEN_OPTIMIZER_VERSION
+    assert dashboard_restart.settle(measure, "Darwin") == "restarted"
+    assert measure._daemon_served_version() == measure.TOKEN_OPTIMIZER_VERSION
+    assert dashboard_restart.settle(measure, "Darwin") == "noop-healthy"
+    assert not (job.data / dashboard_restart.STATE_NAME).exists()
+
+
 def test_only_the_repair_child_may_call_a_dashboard_hung(job, monkeypatch):
     from _measure import dashboard_restart
     monkeypatch.setattr(dashboard_restart, "inspect", lambda m, timeout=3: ("busy", None))

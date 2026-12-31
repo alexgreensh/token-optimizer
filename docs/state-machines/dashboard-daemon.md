@@ -8,7 +8,7 @@ This map covers daemon supervision, dashboard publication, and the locks and sid
 
 | Store | Location and access |
 |---|---|
-| `.dashboard-restart-state.json` | Snapshot directory. `dashboard_restart.py` records unresolved health checks and clears them when a reply identifies the daemon. |
+| `.dashboard-restart-state.json` | Snapshot directory. `dashboard_restart.py` records unresolved health checks and a restart that is owed after an update. It clears them when the right version is seen serving. |
 | `dashboard-restarts.jsonl` | Daemon log directory. Restart gate appends actions and reasons, consults the last timestamp for grace, and rotates above 64 KiB to the newest 100 lines. |
 | `daemon-consent.json` | Snapshot directory. `cli.py` reads and sets bookmarkable URL consent, and unsets it by unlinking. |
 | `.daemon-install-failed` | Snapshot directory. `daemon.py` writes a sticky text breadcrumb for definitive installer failures. Worker retry gates check presence. Doctor and `hook_lifecycle.py` surface the reason. `daemon-install-failed.json` was a read-only name in the fast health hook prior to the fix. |
@@ -41,6 +41,10 @@ SessionStart and UserPromptSubmit route through fast health or the daemon pulse.
 | Down | Revive or restart decision | Outside 60-second start grace | Request service start and log reason | Starting |
 | Starting or busy | Another unresolved probe | Fewer than three checks or less than 15 minutes, or caller is outside daemon-revive | Persist first check time and increment count | Unresolved |
 | Unresolved | Later identified reply | Reply supplies a version | Remove unresolved record, attempt restart if served version is older | Identified |
+| Identified | An update is about to replace the script | A script on disk is older and none ranks above it | Write the owed restart first, then the script | Restart owed |
+| Restart owed | The hook is stopped before the job restarts | None | The note stays | Restart owed |
+| Restart owed | A later session gets a version from the job | The served version is older | Restart, and keep the note until the new version is seen | Starting |
+| Restart owed | A later session gets a version from the job | The served version is current, or a newer install owns the job | Remove the note | Identified |
 | Unresolved | Detached revive confirms hang | At least three prior checks over at least 15 minutes, three probes agree | Enter replacement path | Starting |
 | Identified | Restart request | Existing installation outranks caller, or same version is already served | Leave job running | Identified |
 | Identified or unknown identity | Restart gate selects replacement | Version and ownership checks permit | Attempt replacement through service manager, record actions | Starting |

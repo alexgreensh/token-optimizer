@@ -20,11 +20,15 @@ RESERVE = 33000
 DEFAULT_FIRING_SIZES = (367000, 967000)
 # A compaction this far below the window is still the window's own.
 BAND = 60000
-# The careful end, on purpose: a compaction is charged for reading this much back in,
-# with extra requests, and for a summary twice as long as the text it left behind.
-READ_BACK = 60000
-EXTRA_REQUESTS = 4
-SUMMARY_FACTOR = 2
+# What a compaction costs beside its rebuild: measured values, never a worst case, because
+# a worst case per compaction grows with every compaction until it hides the whole saving.
+# docs/METHODOLOGY.md ("Measured charges") holds the evidence for each, and
+# tests/test_savings_both_ways.py fails when code and evidence differ.
+# Model: (tokens read back in, extra requests). Unlisted models take the largest measured.
+READ_BACK = {'claude-opus-5-5': (5000, .6), 'claude-opus-5-6': (17000, 2)}
+SUMMARY_FACTOR = 1.25
+# The summary call reads the conversation once, and sends (uncached, cache write) this much besides.
+SUMMARY_CALL = (8100, 3200)
 CHARS_PER_TOKEN = 3
 UNKNOWN_SUMMARY = 20000
 # Windows Token Optimizer has recommended. Any other value was not our advice.
@@ -49,6 +53,17 @@ def _write_rate(card, turn):
     return card.get('cache_write', card['input'] * 1.25)
 
 
+def _read_back(model):
+    return READ_BACK.get(model) or max(READ_BACK.values())
+
+
+def _compaction(size, rate, card, write, summary, left, wrote, back, extra):
+    """Bill of one compaction at this size, up to and with the first request after it."""
+    read, (fresh, stored) = card['cache_read'], SUMMARY_CALL
+    return (size * rate + fresh * card['input'] + stored * write + summary * card['output'] + (wrote + back) * write
+            + max(0, left - wrote) * read + extra * (left + back) * read) / 1000000
+
+
 def replay(facade, turns, events, stops=()):
     """{boundary id: signed estimate} for the compactions the new window started.
 
@@ -71,7 +86,7 @@ def replay(facade, turns, events, stops=()):
         row['own_cost_usd'] += own
 
     gap, row, pending, last, position = 0, None, None, None, 0
-    left = wrote = summary = 0
+    left = wrote = summary = back = extra = 0
     # Claude Code writes its own error lines as turns too. They are no requests and end nothing.
     for turn in sorted((t for t in turns if t['context']), key=lambda t: t['stamp']):
         while position < len(marks) and marks[position][0] < turn['stamp']:
@@ -90,7 +105,8 @@ def replay(facade, turns, events, stops=()):
             event, pending = pending, None
             row = found[event['boundary_id']] = {'tokens_saved': 0, 'cost_saved_usd': 0.0, 'net_limit_units': 0.0,
                                                  'own_cost_usd': 0.0, 'turns': 0}
-            dropped = event['before'] - context - READ_BACK
+            back, extra = _read_back(turn.get('model'))
+            dropped = event['before'] - context - back
             if dropped <= 0:
                 gap, row, last = 0, None, turn
                 continue
@@ -98,21 +114,23 @@ def replay(facade, turns, events, stops=()):
             summary = chars / CHARS_PER_TOKEN * SUMMARY_FACTOR if chars else max(UNKNOWN_SUMMARY, int(event.get('after') or 0))
             left, wrote = context, int(turn.get('cache_creation') or 0)
             cold = (event['stamp'] - last['stamp']).total_seconds() > lifetime
-            cost = (event['before'] * (write if cold else read) + summary * card['output'] + (wrote + READ_BACK) * write
-                    + EXTRA_REQUESTS * (left + READ_BACK) * read) / 1000000
-            add(row, -cost, card, own=cost)
+            old, rate = event['old_fires_at'], write if cold else read
+            cost = _compaction(event['before'], rate, card, write, summary, left, wrote, back, extra)
+            # The other session pays for this request too, at the size it has grown to by now.
+            add(row, min(old, event['before'] + gap) * rate / 1000000 - cost, card, own=cost)
             row['turns'] = 1
             gap += dropped
-            old = event['old_fires_at']
         elif row is not None:
             row['turns'] += 1
+            cold = int(turn.get('cache_read') or 0) < context * .5 and idle > lifetime
+            rate = write if cold else read
             if context + gap >= old:
-                add(row, (old * read + summary * card['output'] + (wrote + READ_BACK) * write
-                          + EXTRA_REQUESTS * (left + READ_BACK) * read) / 1000000, card)
-                gap = min(0, left + READ_BACK - context)
+                add(row, _compaction(old, rate, card, write, summary, left, wrote, back, extra)
+                    - context * rate / 1000000, card)
+                # Never above zero: right after our own compaction, our reading back is still to come.
+                gap = min(0, left + back - context)
             else:
-                cold = int(turn.get('cache_read') or 0) < context * .5 and idle > lifetime
-                add(row, gap * (write if cold else read) / 1000000, card, tokens=gap)
+                add(row, gap * rate / 1000000, card, tokens=gap)
         last = turn
     return found
 
@@ -278,6 +296,6 @@ def record_command(facade, args):
             print('Recorded. Your next report counts it.')
         else:
             usd = result['estimate_usd']
-            print('Careful estimate since then: ' + ('${:,.2f} saved.'.format(usd) if usd > 0 else 'no saving.'))
+            print('Estimate since then: ' + ('${:,.2f} saved.'.format(usd) if usd > 0 else 'no saving.'))
             print("Nothing is recorded yet. Add --yes only if you made this change on Token Optimizer's advice.")
     return 0 if result['ok'] else 1

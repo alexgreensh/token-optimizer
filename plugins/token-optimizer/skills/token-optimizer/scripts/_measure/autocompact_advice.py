@@ -161,7 +161,7 @@ def _manual_overlap(conn, sid, session_uuid, boundary_id):
 
 def _store(conn, sid, session_uuid, event, estimate, old, model):
     """One signed row per compaction. True when it is new; read back before the commit."""
-    detail = json.dumps({'basis': estimate.get('basis', 'pessimistic estimate'), 'compaction_id': event['boundary_id'],
+    detail = json.dumps({'basis': estimate.get('basis', 'estimate from measured costs'), 'compaction_id': event['boundary_id'],
                          'net_limit_units': estimate['net_limit_units'], 'own_cost_usd': estimate['own_cost_usd'],
                          'continuation_turns': estimate['turns'], 'receipt_id': event['receipt_id']}, sort_keys=True)
     want = (int(estimate['tokens_saved']), estimate['cost_saved_usd'], detail)

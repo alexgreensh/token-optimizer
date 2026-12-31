@@ -1,4 +1,4 @@
-"""Ways the earlier-compaction amount could claim too much, planted back by scripts/check_regression_guards.py.
+"""Ways the earlier-compaction amount could claim too much or too little, planted back by scripts/check_regression_guards.py.
 
 Shape: (name, [test node ids], file_relpath, [(old, new), ...]).
 """
@@ -6,15 +6,33 @@ Shape: (name, [test node ids], file_relpath, [(old, new), ...]).
 T = "tests/test_earlier_compaction.py::"
 ADVICE = "skills/token-optimizer/scripts/_measure/autocompact_advice.py"
 REPLAY = "skills/token-optimizer/scripts/_measure/earlier_compaction.py"
+BOTH = ["tests/test_savings_both_ways.py::test_the_amount_is_the_difference_between_the_two_bills"]
+EVIDENCE = ["tests/test_savings_both_ways.py::test_every_charge_is_the_measured_value"]
 
 MUTATIONS = [
+    # Too little: each of these shipped, or is the same mistake in another place.
+    ("earlier compaction too low: a worst case instead of the measured reading back", EVIDENCE + BOTH,
+     REPLAY, [("'claude-opus-5-6': (17000, 2)", "'claude-opus-5-6': (60000, 4)")]),
+    ("earlier compaction too low: the larger session's own request is forgotten", BOTH,
+     REPLAY, [("min(old, event['before'] + gap) * rate / 1000000 - cost", "-cost")]),
+    ("earlier compaction too low: an earlier compaction no longer adds to the next", BOTH,
+     REPLAY, [("min(old, event['before'] + gap)", "event['before']"), ("            gap += dropped\n", "            gap = dropped\n")]),
+    ("earlier compaction too low: credit stops after ten requests", BOTH,
+     REPLAY, [("add(row, gap * rate / 1000000, card, tokens=gap)", "add(row, gap * rate / 1000000 if row['turns'] <= 10 else 0.0, card, tokens=gap)")]),
+    ("earlier compaction too low: a pause is credited at the read price", BOTH,
+     REPLAY, [("cold = int(turn.get('cache_read') or 0) < context * .5 and idle > lifetime", "cold = False")]),
+    ("earlier compaction too low: the summary is charged twice", EVIDENCE,
+     REPLAY, [("SUMMARY_FACTOR = 1.25", "SUMMARY_FACTOR = 2")]),
+    ("earlier compaction too low: every hidden token is charged to the summary", EVIDENCE + BOTH,
+     REPLAY, [("SUMMARY_CALL = (8100, 3200)", "SUMMARY_CALL = (80000, 3200)")]),
+
     ("earlier compaction: the old window never compacts",
      [T + "test_the_credit_ends_where_the_old_window_would_have_compacted"],
      REPLAY, [("if context + gap >= old:", "if context + gap >= 10 * old:")]),
 
     ("earlier compaction: our own compaction is free",
      [T + "test_a_session_that_ends_right_after_is_a_loss"],
-     REPLAY, [("add(row, -cost, card, own=cost)", "add(row, 0.0, card, own=cost)")]),
+     REPLAY, [("* rate / 1000000 - cost, card, own=cost)", "* rate / 1000000, card, own=cost)")]),
 
     ("earlier compaction: a manual compaction keeps the credit running",
      [T + "test_any_other_compaction_ends_the_credit"],

@@ -30,6 +30,7 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | R14 | **History is never deleted.** Ledger rows stay; views decide what counts. `collect --rebuild` re-derives sessions, keeps recorded savings, and for transcript runtimes does nothing when no transcript is found. | `test_counted_pricing_integrity.py`, `test_counted_cumulative.py`, `test_rebuild_keeps_savings.py` |
 | R15 | **This document lists every part.** Every headline part and estimate key in the code is named below. | `test_savings_invariants.py` |
 | R16 | **The counted total never falls without a named correction.** | `test_counted_closes.py` |
+| R18 | **Too low is as wrong as too high.** A charge against a saving is the measured value, never a worst case, and both sides of a comparison are charged alike. Savings compound: what was left out counts on every later request, and an earlier compaction adds to the next. | `test_savings_both_ways.py` |
 | R17 | **A saving is never shown below zero.** Gains and costs are added up first, and only the shown amount stops at 0. The stored amounts keep their sign. So 0 can also mean that a feature cost more than it saved. Three features switch themselves off then: the fetch brake, keep-warm, and the 1-hour subagent cache if Token Optimizer set it. | `test_never_below_zero.py` |
 
 ---
@@ -235,7 +236,7 @@ Each key below is one line in the report. All are priced at the window's input-r
 | `structural_estimated` | Realized setup cleanup estimated from dated archives or owner-attested trims, priced at each eligible call's cache-read rate, and at the cache-write rate it paid where the call is shown to have written that text: the first request of a session, and one that wrote it again after a pause or a compaction. For the agent list the session's own transcript decides, request by request; without the transcript the bills do, and then the least the session can have written counts. A session whose agent list holds only the agents that come with Claude Code gets no credit for a shorter list, as long as other sessions since the trim list the user's own agents. For a shorter agent list, subagent calls count too, from the point where the subagent's own transcript shows the list, never its first call, and only calls billed under the session that started it. The same holds for delegated runs, sessions that another agent started with a prompt. |
 | `keepwarm_estimated` | Keep-warm, net and signed. The cache-rewrite cost avoided by verified warm resumes, minus the full cost of every warm-up ping (pings that never led to a return, and manual warm-ups booked from the Claude Code mod, included). A paused session is credited once however many warm-ups it received. Can be negative, and is then subtracted. |
 | `cold_guard_estimated` | Cold-session guard. For an observed fresh start, the old context's cache-write premium less the new session's first-request cache writes, priced on each session's exact model card. Signed, with overlapping lean-resume credits excluded. |
-| `autocompact_window_estimated` | Earlier auto-compact, net and signed. An estimate. Each session is walked a second time with the context it would have held under the old window. Later requests are credited with the difference at their own cache rate until the old window would have compacted too (33K below a window you set, at 367K for Claude Code's default). Charged: the compaction request, a summary twice as long as the visible one, the rebuild, 60K tokens read back in and four extra requests. The same costs are credited when the old window's own compaction comes due, and requests after it count with their minus when that session would have been smaller. Only automatic compactions that fired at the new window qualify, only while a receipt proves the old window and the new value is still in force. A manual compaction ends the credit. Sessions started by scripts count too; compactions inside subagents do not. If you changed the window on our advice without our button, `measure.py autocompact-advice --record-earlier` looks for the change in your own sessions: at least 10 automatic compactions at one larger size, then at least 10 at the window set now. It shows date, sizes and amount, and records nothing until you confirm with `--yes` that our advice was the reason. An old size that was Claude Code's own default counts as today's default, 367K. Known limit: when a session compacts and later receives a resume note, requests after that note can be credited here and in the resume line too. |
+| `autocompact_window_estimated` | Earlier auto-compact, net and signed. An estimate. Each session is walked a second time with the context it would have held under the old window. Later requests are credited with the difference at their own cache rate until the old window would have compacted too (33K below a window you set, at 367K for Claude Code's default). Charged: the compaction request, its summary, the rebuild, what is read back in and the extra requests, each at its measured value (see Measured charges). The larger session's own request at that moment is credited, at the size it has grown to by then. The same costs are credited when the old window's own compaction comes due, and requests after it count with their minus when that session would have been smaller. Only automatic compactions that fired at the new window qualify, only while a receipt proves the old window and the new value is still in force. A manual compaction ends the credit. Sessions started by scripts count too; compactions inside subagents do not. If you changed the window on our advice without our button, `measure.py autocompact-advice --record-earlier` looks for the change in your own sessions: at least 10 automatic compactions at one larger size, then at least 10 at the window set now. It shows date, sizes and amount, and records nothing until you confirm with `--yes` that our advice was the reason. An old size that was Claude Code's own default counts as today's default, 367K. Known limit: when a session compacts and later receives a resume note, requests after that note can be credited here and in the resume line too. |
 | `mod_fresh_estimated` | Start-fresh actions taken from the Claude Code mod. The dropped old context (less the handoff) is priced at the cache-read rate for a continuation estimated from your own earlier sessions (cohort median, capped at 10 turns, needs a cohort of 5). Counted as 0 when `handover_rerun` is already positive, so the two overlapping counterfactuals are never stacked. |
 | `expand_overhead` | Estimated expansion-command and reread overhead, subtracted from action savings. |
 | `behavioral_estimate` | One more loop span avoided per caught loop |
@@ -276,6 +277,22 @@ per-turn savings an upper bound and payback turns a lower bound. The Python
 nudge stays within 160 characters and does not claim a checkpoint was saved.
 
 ---
+
+#### Measured charges
+
+What a compaction costs in `autocompact_window_estimated`. Code and table must agree
+(`test_savings_both_ways.py`). To change a value, measure again and change both.
+
+| Charge | Value | Measured on | When |
+|---|---|---|---|
+| `READ_BACK claude-opus-5-5` | 5,000 tokens, 0.6 extra | 568 automatic compactions with 44 or more requests after them: growth in requests 1 to 20 against 21 to 40. | 2026-12 |
+| `READ_BACK claude-opus-5-6` | 17,000 tokens, 2 extra | 254 such compactions, same method. Extra requests are scaled from the Opus 5.5 value by the tokens read back, not measured | 2026-12 |
+| `SUMMARY_FACTOR` | 1.25 | Claude Code's own usage totals less the transcripts, 44 compactions in 5 sessions: about 8,900 output tokens for a summary whose visible text is about 21,000 characters, counted at 3 characters per token | 2026-12 |
+| `SUMMARY_CALL` | 8,100 uncached, 3,200 written | the same 44 compactions. The conversation itself is read once. Charging every hidden token to compactions would make it 2.6 reads; that is the worst case, so it is not used | 2026-12 |
+
+Until 5.13.91 the code charged 60,000 tokens, four extra requests and a double summary, a
+worst case on purpose. That error is per compaction, so it grew with their number, and with
+enough compactions a real saving showed as $0.
 
 ## 4. Since install (all-time)
 
@@ -549,6 +566,9 @@ them:
    and since install divided by months is close to the monthly figure.
 3. **Category diff.** Compare each category with the previous release on the same data.
    Explain every change over 5%.
+   `scripts/check_savings_drop.py` does this and exits 1 when a line or the total falls
+   by more than 5%, turns negative, or the total is $0. A fall is released only with its
+   measured cause named in the changelog.
 4. **Leak check.** No test-suite sessions or synthetic benchmark fixtures in the counted totals;
    benchmark sessions with transcript-proven API usage count (R7).
 5. **Pending check.** No figure is quoted while re-measuring is still in progress (R13).
@@ -669,7 +689,7 @@ row does not say which kind it is.
 ### 11.2 Apply safe savings and compact-window advice (lane B)
 The plan uses recent use, age and the user's request mix; changes require an explicit approval and have an undo receipt. A compact-window recommendation requires a 1M window, enough long sessions and positive net savings after compaction costs. An environment override blocks the recommendation.
 
-For an eligible automatic boundary, the compaction request is estimated at the preceding model's cache-read rate while the cache is warm, otherwise its cache-write rate. Summary output is priced at the preceding model's output rate, and the rebuilt context at the next request's cache-write rate. Later savings use each request's cache-read rate and cannot exceed its actual cached read. The continuation is capped at the user's comparable-session median and 10 turns, and stops at the next compaction. These deliberately pessimistic costs are estimates, not observed request charges. A boundary at or above the previous window is excluded, as is any boundary overlapping a manual-compaction receipt. Reports and the dashboard refresh this accounting outside hook paths; a later manual receipt suppresses an overlapping estimate.
+For an eligible automatic boundary, the compaction request is estimated at the preceding model's cache-read rate while the cache is warm, otherwise its cache-write rate. Summary output is priced at the preceding model's output rate, and the rebuilt context at the next request's cache-write rate. Later savings use each request's cache-read rate and cannot exceed its actual cached read. Every later request counts, until the old window would have compacted too or another compaction ends the stretch. These are estimates, not observed request charges. A boundary at or above the previous window is excluded, as is any boundary overlapping a manual-compaction receipt. Reports and the dashboard refresh this accounting outside hook paths; a later manual receipt suppresses an overlapping estimate.
 ### 11.3 Cold-session guard (lane C)
 
 The guard logs one `cold_guard` bookkeeping event per warning or hold with

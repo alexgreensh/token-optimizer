@@ -240,13 +240,14 @@ def test_auto_booking_is_deduplicated_and_manual_receipts_take_precedence(tmp_pa
     rows = conn.execute("SELECT event_type,cost_saved_usd,detail FROM savings_events").fetchall()
     conn.close()
     assert len(rows) == 1 and rows[0][0] == 'autocompact_window_estimated'
-    # 450K read, 20K summary, 60K back in, 4 x 150K extra requests = 1.13; nine later requests x 300K = 2.70
-    assert round(rows[0][1], 2) == 1.57
-    assert json.loads(rows[0][2])['basis'] == 'pessimistic estimate'
+    # 11.3K for the summary call, 12.5K summary, 17K back in, 90K first request, 2 x 107K extra = 0.34. Both sessions read 450K.
+    # Nine later requests x 343K = 3.09.
+    assert round(rows[0][1], 2) == 2.74
+    assert json.loads(rows[0][2])['basis'] == 'estimate from measured costs'
     sessions[0] = ([prior] + later[:1], [stamp], str(tmp_path / 'main.jsonl'))
     assert autocompact_advice.refresh_bookings(facade) == 0
     conn = sqlite3.connect(db)
-    assert round(conn.execute('SELECT cost_saved_usd FROM savings_events').fetchone()[0], 2) == -1.13
+    assert round(conn.execute('SELECT cost_saved_usd FROM savings_events').fetchone()[0], 2) == -0.34
     conn.close()
     conn = sqlite3.connect(db)
     conn.execute("INSERT INTO compression_events VALUES('main','main','mod_clean','compaction_id=boundary')")
@@ -308,7 +309,7 @@ def test_transcript_to_ledger_with_real_parser(tmp_path, monkeypatch):
     rows = conn.execute("SELECT event_type,detail FROM savings_events WHERE event_type='autocompact_window_estimated'").fetchall()
     conn.close()
     assert len(rows) == 1
-    assert json.loads(rows[0][1])['basis'] == 'pessimistic estimate'
+    assert json.loads(rows[0][1])['basis'] == 'estimate from measured costs'
 
 
 def test_hook_process_never_refreshes_compaction_history(monkeypatch):

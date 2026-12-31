@@ -86,12 +86,26 @@ def outranked(m, paths=None):
     return any(s and s[0] != m.TOKEN_OPTIMIZER_VERSION and s[1] > ours for s in found)
 
 
+def _owe_restart(m):
+    """Written before the script or the job changes. Once the new script is on
+    disk nothing else shows that the old process still serves, and a hook can
+    be stopped at any line."""
+    try:
+        (m.SNAPSHOT_DIR / STATE_NAME).write_text('{"owed": true}', encoding="utf-8")
+    except OSError:
+        pass
+
+
 def refresh_due(m, paths):
-    """True when a script on disk is older than ours and none ranks above it."""
+    """True when a script on disk is older than ours and none ranks above it.
+    The caller replaces it then, so the restart is owed from here on."""
     if outranked(m, paths):
         return False
     found = [_script(m, p) for p in paths]
-    return any(s and s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found)
+    due = any(s and s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found)
+    if due:
+        _owe_restart(m)
+    return due
 
 
 def quiet_lines(m):
@@ -191,20 +205,25 @@ def note_unresolved(m):
 
 def settle(m, system):
     """The dashboard answered. Finish an update that an earlier check had to
-    leave because it was busy. One stat when nothing is waiting."""
+    leave because it was busy, or that was cut off before the restart. The note
+    goes when the right version is seen serving. One stat when nothing is waiting."""
     path = m.SNAPSHOT_DIR / STATE_NAME
     if not path.exists():
         return "noop-healthy"
     served = m._daemon_served_version()
     if served is None:
         return "noop-healthy"
+    status = "noop-healthy"
+    if version_key(served) < version_key(m.TOKEN_OPTIMIZER_VERSION):
+        _owe_restart(m)
+        status = m._restart_dashboard_daemon(system)
+        if status not in ("noop-newer", "noop-sandbox"):  # those belong to another install
+            return status
     try:
         path.unlink()
     except OSError:
         pass
-    if version_key(served) < version_key(m.TOKEN_OPTIMIZER_VERSION):
-        return m._restart_dashboard_daemon(system)
-    return "noop-healthy"
+    return status
 
 
 def _hung(m, checks, lasted, want):

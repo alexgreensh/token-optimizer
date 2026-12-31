@@ -261,6 +261,11 @@ def active():
     return _active.get() is not None
 
 
+def making_page():
+    """Only a pass that went through `_page` can be stopped for a newer version."""
+    return _active.get() is not None and getattr(_active.get(), "page", True)
+
+
 def building():
     """The report, collect or worker this process is in, by its outermost name."""
     return getattr(_active.get(), "name", None)
@@ -346,7 +351,10 @@ def report_lock(m, name):
     deadline = time.monotonic() + 2 if install else None
     if name == "generate_standalone_dashboard" and dashboard_publish.waiting():
         with single_flight(m.SNAPSHOT_DIR, wait=True) as held:
-            yield held and not dashboard_publish.already_answered(m)
+            build = held and not dashboard_publish.already_answered(m)
+            if build:
+                dashboard_publish.building()
+            yield build
         return
     while True:
         with single_flight(m.SNAPSHOT_DIR) as held:
@@ -362,7 +370,7 @@ def guarded(operation):
     def run(*args, **kwargs):
         name = operation.__name__
         if _active.get() is not None:
-            if name == "generate_standalone_dashboard" and not getattr(_active.get(), "page", True):
+            if name == "generate_standalone_dashboard" and not making_page():
                 return _page(_active.get(), operation, args, kwargs)
             return operation(*args, **kwargs)
         m = args[0] if name == "_history" else _compat.facade()
@@ -381,6 +389,8 @@ def guarded(operation):
         work = Pass(m, worker)
         work.name = name
         dashboard = name == "generate_standalone_dashboard"
+        if dashboard:
+            outcome.update(replaced=False, requested=False)
         from . import dashboard_publish
         with work.after_release, report_lock(m, name) as held:
             if not held:
@@ -390,6 +400,7 @@ def guarded(operation):
                 if dashboard and not dashboard_publish.waiting():
                     quiet = kwargs.get("quiet", args[1] if len(args) > 1 else None)
                     requested = dashboard_publish.request_refresh(m, kwargs.get("days", args[0] if args else None), quiet)
+                    outcome["requested"] = requested
                     if not quiet:
                         print(_busy_line(m.DASHBOARD_PATH, requested), file=sys.stderr)
                 return _defer(m, name)
@@ -417,7 +428,7 @@ def _page(work, operation, args, kwargs):
         dashboard_publish.checkpoint(m)
         return operation(*args, **kwargs)
     except dashboard_publish.Superseded as newer:
-        replaced(True)
+        outcome["replaced"] = True
         if not kwargs.get("quiet", args[1] if len(args) > 1 else None):
             print(f"  {'Token Optimizer ' + str(newer) if newer.args else 'A newer Token Optimizer'} is installed, and this session still runs {m.TOKEN_OPTIMIZER_VERSION}. "
                   "Restart the session, then run the dashboard command again.", file=sys.stderr)
@@ -426,15 +437,8 @@ def _page(work, operation, args, kwargs):
         work.page = False
 
 
-_replaced = False
-
-
-def replaced(now=None):
-    """Did a newer version stop the last page build of this process?"""
-    global _replaced
-    if now is not None:
-        _replaced = now
-    return _replaced
+# The last page build of this process: a newer version stopped it, or it waits for another report.
+outcome = {"replaced": False, "requested": False}
 
 
 def _busy_line(page, requested):

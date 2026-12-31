@@ -38,13 +38,14 @@ def event(second, before=267_000, old=467_000, name="b"):
 OWN = (267_000 + 8_100 * 10 + 3_200 * 12.5 + 8_750 * 50 + 5_000 * 12.5 + 100_000 + 0.6 * 105_000) / 1e6
 COST = OWN - 267_000 / 1e6  # the larger session pays for that request too
 GAP = 267_000 - 100_000 - 5_000
+ALONE = 0.6  # of the requests after a compaction, this many only our session makes: charged, never credited
 
 
 def test_every_later_request_counts_past_ten(flat):
     turns = [turn(0, 267_000)] + [turn(10 + n, 100_000) for n in range(41)]
     row = ec.replay(measure, turns, [event(5)])["b"]
-    assert row["cost_saved_usd"] == pytest.approx(40 * GAP / 1e6 - COST)
-    assert row["tokens_saved"] == 40 * GAP and row["own_cost_usd"] == pytest.approx(OWN)
+    assert row["cost_saved_usd"] == pytest.approx((40 - ALONE) * GAP / 1e6 - COST)
+    assert row["tokens_saved"] == pytest.approx((40 - ALONE) * GAP, abs=1) and row["own_cost_usd"] == pytest.approx(OWN)
 
 
 def test_the_credit_ends_where_the_old_window_would_have_compacted(flat):
@@ -53,7 +54,14 @@ def test_the_credit_ends_where_the_old_window_would_have_compacted(flat):
     row = ec.replay(measure, turns, [event(5)])["b"]
     # Our own request there reads 305K and writes its newest 1K at 12.5 instead of 1.
     later = OWN + (467_000 - 267_000 - 305_000 - 1_000 * 11.5) / 1e6
-    assert row["cost_saved_usd"] == pytest.approx(GAP / 1e6 + later - 200_000 / 1e6 - COST)
+    assert row["cost_saved_usd"] == pytest.approx((1 - ALONE) * GAP / 1e6 + later - 200_000 / 1e6 - COST)
+
+
+def test_what_is_read_back_in_is_not_charged_again_as_new_text(flat):
+    # The other session compacts at our first later request, which holds 206K more: 5K of it was read back in and is in OWN.
+    row = ec.replay(measure, [turn(0, 267_000), turn(10, 100_000), turn(11, 306_000)], [event(5)])["b"]
+    theirs = OWN + (467_000 - 267_000) / 1e6
+    assert row["cost_saved_usd"] == pytest.approx(theirs - (306_000 + 201_000 * 11.5) / 1e6 - COST)
 
 
 def test_a_session_that_ends_right_after_is_a_loss(flat):
@@ -64,7 +72,8 @@ def test_a_session_that_ends_right_after_is_a_loss(flat):
 def test_any_other_compaction_ends_the_credit(flat):
     turns = [turn(0, 267_000), turn(10, 100_000), turn(11, 100_000), turn(20, 50_000), turn(21, 50_000)]
     row = ec.replay(measure, turns, [event(5)], [T0 + timedelta(seconds=15)])["b"]
-    assert row["cost_saved_usd"] == pytest.approx(GAP / 1e6 - COST)
+    # One later request, and the other compaction itself, which reads the larger session too.
+    assert row["cost_saved_usd"] == pytest.approx((1 - ALONE + 1) * GAP / 1e6 - COST)
 
 
 def test_an_error_line_of_claude_code_does_not_end_the_credit(flat, monkeypatch):
@@ -194,7 +203,7 @@ def test_a_second_compaction_adds_to_the_first(ledger):
     assert ledger.book() == 3
     rows = sorted(value for _, value in ledger.rows())
     card = advice.limit_units._resolve_card(measure, MODEL, per_request=True, full_input=100_000, as_of=datetime.now())
-    assert rows[2] - rows[0] == pytest.approx(20 * GAP * card["cache_read"] / 1e6, rel=0.01)
+    assert rows[2] - rows[0] == pytest.approx((20 - ALONE) * GAP * card["cache_read"] / 1e6, rel=0.01)
 
 
 def test_a_missing_transcript_keeps_its_booking(ledger):

@@ -366,8 +366,8 @@ def test_auto_compact_booking(m, same):
     write = m._counted_exact_card(ARGON, tier(m), None, NOV)["cache_write"] if "cache_write" in m._counted_exact_card(
         ARGON, tier(m), None, NOV) else 2 * 1.25
     fresh = m._counted_exact_card(ARGON, tier(m), None, NOV)["input"]
-    # one later request reads 283K less; charged: 8.1K fresh and 3.2K written for the summary call, a 12.5K summary, 17K back in, 100K first request, 2 x 117K extra.
-    same(lambda: out()["cost_saved_usd"], (283_000 * 0.1 - 8_100 * fresh - 3_200 * write - 12_500 * 10 - 17_000 * write - 334_000 * 0.1) / 1e6)
+    # the one later request is an extra one of ours, so it earns nothing; charged: 8.1K fresh and 3.2K written for the summary call, a 12.5K summary, 17K back in, 100K first request, 2 x 117K extra.
+    same(lambda: out()["cost_saved_usd"], (-8_100 * fresh - 3_200 * write - 12_500 * 10 - 17_000 * write - 334_000 * 0.1) / 1e6)
 
 
 def test_subagent_cache_payoff(m, same, monkeypatch):

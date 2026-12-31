@@ -66,6 +66,9 @@ def problems(before, after, explained=()):
 
 def count(scripts, data):
     """This version's 30-day lines, counted on its own throwaway copy of the data folder."""
+    data = Path(data).resolve(strict=True)  # a copied link would still be the live folder
+    if any(entry.is_symlink() for entry in data.rglob("*")):
+        raise SystemExit("the data folder holds links, so a copy of it could change live files")
     with tempfile.TemporaryDirectory(prefix="to-savings-drop-") as folder:
         copy = Path(folder) / "data"
         # A clone on APFS takes no space; anywhere else this is a plain copy.
@@ -89,6 +92,8 @@ def main(argv=None):
     opts = parser.parse_args(argv)
     if not opts.data or not (Path(opts.data) / "trends.db").is_file():
         parser.error("--data must name a data folder with a trends.db")
+    if opts.before.resolve() == opts.after.resolve():
+        parser.error("--before and --after are the same version")
     explained = dict(item.partition("=")[::2] for item in opts.explained)
     if not all(cause.strip() for cause in explained.values()):
         parser.error("--explained needs LINE=CAUSE")

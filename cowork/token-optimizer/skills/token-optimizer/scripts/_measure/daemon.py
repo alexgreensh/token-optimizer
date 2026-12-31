@@ -3143,6 +3143,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return
             self._json_response(200 if reply.get("ok") else 409, reply)
             return
+        if clean == "api/session-turns":
+            import subprocess
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                if length < 0 or length > 4096: raise ValueError()
+                wanted = json.loads(self.rfile.read(length).decode("utf-8"))["jsonl_path"]
+                if not isinstance(wanted, str) or not wanted or wanted.startswith("-") or chr(0) in wanted: raise ValueError()
+            except (ValueError, TypeError, KeyError, UnicodeDecodeError):
+                self._json_response(400, {{"ok": False, "msg": "No session was named."}})
+                return
+            try:
+                result = subprocess.run([sys.executable, _resolve_measure_py(), "v5", "turns", wanted],
+                    capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW)
+                reply = json.loads(result.stdout)
+                code = reply.pop("code")
+            except (subprocess.TimeoutExpired, OSError, ValueError, TypeError, KeyError, AttributeError):
+                code, reply = 500, {{"ok": False, "msg": "This session could not be read."}}
+            self._json_response(code, reply)
+            return
         if clean in ("api/skill/archive", "api/skill/restore", "api/mcp/disable", "api/mcp/enable"):
             # The backend validates the displayed MCP snapshot under the config lease.
             length = int(self.headers.get("Content-Length", 0))

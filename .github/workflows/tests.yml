@@ -19,13 +19,19 @@ name: Tests
 # last_spawn_used_fallback is False (CREATE_BREAKAWAY_FROM_JOB succeeded
 # without the retry path). This catches console-flash regressions and
 # breakaway failures that macOS/Linux cannot see.
-# Branch pushes are covered by their pull request; running both doubled every
-# CI round. main still runs on push (merges), and any branch can be run by hand.
+# Branch pushes do not run by themselves: a pull request does, and a branch without
+# one is run by hand (`gh workflow run tests.yml --ref <branch>`), which runs the same
+# jobs. main still runs on push.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      split_gates:
+        description: Also run the gates of the finished measure.py split (they fail on later changes)
+        type: boolean
+        default: false
 
 # Least privilege: this job only reads the repo.
 permissions:
@@ -40,8 +46,8 @@ jobs:
   measure-split:
     # Split-migration gates: they compare against the pre-split 5.13.64 release, so any intended
     # behaviour change fails them. Since 5.13.66 shipped they run only for further split work
-    # (cloud/split-* branches) or by hand; the regular suite and guards cover everything else.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'cloud/split')
+    # (cloud/split-* branches) or when asked for by hand; the regular suite and guards cover everything else.
+    if: inputs.split_gates || startsWith(github.head_ref, 'cloud/split')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -125,8 +131,8 @@ jobs:
   split-lane-proofs:
     # Split-migration gates: they compare against the pre-split 5.13.64 release, so any intended
     # behaviour change fails them. Since 5.13.66 shipped they run only for further split work
-    # (cloud/split-* branches) or by hand; the regular suite and guards cover everything else.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'cloud/split')
+    # (cloud/split-* branches) or when asked for by hand; the regular suite and guards cover everything else.
+    if: inputs.split_gates || startsWith(github.head_ref, 'cloud/split')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:

@@ -52,6 +52,19 @@ def fsync_dir(directory: Path) -> None:
         pass
 
 
+def replace_file(tmp: Path, path: Path) -> None:
+    """os.replace, tried again for a moment: on Windows it fails while another
+    program, such as a virus scanner, has the file open."""
+    for wait in (0.01, 0.03, None):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if wait is None or os.name != "nt":
+                raise
+            time.sleep(wait)
+
+
 def atomic_write_bytes(path: Path, data: bytes, *, durable: bool = True, mode: int = 0o600) -> bool:
     """Crash-consistent atomic write: private exclusive temp -> write -> flush -> fsync -> rename -> fsync dir."""
     parent = path.parent
@@ -65,7 +78,7 @@ def atomic_write_bytes(path: Path, data: bytes, *, durable: bool = True, mode: i
                 fh.flush()
                 if durable:
                     os.fsync(fh.fileno())
-            os.replace(tmp, path)
+            replace_file(tmp, path)
             if durable:
                 fsync_dir(parent)
             return True

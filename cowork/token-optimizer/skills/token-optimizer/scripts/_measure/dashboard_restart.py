@@ -23,6 +23,8 @@ STATE_NAME = ".dashboard-restart-state.json"
 START_GRACE_S = 60
 HUNG_CHECKS = 3
 HUNG_AFTER_S = 15 * 60
+MAX_TRIES = 3
+TRIES_WINDOW_S = 24 * 60 * 60
 
 _VERSION_LINE = re.compile(r'^TOKEN_OPTIMIZER_DAEMON_VERSION = "([^"]*)"', re.M)
 _OWNER_LINE = re.compile(r"^MEASURE_PY_FALLBACK = (.+)$", re.M)
@@ -86,26 +88,12 @@ def outranked(m, paths=None):
     return any(s and s[0] != m.TOKEN_OPTIMIZER_VERSION and s[1] > ours for s in found)
 
 
-def _owe_restart(m):
-    """Written before the script or the job changes. Once the new script is on
-    disk nothing else shows that the old process still serves, and a hook can
-    be stopped at any line."""
-    try:
-        (m.SNAPSHOT_DIR / STATE_NAME).write_text('{"owed": true}', encoding="utf-8")
-    except OSError:
-        pass
-
-
 def refresh_due(m, paths):
-    """True when a script on disk is older than ours and none ranks above it.
-    The caller replaces it then, so the restart is owed from here on."""
+    """True when a script on disk is older than ours and none ranks above it."""
     if outranked(m, paths):
         return False
     found = [_script(m, p) for p in paths]
-    due = any(s and s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found)
-    if due:
-        _owe_restart(m)
-    return due
+    return any(s and s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found)
 
 
 def quiet_lines(m):
@@ -203,27 +191,49 @@ def note_unresolved(m):
     return checks, now - first
 
 
+def _tried_enough(m):
+    """True when this version replaced the job often today and the old one still
+    serves: another try would only take a working dashboard down again."""
+    try:
+        lines = (m.DAEMON_LOG_DIR / LOG_NAME).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    tries, since = 0, m.time.time() - TRIES_WINDOW_S
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            tries += (entry["action"] == "replace" and entry["version"] == m.TOKEN_OPTIMIZER_VERSION
+                      and float(entry["ts"]) >= since)
+        except (ValueError, KeyError, TypeError):
+            continue
+    return tries >= MAX_TRIES
+
+
 def settle(m, system):
-    """The dashboard answered. Finish an update that an earlier check had to
-    leave because it was busy, or that was cut off before the restart. The note
-    goes when the right version is seen serving. One stat when nothing is waiting."""
-    path = m.SNAPSHOT_DIR / STATE_NAME
-    if not path.exists():
-        return "noop-healthy"
+    """The dashboard answered. Finish an update that was cut off, or that an
+    earlier check left because the dashboard was busy.
+
+    Nothing has to be remembered for that: every script on disk is ours and
+    another version serves. While a script is not ours the job is left alone,
+    because a restart would start that same script again.
+    """
     served = m._daemon_served_version()
     if served is None:
         return "noop-healthy"
-    status = "noop-healthy"
-    if version_key(served) < version_key(m.TOKEN_OPTIMIZER_VERSION):
-        _owe_restart(m)
-        status = m._restart_dashboard_daemon(system)
-        if status not in ("noop-newer", "noop-sandbox"):  # those belong to another install
-            return status
     try:
-        path.unlink()
+        (m.SNAPSHOT_DIR / STATE_NAME).unlink()
     except OSError:
         pass
-    return status
+    if served == m.TOKEN_OPTIMIZER_VERSION:
+        return "noop-healthy"
+    found = [s for s in (_script(m, p) for p in _script_paths(m)) if s]
+    if not found or any(s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found):
+        return "noop-healthy"
+    if m._daemon_resurrection_blocked() is not None or _tried_enough(m):
+        return "noop-healthy"
+    with m._daemon_install_lock(soft_fail=True) as acquired:
+        # Without the lock another session is writing the script or restarting.
+        return m._restart_dashboard_daemon(system) if acquired else "noop-healthy"
 
 
 def _hung(m, checks, lasted, want):

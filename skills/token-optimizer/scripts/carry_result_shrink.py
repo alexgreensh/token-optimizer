@@ -35,7 +35,6 @@ import os
 import posixpath
 import re
 import shlex
-import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -196,19 +195,6 @@ def _load_index(store_id: str, transcript_path: str = "", call_id: str = "") -> 
     return state
 
 
-def _fsync_dir(directory: Path) -> None:
-    if os.name == "nt":
-        return
-    try:
-        dfd = os.open(str(directory), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
-
-
 def _save_index(store_id: str, state: dict[str, Any]) -> None:
     path = _index_path(store_id)
     try:
@@ -234,21 +220,8 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
             state["ctx"] = ctx[-_MAX_CTX_HASHES:]
 
         payload = json.dumps(state, separators=(",", ":"))
-        fd, tmp = tempfile.mkstemp(prefix=".carry-", suffix=".tmp", dir=str(path.parent))
-        try:
-            if hasattr(os, "fchmod"):  # not on Windows before Python 3.13
-                os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, str(path))
-            _fsync_dir(path.parent)
-        except Exception:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        from hook_context import atomic_write_bytes
+        atomic_write_bytes(path, payload.encode("utf-8"))
     except Exception:
         pass
 

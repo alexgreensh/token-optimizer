@@ -40,8 +40,20 @@ class Daemon:
         self.port, self.calls = port, calls
         self.local = "http://localhost:%d" % port
 
-    def send(self, method, path, host=None, body=None, **headers):
-        """One request; returns status, headers and text. host=False sends none."""
+    def send(self, *args, **kw):
+        """One request; returns status, headers and text. host=False sends none.
+
+        A refused request is answered before its body is read, and Windows may
+        then drop the connection before the answer arrives: ask again."""
+        for _ in range(3):
+            try:
+                return self._send(*args, **kw)
+            except (ConnectionAbortedError, ConnectionResetError):
+                if os.name != "nt":
+                    raise
+        return self._send(*args, **kw)
+
+    def _send(self, method, path, host=None, body=None, **headers):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)

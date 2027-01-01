@@ -35,12 +35,14 @@ def _macos_user_number(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _allow_scheduler_code_under_sandbox_home(monkeypatch):
+def _allow_scheduler_code_under_sandbox_home(monkeypatch, tmp_path):
     """The suite runs with a sandbox HOME, which measure treats as a redirected
     home and refuses every per-account scheduler write for (_HOME_REDIRECTED).
     This file drives that installer/restart code with the service-manager
     subprocess layer stubbed, so it opts out of the refusal explicitly."""
     monkeypatch.setattr(measure, "_HOME_REDIRECTED", False)
+    # Updates tried are counted in a log, so each test needs its own.
+    monkeypatch.setattr(measure, "DAEMON_LOG_DIR", tmp_path / "logs")
     # What listens on the port: our dashboard from before it reported a version.
     monkeypatch.setattr(dashboard_restart, "inspect", lambda *a, **k: ("ours", ""))
 

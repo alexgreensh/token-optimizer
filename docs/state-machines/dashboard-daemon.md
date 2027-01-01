@@ -43,7 +43,7 @@ SessionStart and UserPromptSubmit route through fast health or the daemon pulse.
 | Unresolved | Later identified reply | Reply supplies a version | Remove unresolved record. If another version serves, go on as cut off, below | Identified or cut off |
 | Cut off: our script on disk, another version serves | A later session gets a version from the job | Every script on disk is ours, the install lock is free, nothing turned the job off | Restart under the install lock | Starting |
 | Cut off | Same | A script is not ours, or another session holds the lock, or the job was turned off | Leave it running | Cut off |
-| Cut off | Same | This version replaced the job three times in 24 hours | Leave it running until the window has passed | Cut off |
+| Cut off | Same | This version tried the update three times in 24 hours (installs do not count) | Every caller leaves it running until the window has passed | Cut off |
 | Unresolved | Detached revive confirms hang | At least three prior checks over at least 15 minutes, three probes agree | Enter replacement path | Starting |
 | Identified | Restart request | Existing installation outranks caller, or same version is already served | Leave job running | Identified |
 | Identified or unknown identity | Restart gate selects replacement | Version and ownership checks permit | Attempt replacement through service manager, record actions | Starting |

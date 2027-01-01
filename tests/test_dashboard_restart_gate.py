@@ -256,11 +256,47 @@ def test_an_update_that_never_lands_stops_trying(job):
     from _measure import dashboard_restart
     _cut_off(job)
     job.version = "0.0.1"  # whatever we do, the old one comes back
+    for _ in range(dashboard_restart.MAX_TRIES):  # an install is not a failed try
+        dashboard_restart.record(measure, "replace", "install")
     for _ in range(dashboard_restart.MAX_TRIES):
         assert dashboard_restart.settle(measure, "Darwin") == "restart-stale"
     runs = job.runs
-    assert dashboard_restart.settle(measure, "Darwin") == "noop-healthy"
+    assert dashboard_restart.settle(measure, "Darwin") == "noop-throttled"
+    assert measure._restart_dashboard_daemon("Darwin") == "noop-throttled", "the same limit for every caller"
     assert job.alive() and job.runs == runs
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_the_real_update_is_finished_by_the_next_session(job, monkeypatch, runtime):
+    """run_ensure_health itself: cut off after the script, then a second session."""
+    from test_cloud_parity import _record_ensure_health
+
+    class Stopped(BaseException):
+        pass
+
+    def stopped(*args, **kwargs):
+        raise Stopped
+
+    ensure = measure._ensure_dashboard_daemon
+    monkeypatch.setattr(measure, "is_claude_code_cloud", lambda: False)
+    _record_ensure_health(monkeypatch)
+    monkeypatch.setattr(measure, "_ensure_dashboard_daemon", ensure)
+    monkeypatch.setattr(measure, "_daemon_service_installed", lambda system: True)
+    monkeypatch.setattr(measure, "_normalized_platform", lambda: "Darwin")
+    monkeypatch.setattr(measure, "detect_runtime", lambda: runtime)
+    _cut_off(job)
+    _own_script(job, "0.0.1")
+    with monkeypatch.context() as patch, pytest.raises(Stopped):
+        patch.setattr(measure, "_reclaim_posix_daemon_port", stopped)
+        measure.run_ensure_health()
+    script = (job.data / "dashboard-server.py").read_text()
+    assert f'TOKEN_OPTIMIZER_DAEMON_VERSION = "{measure.TOKEN_OPTIMIZER_VERSION}"' in script
+    assert measure._daemon_served_version() == "0.0.1"
+    measure.run_ensure_health()
+    assert measure._daemon_served_version() == measure.TOKEN_OPTIMIZER_VERSION
+    runs = job.runs
+    measure.run_ensure_health()
+    assert job.runs == runs
 
 
 def test_only_the_repair_child_may_call_a_dashboard_hung(job, monkeypatch):

@@ -23,6 +23,7 @@ STATE_NAME = ".dashboard-restart-state.json"
 START_GRACE_S = 60
 HUNG_CHECKS = 3
 HUNG_AFTER_S = 15 * 60
+UPDATE = "update "
 MAX_TRIES = 3
 TRIES_WINDOW_S = 24 * 60 * 60
 
@@ -89,11 +90,18 @@ def outranked(m, paths=None):
 
 
 def refresh_due(m, paths):
-    """True when a script on disk is older than ours and none ranks above it."""
+    """True when a script on disk is older than ours and none ranks above it.
+
+    Only Claude Code reaches settle(), so for Codex an update that was cut off there is
+    found here, and the caller then goes through the whole refresh again.
+    """
     if outranked(m, paths):
         return False
-    found = [_script(m, p) for p in paths]
-    return any(s and s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found)
+    found = [s for s in (_script(m, p) for p in paths) if s]
+    if any(s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found):
+        return True
+    return bool(found) and m.detect_runtime() != "claude" and (
+        m._daemon_served_version() not in (None, m.TOKEN_OPTIMIZER_VERSION))
 
 
 def quiet_lines(m):
@@ -202,9 +210,9 @@ def _tried_enough(m):
     for line in lines:
         try:
             entry = json.loads(line)
-            tries += (entry["action"] == "replace" and entry["version"] == m.TOKEN_OPTIMIZER_VERSION
-                      and float(entry["ts"]) >= since)
-        except (ValueError, KeyError, TypeError):
+            tries += (entry["action"] == "replace" and entry["reason"].startswith(UPDATE)
+                      and entry["version"] == m.TOKEN_OPTIMIZER_VERSION and float(entry["ts"]) >= since)
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
     return tries >= MAX_TRIES
 
@@ -229,7 +237,7 @@ def settle(m, system):
     found = [s for s in (_script(m, p) for p in _script_paths(m)) if s]
     if not found or any(s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found):
         return "noop-healthy"
-    if m._daemon_resurrection_blocked() is not None or _tried_enough(m):
+    if m._daemon_resurrection_blocked() is not None:
         return "noop-healthy"
     with m._daemon_install_lock(soft_fail=True) as acquired:
         # Without the lock another session is writing the script or restarting.
@@ -260,7 +268,9 @@ def decide(m, served):
         on_disk = [s[0] for s in (_script(m, p) for p in _script_paths(m)) if s]
         if outranked(m) or (newer and m.TOKEN_OPTIMIZER_VERSION not in on_disk):
             return "leave", "noop-newer"
-        return "replace", f"update {served or 'without version'} to {m.TOKEN_OPTIMIZER_VERSION}"
+        if _tried_enough(m):
+            return "leave", "noop-throttled"
+        return "replace", f"{UPDATE}{served or 'without version'} to {m.TOKEN_OPTIMIZER_VERSION}"
     if state == "unknown":
         return "replace", "the port answers, but not as this dashboard"
     checks, lasted = note_unresolved(m)

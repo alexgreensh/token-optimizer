@@ -100,8 +100,10 @@ def refresh_due(m, paths):
     found = [s for s in (_script(m, p) for p in paths) if s]
     if any(s[0] != m.TOKEN_OPTIMIZER_VERSION for s in found):
         return True
-    return bool(found) and m.detect_runtime() != "claude" and (
-        m._daemon_served_version() not in (None, m.TOKEN_OPTIMIZER_VERSION))
+    if not found or m.detect_runtime() == "claude":
+        return False
+    state, served = inspect(m, timeout=1)  # answers at once when nothing is running
+    return state == "ours" and served not in ("", None, m.TOKEN_OPTIMIZER_VERSION)
 
 
 def quiet_lines(m):

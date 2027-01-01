@@ -299,6 +299,18 @@ def test_the_real_update_is_finished_by_the_next_session(job, monkeypatch, runti
     assert job.runs == runs
 
 
+def test_codex_does_not_wait_for_a_dashboard_that_is_not_running(job, monkeypatch):
+    from _measure import dashboard_restart
+    _cut_off(job)
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "codex")
+    paths = [job.data / "dashboard-server.py"]
+    _own_script(job, measure.TOKEN_OPTIMIZER_VERSION)
+    assert dashboard_restart.refresh_due(measure, paths)
+    job.stop()
+    monkeypatch.setattr(measure, "_daemon_served_version", lambda *a, **k: pytest.fail("waited for it"))
+    assert not dashboard_restart.refresh_due(measure, paths)
+
+
 def test_only_the_repair_child_may_call_a_dashboard_hung(job, monkeypatch):
     from _measure import dashboard_restart
     monkeypatch.setattr(dashboard_restart, "inspect", lambda m, timeout=3: ("busy", None))

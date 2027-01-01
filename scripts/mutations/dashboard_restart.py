@@ -24,5 +24,5 @@ MUTATIONS = [
      [(' and entry["reason"].startswith(UPDATE)', "")]),
     ("dashboard restart: a cut-off update is not finished outside Claude Code",
      [T + "test_the_real_update_is_finished_by_the_next_session[codex]"], GATE,
-     [("bool(found) and m.detect", "False and m.detect")]),
+     [("if not found or m.detect_runtime() == \"claude\":", "if True:")]),
 ]

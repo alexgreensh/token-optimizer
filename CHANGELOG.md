@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.13.94] - 2027-01-01
+
+- **An interrupted update of the dashboard server finishes by itself.** If a session was stopped halfway through the update, the old version could keep serving your dashboard until the next release. The next session now completes it.
+
 ## [5.13.93] - 2026-12-31
 
 - **"Savings by feature" adds up to the total above it.** The list left out some of what the 30-day total counts, so the biggest line, compacting earlier, could be missing from it. Every part of the total now has its own line, very small ones share one, and a sentence says when the total is after what Token Optimizer itself uses.

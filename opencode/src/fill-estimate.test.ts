@@ -178,24 +178,33 @@ describe("OpenCode context-fill estimate", () => {
   });
 
   test("steady-state recordMessage cost does not grow with the messages table", () => {
-    function timed(name: string, preRows: number): { ms: number; store: SessionStore } {
+    function filled(name: string, preRows: number): SessionStore {
       const store = new SessionStore(dir, name, hashProjectDir(process.cwd()));
       const db = store.connect();
       db.transaction(() => {
         for (let i = 0; i < preRows; i++) db.run("INSERT INTO messages (idx, role, text_length, is_substantive, timestamp) VALUES (?, 'user', 1, 0, 0)", [i]);
       })();
       store.recordMessage(1, "user", 1, false); // seeds the counter from the table once
-      const t0 = performance.now();
-      for (let i = 0; i < 300; i++) store.recordMessage(i, "tool_result", 1, false);
-      return { ms: performance.now() - t0, store };
+      return store;
     }
-    timed("warmup-session", 10);
-    const small = timed("perf-small", 10);
-    const big = timed("perf-big", 100000);
-    // A SUM over the big table on every call would cost ~3 ms per call, many
-    // times the small-table cost. Allow generous noise headroom.
-    expect(big.ms).toBeLessThan(small.ms * 3 + 40);
-    expect(big.store.getFillChars()).toBe(100001 + 300);
+    function timed(store: SessionStore): number {
+      const t0 = performance.now();
+      for (let i = 0; i < 100; i++) store.recordMessage(i, "tool_result", 1, false);
+      return performance.now() - t0;
+    }
+    const small = filled("perf-small", 10);
+    const big = filled("perf-big", 100000);
+    timed(filled("warmup-session", 10));
+    // A busy machine only ever adds time, so the best of several rounds is the
+    // real cost. A SUM over the big table on every call adds ~300 ms to each.
+    let smallMs = Infinity;
+    let bigMs = Infinity;
+    for (let round = 0; round < 5; round++) {
+      smallMs = Math.min(smallMs, timed(small));
+      bigMs = Math.min(bigMs, timed(big));
+    }
+    expect(bigMs).toBeLessThan(smallMs * 3 + 40);
+    expect(big.getFillChars()).toBe(100001 + 500);
   });
 
   test("a session recorded before the counter existed carries its history forward", () => {
